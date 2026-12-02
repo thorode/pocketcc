@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
-# 远程下发 bundle（薄壳 + OSS 远程体）
+# 远程下发 bundle（已被 ADR-0004 取代）
+
+本 ADR 记录历史方案；由于远程 JS 执行带来供应链与后门风险，现已改为「主程序固定随包注入，远程只发 JSON 配置」。当前方案见 [ADR-0004](0004-remote-config-only.md)。
 
 不发商店、也走不通 CRX：普通 Windows 设备上自托管 `update_url` 会被标 `[BLOCKED]`、sideload 的 CRX 会被自动禁用，而「每次发版重打压缩包 + 让朋友重新加载」成本高到实际上没人更新。改成两层：日常只把新的**远程体**传到阿里云 OSS，玩家刷新页面即用新版；**壳**季度级才换一次。
 

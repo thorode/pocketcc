@@ -26,14 +26,14 @@
     },
     {
       "matches": ["https://warh5.rivergame.net/*"],
-      "js": ["dist/shell.js"],
+      "js": ["dist/remote.js"],
       "run_at": "document_idle",
       "world": "MAIN"
     },
     {
       "matches": ["https://warh5.rivergame.net/*"],
       "js": ["dist/bridge.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "world": "ISOLATED"
     }
   ]

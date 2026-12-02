@@ -1,4 +1,4 @@
-// 升级判据离线单测（core/update.js）：版本比较、清单解析、地址拼接、就绪来源选择、下载决策、熔断与提示口径。
+// 配置更新判据离线单测（core/update.js）：版本比较、清单解析、地址拼接、下载决策、熔断与提示口径。
 // update.js 顶层把构建期 define 读成模块常量，故须先备好全局桩再动态 import（与仓内 core 测试同款写法）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ const U = await import('../../extension/src/core/update.js');
 function manifest(over = {}) {
   return U.parseLatest({
     latest: '1.5.0',
-    file: 'pocketcc-remote-1.5.0.js',
+    file: 'pocketcc-remote-config-1.5.0.json',
     sha256: 'aa',
     hmac: 'bb',
     ...over,
@@ -64,8 +64,8 @@ test('parseLatest：字符串与对象都吃，缺 latest/file 即判不可用',
 
 test('assertUrl：只认相对路径，协议头/绝对路径/上跳一律拒绝', () => {
   assert.equal(
-    U.assertUrl('pocketcc-remote-1.5.0.js'),
-    'https://pcc.example.test/ext/pocketcc-remote-1.5.0.js',
+    U.assertUrl('pocketcc-remote-config-1.5.0.json'),
+    'https://pcc.example.test/ext/pocketcc-remote-config-1.5.0.json',
   );
   assert.equal(U.assertUrl('sub/a.js'), 'https://pcc.example.test/ext/sub/a.js');
   // 基址无结尾斜杠也要拼对
@@ -96,40 +96,12 @@ test('assertUrl：只认相对路径，协议头/绝对路径/上跳一律拒绝
   assert.equal(U.assertUrl('a.js', ''), '');
 });
 
-test('chooseReady：缓存与基线取版本高者，都为空回 none', () => {
-  const cache = { ver: '1.5.0', text: 'C' };
-  const base = { ver: '1.4.0', text: 'B' };
-  assert.deepEqual(U.chooseReady({ cached: cache, baseline: base }), {
-    from: 'cache',
-    ver: '1.5.0',
-    text: 'C',
-  });
-  // 缓存比基线旧（回滚 / 清单降级）：启动仍跑包内基线，不能拿旧包覆盖新基线
-  assert.deepEqual(U.chooseReady({ cached: { ver: '1.3.0', text: 'C' }, baseline: base }), {
-    from: 'baseline',
-    ver: '1.4.0',
-    text: 'B',
-  });
-  assert.deepEqual(U.chooseReady({ baseline: base }), {
-    from: 'baseline',
-    ver: '1.4.0',
-    text: 'B',
-  });
-  assert.deepEqual(U.chooseReady({}), { from: 'none', ver: '', text: '' });
-  // text 为空的记录视作不存在（落盘损坏/半截缓存不得被执行）
-  assert.deepEqual(U.chooseReady({ cached: { ver: '9.9.9', text: '' } }), {
-    from: 'none',
-    ver: '',
-    text: '',
-  });
-});
-
 test('pickBundle：有更高版本才下载，已最新/锁定/无清单都保持不动', () => {
   const latest = manifest();
   assert.deepEqual(U.pickBundle({ readyVer: '1.4.0', latest, shellVer: '1.0.0' }), {
     action: 'download',
     ver: '1.5.0',
-    file: 'pocketcc-remote-1.5.0.js',
+    file: 'pocketcc-remote-config-1.5.0.json',
     reason: 'newer',
   });
   assert.equal(U.pickBundle({ readyVer: '1.5.0', latest, shellVer: '1.0.0' }).action, 'stay');
@@ -159,12 +131,12 @@ test('pickBundle：min 闸门——目标须够格且带地址，否则判为不
   // latest 高于 min：直接取 latest
   const ok = manifest({
     min: '1.4.0',
-    versions: [{ ver: '1.4.2', file: 'pocketcc-remote-1.4.2.js' }],
+    versions: [{ ver: '1.4.2', file: 'pocketcc-remote-config-1.4.2.json' }],
   });
   assert.deepEqual(U.pickBundle({ readyVer: '1.3.0', latest: ok, shellVer: '1.0.0' }), {
     action: 'download',
     ver: '1.5.0',
-    file: 'pocketcc-remote-1.5.0.js',
+    file: 'pocketcc-remote-config-1.5.0.json',
     reason: 'newer',
   });
 
@@ -172,12 +144,12 @@ test('pickBundle：min 闸门——目标须够格且带地址，否则判为不
   const stale = manifest({
     latest: '1.1.0',
     min: '1.2.0',
-    versions: [{ ver: '1.3.1', file: 'pocketcc-remote-1.3.1.js' }],
+    versions: [{ ver: '1.3.1', file: 'pocketcc-remote-config-1.3.1.json' }],
   });
   assert.deepEqual(U.pickBundle({ readyVer: '1.0.0', latest: stale, shellVer: '1.0.0' }), {
     action: 'download',
     ver: '1.3.1',
-    file: 'pocketcc-remote-1.3.1.js',
+    file: 'pocketcc-remote-config-1.3.1.json',
     reason: 'newer',
   });
 
@@ -258,20 +230,25 @@ test('shouldCheck：手动放行，定时轮受自动开关与最小间隔约束
 
 test('tagsFor：latest 用顶层标签，versions 条目用自己的，查不到则空', () => {
   const latest = manifest({
-    versions: [{ ver: '1.4.2', file: 'v.js', sha256: 'CC', hmac: 'DD' }],
+    versions: [
+      { ver: '1.4.2', file: 'pocketcc-remote-config-1.4.2.json', sha256: 'CC', hmac: 'DD' },
+    ],
   });
   assert.deepEqual(U.tagsFor(latest, '1.5.0'), { sha256: 'aa', hmac: 'bb' });
   assert.deepEqual(U.tagsFor(latest, '1.4.2'), { sha256: 'cc', hmac: 'dd' }); // 小写口径
   assert.deepEqual(U.tagsFor(latest, '1.0.0'), { sha256: '', hmac: '' });
   assert.deepEqual(U.tagsFor(null, '1.5.0'), { sha256: '', hmac: '' });
   // 带 file 时按名字精确定位（快照通道同号多份靠这一维分开）：先命中顶层，再命中条目
-  assert.deepEqual(U.tagsFor(latest, 'whatever', 'pocketcc-remote-1.5.0.js'), {
+  assert.deepEqual(U.tagsFor(latest, 'whatever', 'pocketcc-remote-config-1.5.0.json'), {
     sha256: 'aa',
     hmac: 'bb',
   });
-  assert.deepEqual(U.tagsFor(latest, 'whatever', 'v.js'), { sha256: 'cc', hmac: 'dd' });
+  assert.deepEqual(U.tagsFor(latest, 'whatever', 'pocketcc-remote-config-1.4.2.json'), {
+    sha256: 'cc',
+    hmac: 'dd',
+  });
   // file 对不上时回落到按版本，旧调用方式行为不变
-  assert.deepEqual(U.tagsFor(latest, '1.4.2', 'nope.js'), { sha256: 'cc', hmac: 'dd' });
+  assert.deepEqual(U.tagsFor(latest, '1.4.2', 'nope.json'), { sha256: 'cc', hmac: 'dd' });
 });
 
 test('mergeVersions：同版本以新为准、降序排列、只留最近几条', () => {
@@ -299,7 +276,7 @@ test('mergeVersions：同版本以新为准、降序排列、只留最近几条'
 test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清单字段名单一真相）', () => {
   const built = U.makeLatest({
     latest: '1.5.0',
-    file: 'pocketcc-remote-1.5.0.js',
+    file: 'pocketcc-remote-config-1.5.0.json',
     sha256: 'DEADBEEF',
     hmac: 'CAFEBABE',
     size: 1234,
@@ -307,12 +284,19 @@ test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清
     min: '1.2.0',
     shellMin: '1.3.0',
     prev: {
-      versions: [{ ver: '1.4.0', file: 'pocketcc-remote-1.4.0.js', sha256: 'old', hmac: 'oldmac' }],
+      versions: [
+        {
+          ver: '1.4.0',
+          file: 'pocketcc-remote-config-1.4.0.json',
+          sha256: 'old',
+          hmac: 'oldmac',
+        },
+      ],
     },
     added: [
       {
         ver: '1.5.0',
-        file: 'pocketcc-remote-1.5.0.js',
+        file: 'pocketcc-remote-config-1.5.0.json',
         notes: '修了个坑',
         sha256: 'DEADBEEF',
         hmac: 'CAFEBABE',
@@ -323,7 +307,7 @@ test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清
   const back = U.parseLatest(JSON.stringify(built));
   assert.ok(back, '发布侧产物必须能被客户端解析');
   assert.equal(back.latest, '1.5.0');
-  assert.equal(back.file, 'pocketcc-remote-1.5.0.js');
+  assert.equal(back.file, 'pocketcc-remote-config-1.5.0.json');
   assert.equal(back.sha256, 'deadbeef'); // 摘要归小写，与构建侧同口径
   assert.equal(back.hmac, 'cafebabe');
   assert.equal(back.size, 1234);
@@ -340,7 +324,7 @@ test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清
   assert.equal(d.action, 'download');
   assert.equal(
     U.assertUrl(d.file, 'https://pcc.example.test/ext/'),
-    'https://pcc.example.test/ext/pocketcc-remote-1.5.0.js',
+    'https://pcc.example.test/ext/pocketcc-remote-config-1.5.0.json',
   );
   // publishedAt 只给人看：客户端不认它，也就不拿发布时刻做任何判据
   assert.equal('publishedAt' in back, false);
@@ -360,7 +344,7 @@ test('isRevoked：只把「清单已停止支持」类原因算作废，网络�
 test('shouldPromptUpdate/pendingNote：只在确有另一份发布物待刷新时开口', () => {
   const ctx = { state: U.STATE.READY, pendingId: '1.5.0' };
   assert.equal(U.shouldPromptUpdate(ctx), true);
-  assert.equal(U.pendingNote(ctx), '新版 v1.5.0 已就绪，刷新页面即生效');
+  assert.equal(U.pendingNote(ctx), '新配置 v1.5.0 已就绪，刷新页面即生效');
 
   assert.equal(U.shouldPromptUpdate({ ...ctx, pendingId: '' }), false);
   assert.equal(U.shouldPromptUpdate({ ...ctx, locked: true }), false);

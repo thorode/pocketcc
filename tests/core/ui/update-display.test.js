@@ -71,7 +71,7 @@ test('横幅判据：就绪态给绿条 + 可刷新，且「稍后」知道要�
   assert.equal(v.tone, 'ready');
   assert.equal(v.canReload, true);
   assert.equal(v.dismissId, '1.4.0');
-  assert.match(v.text, /^新版 v1\.4\.0 已下载完成，刷新页面即生效$/);
+  assert.match(v.text, /^新配置 v1\.4\.0 已下载完成，刷新页面即生效$/);
 });
 
 test('横幅判据：锁定与「稍后」过同一身份都不该再开口（正交开关位不参与状态机）', () => {
@@ -93,7 +93,7 @@ test('横幅判据：验签未过是被篡改的唯一信号，必须可见但�
     const v = updateBannerView(snap({ state: 'failed', reason }));
     assert.equal(v.tone, 'warn', reason);
     assert.equal(v.canReload, false, reason);
-    assert.match(v.text, /更新包校验未通过，仍在使用 v1\.3\.0/, reason);
+    assert.match(v.text, /配置包校验未通过，仍在使用本地配置 v1\.3\.0/, reason);
   }
 });
 
@@ -134,7 +134,7 @@ test('系统 tab 升级区：快照与来源都缺失时照常摆事实，不抛
 test('系统 tab 升级区：来源口径中文化，熔断暂停与失败原因都要摆出来', () => {
   const src = { ver: '1.4.0', from: 'cache', degraded: false, shellVer: '1.3.0' };
   const ok = buildUpdateSys(snap(), src);
-  assert.ok(ok.includes('v1.4.0（已下载的新版）'), ok);
+  assert.ok(ok.includes('v1.4.0（已就绪配置）'), ok);
   assert.ok(ok.includes('9f2c1b7ad4e8'), 'sha 只展示前 12 位');
   assert.ok(!ok.includes('9f2c1b7ad4e80635'), '不铺满整串摘要');
   assert.ok(ok.includes('2026-04-18 09:30'), '检查时刻到分钟');
@@ -169,7 +169,7 @@ test('欢迎页脚：只有真有新版待生效才追加那句，其余情况�
   assert.ok(plain.includes('由<span'), '署名行是视觉重点');
   assert.ok(!plain.includes('赠予'), '不再有按人赠予的口径');
   const withNote = welcomeCardHTML(snap());
-  assert.match(withNote, /pocketcc v[\w.]+ · 新版 v1\.4\.0 已就绪，刷新页面即生效<\/div>/);
+  assert.match(withNote, /pocketcc v[\w.]+ · 新配置 v1\.4\.0 已就绪，刷新页面即生效<\/div>/);
   // 锁定态不该在页脚继续催刷新
   assert.ok(!welcomeCardHTML(snap({ locked: true })).includes('已就绪'), '锁定即不再提示');
 });

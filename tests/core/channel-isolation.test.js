@@ -83,10 +83,13 @@ test('三处实例命名一律由同一后缀派生，源码里不留硬编码�
   );
   assert.ok(!/'pocketcc\.u/.test(player), 'player.js 残留硬编码 pocketcc.u 前缀');
 
-  // 握手名只认 NS 常量：bridge 与 shell 各引一次，任何一侧写死字面量都会当场断链
+  // 握手名只认 NS 常量：bridge 与主程序入口各引一次，任何一侧写死字面量都会当场断链
   assert.ok(
     src('bridge.js').includes("import { NS } from './core/constants.js'"),
     'bridge.js 未引 NS',
   );
-  assert.ok(src('shell.js').includes('NS'), 'shell.js 未引 NS');
+  assert.ok(
+    src('core/update-client.js').includes("import { NS } from './constants.js'"),
+    'update-client.js 未引 NS',
+  );
 });

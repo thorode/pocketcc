@@ -232,7 +232,7 @@ const LOGOUT_PANE_ID = 'system';
 
 // ───────────── 升级通道展示（四层提示中的两层：面板横幅 + 「系统」tab 只读行）─────────────
 /** 运行来源中文口径（快照 runningFrom / 壳交接 from 共用） */
-const SOURCE_ZH = { cache: '已下载的新版', baseline: '包内基线', none: '未就绪', unknown: '未知' };
+const SOURCE_ZH = { cache: '已就绪配置', baseline: '包内默认', none: '未就绪', unknown: '未知' };
 
 /**
  * 检查时刻展示（面板与日志同一口径）：未检过回「从未」，否则绝对时间到分钟。
@@ -278,7 +278,7 @@ export function updateBannerView(snap, cfg) {
   ) {
     return {
       tone: 'warn',
-      text: `更新包校验未通过，仍在使用 v${snap.runningVer || '?'}${extra}`,
+      text: `配置包校验未通过，仍在使用本地配置 v${snap.runningVer || '?'}${extra}`,
       canReload: false,
       dismissId: String(snap.pendingId || ''),
     };
@@ -293,7 +293,7 @@ export function updateBannerView(snap, cfg) {
   ) {
     return {
       tone: 'ready',
-      text: `新版 v${snap.pendingId} 已下载完成，刷新页面即生效${extra}`,
+      text: `新配置 v${snap.pendingId} 已下载完成，刷新页面即生效${extra}`,
       canReload: true,
       dismissId: String(snap.pendingId || ''),
     };
@@ -351,19 +351,15 @@ function updateSysBody(s, r) {
       ? ''
       : row('发布通道', CHANNEL_NAME, '非正式构建，数据与正式版互不相通');
   return (
-    row('版本', `壳 ${shell} · 远程体 v${revision()}`, '壳与远程体各自版本，不同属正常') +
+    row('版本', `壳 ${shell} · 主程序 v${revision()}`, '主程序随扩展包发布，远程只更新配置') +
     chan +
-    row('正在运行', running, '本次页面执行的远程体来源；快照通道另挂正文摘要前 8 位') +
-    row(
-      '本地已就绪',
-      ready,
-      '下次刷新会执行的版本（缓存与基线取高）；摘要与「正在运行」不同即为另一份正文',
-    ) +
+    row('正在运行', running, '主程序来源；快照通道另挂配置摘要前 8 位') +
+    row('本地已就绪', ready, '下次刷新会应用的配置版本；摘要与「正在运行」不同即为另一份配置') +
     row('待生效', pending) +
     row(
-      '就绪包摘要',
+      '就绪配置摘要',
       s.readySha ? s.readySha.slice(0, 12) : '—',
-      '本地就绪那份正文的 sha256 前 12 位（排查用：与清单里的 sha256、正文文件名里那段同源）',
+      '已验签配置 JSON 的 sha256 前 12 位（排查用）',
     ) +
     row(
       '最近检查',
@@ -375,7 +371,7 @@ function updateSysBody(s, r) {
     }></label>` +
     '<div class="pc-upd-btns">' +
     '<button class="pc-btn" id="pc-upd-check" type="button">检查更新</button>' +
-    '<button class="pc-btn" id="pc-upd-clear" type="button">清除已下载包</button>' +
+    '<button class="pc-btn" id="pc-upd-clear" type="button">清除已下载配置</button>' +
     '</div>'
   );
 }

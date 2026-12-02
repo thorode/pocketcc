@@ -25,3 +25,13 @@ nul
 references/
 # 编辑器本地配置（个人偏好，不外推给克隆者）
 .vscode/
+/.idea/inspectionProfiles/Project_Default.xml
+/.idea/.gitignore
+/.idea/db-forest-config.xml
+/.idea/deployment.xml
+/.idea/editorJumperProjectSettings.xml
+/.idea/misc.xml
+/.idea/modules.xml
+/.idea/pocketcc.iml
+/.idea/prettier.xml
+/.idea/vcs.xml

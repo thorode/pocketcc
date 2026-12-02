@@ -1,4 +1,4 @@
-// 口袋控制中心 — 远程体内的 MAIN world 编排器（薄壳 shell.js exec 远程体后由本文件装配生命周期）。
+// 口袋控制中心 — 固定随扩展包注入的 MAIN world 编排器。
 // 运行在页面自身 JS 上下文，可访问 cc / __require / CryptoJS 等游戏全局。
 //
 // 本文件只剩编排：按 cocos 引擎/场景就绪时机，串起各 core 模块。
@@ -15,16 +15,23 @@
 import { createLog } from './core/log.js';
 import { game } from './core/game.js';
 import { bus, EVT } from './core/bus.js';
-import { loadAllConfigs, startFeatures, migrateLegacyKeys } from './core/registry.js';
+import {
+  configs,
+  loadAllConfigs,
+  startFeatures,
+  migrateLegacyKeys,
+  features,
+} from './core/registry.js';
 import { startPlayerWatch, waitUid } from './core/player.js';
 import { installAutoLogin } from './core/auto-login.js';
 import { installReconnectHooks, installLaunchWatchdog, watchLoginSuccess } from './core/session.js';
 import { mountUI } from './core/ui/index.js';
 import { showWelcome } from './core/ui/welcome.js';
 import { revision } from './core/update.js';
-import { installUpdateMirror, runSource } from './core/update-client.js';
+import { askRemoteConfig, installUpdateMirror, runSource } from './core/update-client.js';
 import { startSceneWatcher, getCurrentScene } from './core/scene-watcher.js';
 import { installModeGate } from './core/mode.js';
+import { installRemoteConfig } from './remote-config.js';
 
 (() => {
   if (window.__pocketccInited) return;
@@ -104,7 +111,13 @@ import { installModeGate } from './core/mode.js';
           loadAllConfigs({ preLogin: preLogin }),
         );
       })
-      .then(() => {
+      .then(async () => {
+        // 配置读盘完成后再套远程补丁，避免被 loadAllConfigs 覆盖；失败一律保留本地配置。
+        await installRemoteConfig({
+          text: askRemoteConfig(),
+          descriptors: features(),
+          configs,
+        });
         installReconnectHooks();
         installLaunchWatchdog();
       });
@@ -120,10 +133,10 @@ import { installModeGate } from './core/mode.js';
         showWelcome();
       });
     });
-    // 运行来源由壳交接（缓存远程体 / 包内基线 / 降级），真机排障时先看这一行再下结论
+    // 运行来源由后台快照交接（已就绪配置 / 包内默认），真机排障时先看这一行再下结论
     const src = runSource();
     logCore.info(
-      'initialized, rev %s (bundle v%s from %s%s, shell v%s)',
+      'initialized, rev %s (config v%s from %s%s, shell v%s)',
       revision(),
       src.ver || '?',
       src.from,

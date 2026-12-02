@@ -10,21 +10,21 @@
 
 ## 文档索引
 
-| 文档                                       | 模块                      | 一句话职责                                                                                |
-| ------------------------------------------ | ------------------------- | ----------------------------------------------------------------------------------------- |
-| [core/battle.md](core/battle.md)           | `src/core/battle.js`      | 行军发包载荷构造（三场景：快速/普通/活动派兵）                                            |
-| [core/march.md](core/march.md)             | `src/core/march.js`       | 行军统一抽象（取列表/名额/发撤/生命周期），归一 8 个 feat                                 |
-| [core/item.md](core/item.md)               | `src/core/item.js`        | 物品查询/标识薄工具层（持有量/中文名/奖励解析），收口 4 个 feat                           |
-| [core/map.md](core/map.md)                 | `src/core/map.js`         | 世界地图常量真相+三系坐标转换+单窗 901 只读查询底座，收口 map-meta/coord 与 3 处 901 探针 |
-| [core/cycle.md](core/cycle.md)             | `src/core/cycle.js`       | A 原语：电平调和循环驱动器（单飞/合并/绝不停摆），已收口 P0 四 feat                       |
+| 文档                                           | 模块                        | 一句话职责                                                                                |
+| ---------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------- |
+| [core/battle.md](core/battle.md)               | `src/core/battle.js`        | 行军发包载荷构造（三场景：快速/普通/活动派兵）                                            |
+| [core/march.md](core/march.md)                 | `src/core/march.js`         | 行军统一抽象（取列表/名额/发撤/生命周期），归一 8 个 feat                                 |
+| [core/item.md](core/item.md)                   | `src/core/item.js`          | 物品查询/标识薄工具层（持有量/中文名/奖励解析），收口 4 个 feat                           |
+| [core/map.md](core/map.md)                     | `src/core/map.js`           | 世界地图常量真相+三系坐标转换+单窗 901 只读查询底座，收口 map-meta/coord 与 3 处 901 探针 |
+| [core/cycle.md](core/cycle.md)                 | `src/core/cycle.js`         | A 原语：电平调和循环驱动器（单飞/合并/绝不停摆），已收口 P0 四 feat                       |
 | [core/snapshot-pool.md](core/snapshot-pool.md) | `src/core/snapshot-pool.js` | D 原语：快照观测池（边沿推送即事实、无重放读通道时的入池/键控去重/延迟消耗）              |
-| [core/resource.md](core/resource.md)       | `src/core/resource.js`    | 资源田编号真相+只读查询薄底座（groupType/族级天花板/`RESOURCE_MAX_LEVEL`）                |
-| [core/world-state.md](core/world-state.md) | `src/core/world/state.js` | 世界态归一层（Kind/Place/Phase/Gen），为 `world` 门控与跨服图降级提供单一真相             |
-| [core/reactor.md](core/reactor.md)         | `src/core/reactor.js`     | 功能调度中枢：spec 说明书驱动的生命周期装配、门控重算、`ctx.on.*` 退订托管                |
-| [core/net.md](core/net.md)                 | `src/core/net.js`         | 网络底座：双通道 hook + 三 bus 命名空间 + promise 发包 + req↔resp reqTime 配对            |
-| [core/registry.md](core/registry.md)       | `src/core/registry.js`    | 特征存储与运行时编排：descriptor 聚合 + 配置版本化（version/migrate/strictConfig）        |
-| [core/storage.md](core/storage.md)         | `src/core/storage.js`     | UID 隔离存储抽象：双 blob + slot + raw 通道 + 每 blob 串行队列 + 上下文失效降级           |
-| [core/ui.md](core/ui.md)                   | `src/core/acl/ui.js`      | 原生 UI 开关/回退：OpenUI/CloseUI 主路 + 组件 `close()` 逐层回退兜底（Esc 关窗/回退）     |
+| [core/resource.md](core/resource.md)           | `src/core/resource.js`      | 资源田编号真相+只读查询薄底座（groupType/族级天花板/`RESOURCE_MAX_LEVEL`）                |
+| [core/world-state.md](core/world-state.md)     | `src/core/world/state.js`   | 世界态归一层（Kind/Place/Phase/Gen），为 `world` 门控与跨服图降级提供单一真相             |
+| [core/reactor.md](core/reactor.md)             | `src/core/reactor.js`       | 功能调度中枢：spec 说明书驱动的生命周期装配、门控重算、`ctx.on.*` 退订托管                |
+| [core/net.md](core/net.md)                     | `src/core/net.js`           | 网络底座：双通道 hook + 三 bus 命名空间 + promise 发包 + req↔resp reqTime 配对            |
+| [core/registry.md](core/registry.md)           | `src/core/registry.js`      | 特征存储与运行时编排：descriptor 聚合 + 配置版本化（version/migrate/strictConfig）        |
+| [core/storage.md](core/storage.md)             | `src/core/storage.js`       | UID 隔离存储抽象：双 blob + slot + raw 通道 + 每 blob 串行队列 + 上下文失效降级           |
+| [core/ui.md](core/ui.md)                       | `src/core/acl/ui.js`        | 原生 UI 开关/回退：OpenUI/CloseUI 主路 + 组件 `close()` 逐层回退兜底（Esc 关窗/回退）     |
 
 （规划中：core/player.md——后续同类 API 改动时补。）
 
@@ -52,11 +52,12 @@
 
 跨模块的架构级取舍——那些「后来者会问为什么不是另一种做法」且难以逆转的决定，一篇一个，按序编号，放 [`adr/`](adr/)：
 
-| 编号                                                     | 决定                                 | 状态           |
-| -------------------------------------------------------- | ------------------------------------ | -------------- |
-| [ADR-0001](adr/0001-uid-gated-build-distribution.md)     | 构建期按 UID 出授权包                | 已被 0002 取代 |
-| [ADR-0002](adr/0002-remote-bundle-delivery.md)           | 远程下发 bundle（薄壳 + OSS 远程体） | accepted       |
-| [ADR-0003](adr/0003-release-channels.md)                 | 发布通道是版本号之外的独立维度       | accepted       |
+| 编号                                                 | 决定                           | 状态           |
+| ---------------------------------------------------- | ------------------------------ | -------------- |
+| [ADR-0001](adr/0001-uid-gated-build-distribution.md) | 构建期按 UID 出授权包          | 已被 0002 取代 |
+| [ADR-0002](adr/0002-remote-bundle-delivery.md)       | 远程下发 bundle（历史方案）    | superseded     |
+| [ADR-0004](adr/0004-remote-config-only.md)           | 固定主程序，远程只发配置 JSON  | accepted       |
+| [ADR-0003](adr/0003-release-channels.md)             | 发布通道是版本号之外的独立维度 | accepted       |
 
 与 `core/*.md`「一个 API 一篇」的分工：ADR 记的是**整体形态与有意反转**（为什么承担远程下发风险、为什么通道不能进版本号），API 文档记的是**模块内部的取舍**。新增一篇的格式与「什么时候值得写」见 skill `domain-modeling`。
 

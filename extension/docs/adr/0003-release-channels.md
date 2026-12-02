@@ -14,7 +14,7 @@ status: accepted
 
 只加存储前缀不足以让三档并存：`chrome.storage.local` 的隔离边界是**扩展 ID**，而 ID 由 `manifest.key` 派生。带着同一个 key 的三个目录在 Chrome 眼里是同一个扩展，第二个直接 ID 冲突、装不上。所以三档各持一组 key（`extension/channel-keys.json`，只含公钥派生物、不含私钥），换来三个互不相干的实例：数据天然隔离、可同时安装。tracked 的 `extension/manifest.json` 存的是 **dev key**，正式与快照的 key 在打包时按通道注入——这条安排是为了让正式 ID 从此不再变动（朋友手上的实例与数据不受后续任何改造影响）。
 
-实例命名口径一律带通道后缀（`.dev` / `.snapshot`，**正式刻意留空**）：postMessage 协议名 `NS`、存储键前缀根段 `STORAGE_ROOT`、升级三键 `pccupd*:bundle|state|pref`。收口在 `core/constants.js` 一处，漏一处就留下一条跨通道互踩的通路——三档都往同一个游戏页的 MAIN world 注入，两套远程体并存等于同一个账号跑了两套自动化。留空后缀的代价换来了存量用户零迁移。
+实例命名口径一律带通道后缀（`.dev` / `.snapshot`，**正式刻意留空**）：postMessage 协议名 `NS`、存储键前缀根段 `STORAGE_ROOT`、升级三键 `pccupd*:bundle|state|pref`。收口在 `core/constants.js` 一处，漏一处就留下一条跨通道互踩的通路——三档都往同一个游戏页的 MAIN world 注入，两套主程序并存等于同一个账号跑了两套自动化。留空后缀的代价换来了存量用户零迁移。
 
 ## 补充：快照通道的发布身份带正文摘要
 
@@ -40,7 +40,7 @@ status: accepted
 ## Consequences
 
 - 三档各有一份 `latest.json` 与一套版本史（`extension/out/release/oss/`、`extension/out/snapshot/oss/`），快照不会推给正式用户；代价是要「转正」得把同一批代码按正式通道再发一次。两档的**发布身份也不同维**（正式看号、快照看号加摘要），所以 `publish-oss.mjs` 的「同号摘要不同」告警只在正式通道开口。
-- 「只启用一个通道」是使用纪律而非硬约束。同页互斥由壳的启动标志兜底：后到的通道不执行远程体，只在控制台留一条指名占用通道的告警。
+- 「只启用一个通道」是使用纪律而非硬约束。同页互斥由主程序的启动标志兜底：后到的通道不再装配主程序，只在控制台留一条指名占用通道的告警。
 - 改任何一条 key 等于换一个全新实例（数据从零开始）。三条线一旦定稿就别再动。
 - 撤回一个已发布的正文，删 OSS 文件是无效的——正文可能已落进各机器的升级缓存。真正的吊销手段是清单里的 `min` / `shell-min` 门槛与 `blockedId` 隔离；正式通道外加发一个更高版本号，快照通道重发一份新正文（换摘要即换身份）就够了。
 - dev 侧一次性代价：`extension/manifest.json` 换成 dev key 后扩展 ID 变了，此前装在旧 ID 上的调试配置在新实例里看不见，需重新配一遍。

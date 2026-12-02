@@ -1,5 +1,5 @@
 // 快照通道的「发布身份」单测：版本号刻意钉死（团队约定 snapshot 一律 1.0.0，不让号膨胀），
-// 于是「同一版本号的另一份正文」必须能被认成新版，而这条判据只在 channel=snapshot 下成立。
+// 于是「同一版本号的另一份配置」必须能被认成新版，而这条判据只在 channel=snapshot 下成立。
 // 纪律：release 侧的一切行为由 update-policy.test.js 守住（本文件不改它一个字节），这里只验分叉的那一半。
 // 通道靠构建期 define 承载：本文件在 import 之前把 __PCC_CHANNEL__ 设为 snapshot，且此前不碰 constants.js，
 // 这样 update.js 连同它 import 的 constants.js 都是同一次解析的新鲜实例。
@@ -13,31 +13,31 @@ globalThis.__UPDATE_KEY__ = 'k-test';
 
 const U = await import('../../extension/src/core/update.js');
 
-/** 正文摘要的两段假值（同一版本号、两份正文） */
+/** 配置摘要的两段假值（同一版本号、两份配置） */
 const SHA_A = '03b3905465cc522a00000000000000000000000000000000000000000009e5ca';
 const SHA_B = 'aa11bb2233445566000000000000000000000000000000000000000000ff00ee';
 
 /**
- * 造一份快照通道清单：latest 与 versions 里同一版本号挂两份正文
+ * 造一份快照通道清单：latest 与 versions 里同一版本号挂两份配置
  * @param {object} [over] 覆盖顶层字段
  * @returns {ReturnType<U.parseLatest>}
  */
 function manifest(over = {}) {
   return U.parseLatest({
     latest: '1.0.0',
-    file: 'pocketcc-remote-1.0.0-aa11bb22.js',
+    file: 'pocketcc-remote-config-1.0.0-aa11bb22.json',
     sha256: SHA_B,
     hmac: 'bb',
     versions: [
       {
         ver: '1.0.0',
-        file: 'pocketcc-remote-1.0.0-aa11bb22.js',
+        file: 'pocketcc-remote-config-1.0.0-aa11bb22.json',
         sha256: SHA_B,
         hmac: 'bb',
       },
       {
         ver: '1.0.0',
-        file: 'pocketcc-remote-1.0.0-03b39054.js',
+        file: 'pocketcc-remote-config-1.0.0-03b39054.json',
         sha256: SHA_A,
         hmac: 'aa',
       },
@@ -103,7 +103,7 @@ test('pickBundle：同号新正文照样下载，摘要相同才算了结', () =
     {
       action: 'download',
       ver: '1.0.0',
-      file: 'pocketcc-remote-1.0.0-aa11bb22.js',
+      file: 'pocketcc-remote-config-1.0.0-aa11bb22.json',
       reason: 'newer',
     },
   );
@@ -155,7 +155,11 @@ test('pickBundle：隔离按身份生效，同号的另一份新正文不会被�
     'quarantined',
   );
   // 清单换上另一份正文（versions 里的旧摘要那份）：隔离不该把它一起闷掉
-  const back = manifest({ file: 'pocketcc-remote-1.0.0-03b39054.js', sha256: SHA_A, hmac: 'aa' });
+  const back = manifest({
+    file: 'pocketcc-remote-config-1.0.0-03b39054.json',
+    sha256: SHA_A,
+    hmac: 'bb',
+  });
   assert.deepEqual(
     U.pickBundle({
       readyVer: '1.0.0',
@@ -167,7 +171,7 @@ test('pickBundle：隔离按身份生效，同号的另一份新正文不会被�
     {
       action: 'download',
       ver: '1.0.0',
-      file: 'pocketcc-remote-1.0.0-03b39054.js',
+      file: 'pocketcc-remote-config-1.0.0-03b39054.json',
       reason: 'newer',
     },
     '回滚索引里那份旧正文与出错那份不是同一个发布物',
@@ -176,7 +180,7 @@ test('pickBundle：隔离按身份生效，同号的另一份新正文不会被�
 
 test('tagsFor：同号多份正文靠 file 定位，标签不会张冠李戴', () => {
   const latest = manifest();
-  assert.deepEqual(U.tagsFor(latest, '1.0.0', 'pocketcc-remote-1.0.0-03b39054.js'), {
+  assert.deepEqual(U.tagsFor(latest, '1.0.0', 'pocketcc-remote-config-1.0.0-03b39054.json'), {
     sha256: U.shaTag(SHA_A) + SHA_A.slice(8),
     hmac: 'aa',
   });
@@ -199,7 +203,7 @@ test('mergeVersions：同号不同摘要是两条发布物，都得留着；同�
 test('makeLatest：快照通道产物仍被客户端原样读回（versions 里同号两条都在）', () => {
   const built = U.makeLatest({
     latest: '1.0.0',
-    file: 'pocketcc-remote-1.0.0-aa11bb22.js',
+    file: 'pocketcc-remote-config-1.0.0-aa11bb22.json',
     sha256: SHA_B,
     hmac: 'bb',
     size: 1265628,
@@ -208,7 +212,7 @@ test('makeLatest：快照通道产物仍被客户端原样读回（versions 里�
     added: [
       {
         ver: '1.0.0',
-        file: 'pocketcc-remote-1.0.0-aa11bb22.js',
+        file: 'pocketcc-remote-config-1.0.0-aa11bb22.json',
         notes: '',
         sha256: SHA_B,
         hmac: 'bb',
@@ -223,7 +227,7 @@ test('makeLatest：快照通道产物仍被客户端原样读回（versions 里�
   assert.equal(d.action, 'download');
   assert.equal(
     U.assertUrl(d.file, 'https://pcc.example.test/ext/'),
-    'https://pcc.example.test/ext/pocketcc-remote-1.0.0-aa11bb22.js',
+    'https://pcc.example.test/ext/pocketcc-remote-config-1.0.0-aa11bb22.json',
     '带摘要段的文件名必须过 assertUrl（客户端唯一的地址校验）',
   );
 });
@@ -231,7 +235,7 @@ test('makeLatest：快照通道产物仍被客户端原样读回（versions 里�
 test('提示口径：pendingId 进文案，「稍后」只关掉那一份正文', () => {
   const ctx = { state: U.STATE.READY, pendingId: '1.0.0@aa11bb22' };
   assert.equal(U.shouldPromptUpdate(ctx), true);
-  assert.equal(U.pendingNote(ctx), '新版 v1.0.0@aa11bb22 已就绪，刷新页面即生效');
+  assert.equal(U.pendingNote(ctx), '新配置 v1.0.0@aa11bb22 已就绪，刷新页面即生效');
   assert.equal(U.shouldPromptUpdate({ ...ctx, dismissedId: '1.0.0@aa11bb22' }), false);
   assert.equal(
     U.shouldPromptUpdate({ ...ctx, dismissedId: '1.0.0@03b39054' }),

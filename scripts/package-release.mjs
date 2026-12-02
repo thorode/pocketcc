@@ -104,7 +104,14 @@ for (const f of await readdir(distDir)) {
 // 4. assets 整体拷贝
 await cp(`${root}extension/assets`, `${outDir}/assets`, { recursive: true });
 
-// 5. manifest：version 以构建版本覆写（单一真相源仍是根 package.json），name 按通道覆写。
+// 5. 包内默认配置：随扩展包发布，远程只更新 settings 补丁
+await mkdir(`${outDir}/config`, { recursive: true });
+await cp(
+  `${root}extension/config/pocketcc-remote-config.json`,
+  `${outDir}/config/pocketcc-remote-config.json`,
+);
+
+// 6. manifest：version 以构建版本覆写（单一真相源仍是根 package.json），name 按通道覆写。
 //    名字与 ID 无关（ID 只由 key 派生），改名字不会换实例；tracked 那份写「（开发版）」，因为那个目录就是 dev 实体。
 //    key 也在此按通道注入：tracked 的 extension/manifest.json 存的是 dev key（日常加载的就是那个目录），
 //    发布通道的 ID 放在 extension/channel-keys.json（只有公钥派生物、不含私钥）。

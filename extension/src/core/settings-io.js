@@ -37,7 +37,7 @@ const UID_MAX = 24;
  * @property {number} schema 格式版本
  * @property {string} uid 导出时的账号 UID（跨账号导入的提醒依据）
  * @property {string} exportedAt ISO 8601 导出时刻（UTC）
- * @property {{remote:string, channel:string}} from 导出方的远程体版本与发布通道（排查用，不参与判据）
+ * @property {{remote:string, channel:string}} from 导出方的扩展版本与发布通道（排查用，不参与判据）
  * @property {Record<string,*>} settings 配置 blob 的键值快照
  */
 

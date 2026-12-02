@@ -89,7 +89,7 @@
 
 > Chrome/Edge 会定期弹「请停用开发者扩展」提醒，属正常现象，保留即可。
 
-装好后日常升级无需任何操作：后台每 4 小时检查一次，新正文经双验（SHA-256 + HMAC）后只写入缓存，面板提示「刷新页面即生效」——**运行期永不热替换**，不会打断进行中的行军。OSS 不可用时照旧运行包内基线。这套分发的设计缘由（含为何不发 CRX）见 [extension/README.md · 打包与发版](./extension/README.md#打包与发版)。
+装好后日常升级无需任何操作：后台每 4 小时检查一次，新配置 JSON 经双验（SHA-256 + HMAC）后只写入缓存，面板提示「新配置已就绪，刷新页面即生效」——**运行期永不热替换**，不会打断进行中的行军。OSS 不可用时照旧运行包内默认配置。这套分发的设计缘由（含为何不发 CRX）见 [extension/README.md · 打包与发版](./extension/README.md#打包与发版)。
 
 想从源码自行编译的读者（面向贡献者与审计者）：请转 [extension/README.md · 构建与安装](./extension/README.md#构建与安装)。
 
@@ -155,14 +155,14 @@ node cli.js parse && node cli.js html     # 解码入库 → 渲染 analysis/<id
 
 ```
 pocketcc/
-├─ extension/            Chrome MV3 扩展工程：薄壳（本地）+ 远程体（OSS 分发），详见 extension/README.md
+├─ extension/            Chrome MV3 扩展工程：主程序随包注入 + 远程配置（OSS 分发），详见 extension/README.md
 │  └─ docs/              核心模块设计文档 + adr/ 架构决策记录
 ├─ dashcam/              报文/日志接收服务 + 离线分析 CLI，详见 dashcam/README.md
 ├─ warroom/              战报下载·解码·复盘工作台（SQLite + 单文件 HTML），详见 warroom/README.md
 ├─ scripts/              构建发版、架构守卫、协议注册表抽取、录制对拍内核
 ├─ tests/                判据层单测（node:test）
 ├─ GLOSSARY.md           业务与架构术语表
-└─ esbuild.config.mjs    六入口打包配置，升级基址的唯一真相
+└─ esbuild.config.mjs    五入口打包配置，升级基址的唯一真相
 ```
 
 ## 参与
@@ -194,3 +194,7 @@ Copyright (C) 2026 oldmanpushcart <oldmanpushcart@gmail.com>
 - 已按 GPLv3 发布的版本，其许可不可撤回。即便日后本项目的许可策略发生变化，此前流出的版本仍依 GPLv3 约束。
 
 > 使用本软件不构成对游戏本体的任何权利主张，亦不能免除《口袋奇兵》用户协议的约束；风险由使用者自行承担（见[凭什么信这三条](#凭什么信这三条)末尾的说明）。
+
+## 安全审查记录
+
+2026-12-02 做了一轮后门/供应链安全审查，完整结果见 [security_audit_report.md](./security_audit_report.md)。当前源码未发现硬编码账号密码或明确的数据外传后门。审查发现的两项可利用问题已经修复：`postMessage` 通用存储代理现在拒绝写入 `pccupd:*` 升级键，且缓存正文在每次应用前重新做 SHA-256 + HMAC 双验；录制/日志上送 URL 现在只允许 `127.0.0.1`/`localhost:7391` 的 `/ingest` 与 `/log` 端点。远程更新机制已按推荐方案 A 落地：主程序 JS 固定随扩展包发布并由 `manifest.content_scripts` 直接注入，OSS 远程通道只下发 JSON 配置；配置补丁只能按 descriptor 白名单修改已声明的开关与标量字段，不会执行远程 JS。

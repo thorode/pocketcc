@@ -1,13 +1,13 @@
 // OSS 发布一条龙（仅构建期，零第三方依赖）：
 //   npm run publish:release      # 正式通道
 //   npm run publish:snapshot     # 快照通道
-// 职责：跑一次 release 构建 → 对远程体算 sha256/HMAC → 落「待上传件」到该通道的目录 → 生成/合并 latest.json
+// 职责：跑一次 release 构建 → 对远程配置 JSON 算 sha256/HMAC → 落「待上传件」到该通道的目录 → 生成/合并 latest.json
 //      → 自检升级地址三处同值 → 打印 OSS 控制台的上传清单与顺序。
 // 本脚本不直连 OSS：AccessKey 不落脚本、不进仓库，上传由控制台或 ossutil 手动执行（一次性配置见 extension/README.md）。
 // 清单判据（字段名、versions 归并、相对路径合法性、字段缺省）一律复用客户端的 core/update.js，两侧不留第二套口径。
 //
 // 发布通道（--channel=snapshot|release，缺省 release）是单一旋钮，一次定下三件事：
-//   基址（由 esbuild 的 UPDATE_BASES 按通道取）、待上传目录、分发壳目录；三条线各自一份 latest.json，
+//   基址（由 esbuild 的 UPDATE_BASES 按通道取）、待上传目录、分发包目录；三条线各自一份 latest.json，
 //   所以快照不会推给正式版用户。两条通道的**发布身份**不同：正式按版本号（升不升号由你拿主意，转正就重跑一次 publish:release），
 //   快照按「版本号@摘要前 8 位」：版本号可以长期钉在同一个号上，每次重发都是一份新正文（文件名与清单标签都跟着摘要走）。
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -61,13 +61,13 @@ const OSS_DIRS = {
   release: 'extension/out/release/oss',
   snapshot: 'extension/out/snapshot/oss',
 };
-/** @type {{[k:string]:string}} 各通道的分发目录（扩展 ID 不同，三份壳可同时装在一个浏览器里）；叶名统一为 pocketcc-extension */
+/** @type {{[k:string]:string}} 各通道的分发目录（扩展 ID 不同，三份包可同时装在一个浏览器里）；叶名统一为 pocketcc-extension */
 const PKG_DIRS = {
   release: 'extension/out/release/pocketcc-extension',
   snapshot: 'extension/out/snapshot/pocketcc-extension',
 };
 
-/** @type {string} 正式通道的分发目录（要发朋友的那份壳） */
+/** @type {string} 正式通道的分发目录（要发朋友的那份包） */
 const PKG_DEFAULT = `${root}${PKG_DIRS.release}`;
 
 /**
@@ -84,7 +84,7 @@ function resolvePath(raw) {
 }
 
 /**
- * 由手动指定的上传目录名派生分发壳目录（让两个产物同父、不致两档一新一旧）：
+ * 由手动指定的上传目录名派生分发包目录（让两个产物同父、不致两档一新一旧）：
  * 如 /tmp/x/oss → /tmp/x/pocketcc-extension、/tmp/x/oss-beta → /tmp/x/pocketcc-extension-beta。
  * 通道缺省目录不走这条（它们本就各自定在 PKG_DIRS 里）。
  * @param {string} dir 已归一的上传目录
@@ -101,7 +101,7 @@ const customOssDir = argVal('oss-dir') !== undefined;
 const ossDir = resolvePath(argVal('oss-dir')) || `${root}${OSS_DIRS[channel]}`;
 /** @type {string} 本通道的分发目录缺省值 */
 const pkgDefault = `${root}${PKG_DIRS[channel]}`;
-/** @type {string} 分发目录（壳 + 包内基线）；--pkg-dir= 优先，其次由 --oss-dir 派生，否则按通道取 */
+/** @type {string} 分发目录（固定主程序 + 包内默认配置）；--pkg-dir= 优先，其次由 --oss-dir 派生，否则按通道取 */
 let pkgDir =
   resolvePath(argVal('pkg-dir')) || (customOssDir ? derivePkg(ossDir) : '') || pkgDefault;
 
@@ -122,7 +122,7 @@ if (channel !== 'release' || pkgDir !== pkgDefault) {
 }
 if (channel !== 'release' && pkgDir === PKG_DEFAULT) {
   console.warn(
-    `[publish-oss] 注意：${channel} 通道仍会把壳写进 ${rel(PKG_DEFAULT)}/，那是要发朋友的那一份。` +
+    `[publish-oss] 注意：${channel} 通道仍会把分发包写进 ${rel(PKG_DEFAULT)}/，那是要发朋友的那一份。` +
       ` 请用 --pkg-dir= 指一个独立目录（或干脆不传，脚本会按通道落到 ${pkgDefault.slice(root.length)}/）。`,
   );
 }
@@ -132,17 +132,17 @@ if (channel !== 'release' && pkgDir === PKG_DEFAULT) {
 /** @type {string} 真实分发壳目录（仅供展示；干跑时构建会被引到临时位，这里仍指人手上那一份） */
 const pkgReal = pkgDir;
 
-// 干跑绝不碰分发壳：出壳那一步会把本次传入的验签密钥一并内联进壳（dist/background.js），
-// 拿一把试跑的钥干跑一次，人手上那批壳就作废了（扩展 ID 没变、装上却恒定验签失败，属最难查的一类问题）。
-// 所以干跑时把壳构建到一个固定的临时位，只为取到那份与待传件同批的 remote.js 算摘要。
+// 干跑绝不碰分发包：出包那一步会把本次传入的验签密钥一并内联进 background（dist/background.js），
+// 拿一把试跑的钥干跑一次，人手上那批包就作废了（扩展 ID 没变、装上却恒定验签失败，属最难查的一类问题）。
+// 所以干跑时把包构建到一个固定的临时位，只为取到与待传件同批的默认配置算摘要。
 if (dryRun) pkgDir = `${root}.reviewtmp/dryrun-pkg-${channel}`;
 
-/** @type {string} HMAC 密钥：同一个值既内联进壳、又用来签清单，缺一侧即客户端恒定验签失败 */
+/** @type {string} HMAC 密钥：同一个值既内联进 background、又用来签清单，缺一侧即客户端恒定验签失败 */
 const key = String(argVal('update-key') || process.env.PCC_UPDATE_KEY || '').trim();
 if (!key) {
   die(
     '缺 HMAC 密钥：设环境变量 PCC_UPDATE_KEY，或传 --update-key=<密钥>。' +
-      '该值必须与既往发布用的同一个（换了钥，老清单签出的包在新壳上全部验不过）。',
+      '该值必须与既往发布用的同一个（换了钥，老清单签出的配置在新包上全部验不过）。',
   );
 }
 
@@ -212,7 +212,7 @@ try {
 if (baseObj.protocol !== 'https:')
   die(`升级基址必须是 https（当前 ${baseObj.protocol}//）：${base}`);
 
-/** @type {string} 版本单一真相源（根 package.json），远程体与包内基线同批产出，共用它 */
+/** @type {string} 版本单一真相源（根 package.json），扩展包与远程配置同批产出，共用它 */
 const version = String(cfg.version || '');
 if (!/^\d+(\.\d+)*$/.test(version)) die(`版本号形态异常：${version}（应为点分数字）`);
 if (cfg.channel && cfg.channel !== channel) {
@@ -223,7 +223,7 @@ if (cfg.channel && cfg.channel !== channel) {
 
 // 文件名在算完摘要之后才定得下（快照通道要把摘要编进名字），故这一步推到 §4；此处先校验版本号形态与通道一致性。
 
-// ---- 2. 一次构建出全套产物（同一次构建保证「要传 OSS 的正文」与「分发包内基线」逐字节一致）----
+// ---- 2. 一次构建出全套产物（同一次构建保证「要传 OSS 的配置」与「分发包内默认配置」逐字节一致）----
 // pkgDir / ossDir 已在前面按 --oss-dir / --pkg-dir 定好，快照通道下两者都偏离默认值。
 run('scripts/package-release.mjs', overrides, true);
 
@@ -242,8 +242,11 @@ async function mustRead(path, hint) {
 }
 
 // ---- 3. 算完整性标记（node:crypto 口径，与客户端 crypto.subtle 同结果由 tests/core/update-integrity.test.js 守住）----
-const text = await mustRead(`${pkgDir}/dist/remote.js`, '先确认 npm run pack:release 能正常出包');
-if (!text.trim()) die('远程体为空，拒绝发布');
+const text = await mustRead(
+  `${pkgDir}/config/pocketcc-remote-config.json`,
+  '远程通道现在只发布 JSON 配置：请先编辑 extension/config/pocketcc-remote-config.json',
+);
+if (!text.trim()) die('远程配置为空，拒绝发布');
 const sha256 = createHash('sha256').update(text, 'utf8').digest('hex');
 const hmac = createHmac('sha256', key).update(text, 'utf8').digest('hex');
 const size = Buffer.byteLength(text, 'utf8');
@@ -255,8 +258,8 @@ const size = Buffer.byteLength(text, 'utf8');
 // 两种形态都必须过客户端 assertUrl，否则清单里的 file 拼不出地址。
 const file =
   channel === 'release'
-    ? `pocketcc-remote-${version}.js`
-    : `pocketcc-remote-${version}-${shaTag(sha256)}.js`;
+    ? `pocketcc-remote-config-${version}.json`
+    : `pocketcc-remote-config-${version}-${shaTag(sha256)}.json`;
 if (!assertUrl(file, base)) die(`正文文件名被客户端判为非法路径：${file}`);
 
 // ---- 5. 地址三处同值自检：源码常量 → 已内联进壳的产物 → manifest 放行域名 ----
@@ -274,7 +277,7 @@ if (!Array.isArray(manifest.host_permissions) || !manifest.host_permissions.incl
 }
 if (manifest.version !== version) {
   die(
-    `分发包 manifest.version=${manifest.version} 与版本真相源 ${version} 不一致（壳与远程体必须同批）。`,
+    `分发包 manifest.version=${manifest.version} 与版本真相源 ${version} 不一致（包与配置必须同批）。`,
   );
 }
 
@@ -300,7 +303,7 @@ if (
   prev.sha256 !== sha256
 ) {
   console.warn(
-    `[publish-oss] 注意：清单里 v${version} 已有一份摘要不同的正文。客户端按版本高低决定要不要重下，` +
+    `[publish-oss] 注意：清单里 v${version} 已有一份摘要不同的配置。客户端按版本高低决定要不要重下，` +
       `已拿到 v${version} 的机器不会再拉这一份——同版本号重发请升版本（patch++）。`,
   );
 }
@@ -344,18 +347,18 @@ console.log(
     `  2) ${rel(ossDir)}/latest.json  →  ${base}latest.json`,
     `     Cache-Control: no-cache   ← 必设，否则新版被缓存挡住，最长要等一轮 alarms 才看得见`,
     '',
-    '  先传正文并确认能 GET 到，再传清单。',
+    '  先传配置并确认能 GET 到，再传清单。',
     `  发布身份：v${identity}` +
       (channel === 'release'
         ? ''
-        : '（版本号不动、靠摘要推更新；页脚/面板/正文文件名都是这一段，报障时念得出是哪一份）'),
-    `  正文 sha256=${sha256.slice(0, 12)}… hmac=${hmac.slice(0, 12)}… size=${size}B`,
+        : '（版本号不动、靠摘要推更新；页脚/面板/配置文件名都是这一段，报障时念得出是哪一份）'),
+    `  配置 sha256=${sha256.slice(0, 12)}… hmac=${hmac.slice(0, 12)}… size=${size}B`,
     `  清单 min=${min || '(不限)'} shellMin=${shellMin || '(不限)'} versions=[${manifestJson.versions.map((v) => v.ver).join(', ')}]`,
     '',
     `  本批基址：${base}`,
     channel === 'release'
-      ? `  朋友侧无需任何动作（刷新页面即在下一次启动时生效）。只有壳改了才需重发 ${rel(pkgReal)}/。`
-      : `  本批只影响装了 ${channel} 通道壳的机器（扩展 ID 与正式版不同）；` +
+      ? `  朋友侧无需任何动作（刷新页面即在下一次启动时生效）。只有包改了才需重发 ${rel(pkgReal)}/。`
+      : `  本批只影响装了 ${channel} 通道包的机器（扩展 ID 与正式版不同）；` +
         `正式通道用户读的是另一个基址，看不到 ${base}，不受影响。`,
   ].join('\n'),
 );

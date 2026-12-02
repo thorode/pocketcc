@@ -191,7 +191,7 @@ function wireUpdate(panel) {
   panel.addEventListener('click', (e) => {
     const el = pick(e, '.pc-upd-go,.pc-upd-later,.pc-upd-lock,#pc-upd-check,#pc-upd-clear');
     if (!el) return;
-    // 立即刷新：运行期永不热替换远程体（会打断在途行军与 reactor 态），刷新是唯一生效途径
+    // 立即刷新：运行期永不热替换配置（会打断在途行军与 reactor 态），刷新是唯一生效途径
     if (el.classList.contains('pc-upd-go')) {
       window.location.reload();
       return;
@@ -212,7 +212,7 @@ function wireUpdate(panel) {
     }
     if (el.id === 'pc-upd-clear') {
       // 丢的就是已下载的新版包（不动当前运行），但不刷新就再下一遍，故先二次确认
-      if (window.confirm('确认清除已下载的新版包？下次检查更新会重新下载。')) updateCmd('clear');
+      if (window.confirm('确认清除已下载的新配置？下次检查更新会重新下载。')) updateCmd('clear');
     }
   });
 

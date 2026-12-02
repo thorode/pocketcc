@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@latest/schema.json",
   "entry": [
-    "extension/src/shell.js",
     "extension/src/remote.entry.js",
     "extension/src/background.js",
     "extension/src/popup.js",

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const watch = process.argv.includes('--watch');
 const release = process.argv.includes('--release');
-// 日常发版只重建远程体（上传 OSS 的那一个文件），壳侧产物原地不动
+// 日常发版只重建主程序（随包注入的那一个文件），其余支撑产物原地不动
 const remoteOnly = process.argv.includes('--remote-only');
 
 /**
@@ -76,7 +76,7 @@ if (remote && updateKey && !ossBase) {
 if (remote) {
   const chan = ossBase && updateKey ? `通道 ${ossBase}` : '通道未配置（只跑包内产物）';
   console.log(
-    `[esbuild] ${channel} 构建 rev=${pkg.version}${remoteOnly ? ' (仅远程体)' : ''} · ${chan}`,
+    `[esbuild] ${channel} 构建 rev=${pkg.version}${remoteOnly ? ' (仅主程序)' : ''} · ${chan}`,
   );
 }
 
@@ -123,11 +123,11 @@ const common = {
   minify: release,
   legalComments: release ? 'none' : 'eof',
   logLevel: 'info',
-  // 编译期常量注入：各入口（shell/anti-throttle/bridge/background/远程体）独立打包内联同一份值。
+  // 编译期常量注入：各入口（remote/anti-throttle/bridge/background/popup）独立打包内联同一份值。
   // 升级通道两个常量只有 release 才给值（见上方 UPDATE_BASE / PCC_UPDATE_KEY）；空串即客户端闸门短路。
   define: {
     __PCC_VERSION__: JSON.stringify(pkg.version),
-    // 发布通道名：供壳/远程体派生存储前缀、postMessage 命名空间与面板展示（release 为空后缀，保证存量数据零迁移）。
+    // 发布通道名：供主程序/支撑入口派生存储前缀、postMessage 命名空间与面板展示（release 为空后缀，保证存量数据零迁移）。
     __PCC_CHANNEL__: JSON.stringify(channel),
     __OSS_BASE__: JSON.stringify(ossBase),
     __UPDATE_KEY__: JSON.stringify(updateKey),
@@ -136,9 +136,8 @@ const common = {
   },
 };
 
-// 本地壳：季度级才重发一次，只含取包/执行/升级状态机与转发，不含玩法与面板 UI。
-const shellGroup = [
-  { ...common, entryPoints: ['extension/src/shell.js'], outfile: 'extension/dist/shell.js' },
+// 支撑入口：配置状态机、页间桥、dashcam 转发；主程序（remote.entry.js）由 manifest 直接注入。
+const supportGroup = [
   {
     ...common,
     entryPoints: ['extension/src/anti-throttle.js'],
@@ -156,8 +155,7 @@ const shellGroup = [
     outfile: 'extension/dist/popup.js',
   },
 ];
-// 远程体：feats + core 全量。产物 dist/remote.js 是双重身份——既是要传 OSS 的正文，也是包内基线
-// （壳取不到缓存、OSS 不可用时直接 exec 它），故不设第二份副本，也不允许两边版本口径分开。
+// 主程序：feats + core 全量，固定随扩展包发布；manifest.content_scripts 直接注入，远程通道只更新 JSON 配置。
 const remoteGroup = [
   {
     ...common,
@@ -165,7 +163,7 @@ const remoteGroup = [
     outfile: 'extension/dist/remote.js',
   },
 ];
-const builds = remoteOnly ? remoteGroup : shellGroup.concat(remoteGroup);
+const builds = remoteOnly ? remoteGroup : supportGroup.concat(remoteGroup);
 
 if (watch) {
   const ctxs = await Promise.all(builds.map((b) => esbuild.context(b)));
@@ -173,7 +171,7 @@ if (watch) {
   console.log('[esbuild] watching... (Ctrl+C to stop)');
 } else {
   await Promise.all(builds.map((b) => esbuild.build(b)));
-  // 以下两件都是壳侧产物：只重建远程体时不碰（popup.html 是静态资源（manifest action 指向 dist/popup.html），esbuild 不处理 HTML，构建时原样拷入 dist）
+  // 以下两件都是支撑产物：只重建主程序时不碰（popup.html 是静态资源（manifest action 指向 dist/popup.html），esbuild 不处理 HTML，构建时原样拷入 dist）
   if (!remoteOnly) {
     const { copyFile } = await import('node:fs/promises');
     await copyFile(

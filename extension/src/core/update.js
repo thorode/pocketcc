@@ -1,10 +1,10 @@
-// 口袋控制中心 — 升级通道（update）。
+// 口袋控制中心 — 配置更新通道（update）。
 // 职责边界：本模块只做与 I/O 无关的判定（版本出口、清单解析、地址拼接、就绪来源选择、下载决策、
 // 完整性计算与提示口径）；取数、落盘与定时复检由 background service worker 编排——它是扩展唯一出网口，
 // 用扩展自有源 + manifest host_permissions，不受游戏页 connect-src 限制。
 // 两个语义纪律（调用方共同遵守）：
-//   1. 启动路径绝不阻塞网络：exec 的文本只来自 chooseReady()（本地缓存 > 包内基线），检查结果只写缓存；
-//   2. 「已下载」不等于「已生效」：远程体只在启动时执行一次，运行期不热替换，提示统一为「刷新页面即生效」。
+//   1. 启动路径绝不阻塞网络：主程序固定随包注入，配置补丁只读本地已验签缓存，检查结果只写缓存；
+//   2. 「已下载」不等于「已生效」：配置只在下次启动时应用，运行期不热替换，提示统一为「刷新页面即生效」。
 // 构建期 define 符号在 eslint.config.js 扩展段统一登记；此处一律用 typeof 兜底，便于 node 测试环境直接 import。
 
 import { CHAN_SUFFIX, CHANNEL_NAME } from './constants.js';
@@ -22,14 +22,16 @@ const UPDATE_KEY = typeof __UPDATE_KEY__ === 'string' ? __UPDATE_KEY__ : '';
  */
 const DIGEST_IDENTITY = CHANNEL_NAME !== 'release';
 
-/** @type {string} 已下载远程体的缓存键：chrome.storage.local 顶层字面键，刻意不进 UID 命名空间（换号不丢、不重复占空间）；带通道后缀以隔离 dev/snapshot 与正式包（三套构建扩展 ID 不同、storage 本就分开，后缀只防「同一个 ID 下误读另一通道」） */
+/** @type {string} 已下载远程配置的缓存键：chrome.storage.local 顶层字面键，刻意不进 UID 命名空间（换号不丢、不重复占空间）；带通道后缀以隔离 dev/snapshot 与正式包（三套构建扩展 ID 不同、storage 本就分开，后缀只防「同一个 ID 下误读另一通道」） */
 export const CACHE_KEY = `pccupd${CHAN_SUFFIX}:bundle`;
 /** @type {string} 通道运行快照的持久键（检查时刻/失败计数/服务来源等，冷启动 SW 也要能读出可展示的事实） */
 export const STATE_KEY = `pccupd${CHAN_SUFFIX}:state`;
 /** @type {string} 升级偏好（自动检查开关/锁定版本/被吊销版本）的持久键 */
 export const PREF_KEY = `pccupd${CHAN_SUFFIX}:pref`;
-/** @type {string} 包内基线包路径（相对扩展根，SW 经 chrome.runtime.getURL 读取）：就是远程组产物本身，不设第二份副本 */
-export const BASELINE_URL = 'dist/remote.js';
+/** @type {string} 包内主程序路径（相对扩展根，声明在 manifest.content_scripts；远程只发 JSON，不执行 JS） */
+export const MAIN_URL = 'dist/remote.js';
+/** @type {string} 远程配置文件名（JSON 数据，绝不当代码执行） */
+export const REMOTE_CONFIG_FILE = 'pocketcc-remote-config.json';
 /** @type {number} 连续失败达到此数即熔断远程通道（本会话只用包内基线） */
 export const FAIL_BREAKER = 3;
 /** @type {number} 定时复检间隔（分钟） */
@@ -231,6 +233,33 @@ export function assertUrl(file, base) {
 }
 
 /**
+ * 后台代发只能走本地 dashcam 的两个固定端点。
+ * 地址由 MAIN world 经 postMessage 传来，若只判 http/loopback，页面脚本仍可把录制内容
+ * POST 到本机任意 HTTP 服务，因此这里按 origin + pathname 精确匹配；搜索参数不影响落盘路由。
+ * @param {string} url 待请求的 URL
+ * @param {'ingest'|'log'} kind 通道类型
+ * @returns {boolean} 是否允许后台 fetch
+ */
+export function assertDashcamUrl(url, kind) {
+  const expected = kind === 'ingest' ? '/ingest' : kind === 'log' ? '/log' : '';
+  if (!expected) return false;
+  let parsed;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch (e) {
+    return false;
+  }
+  return (
+    parsed.protocol === 'http:' &&
+    parsed.username === '' &&
+    parsed.password === '' &&
+    /^(127\.0\.0\.1|localhost)$/.test(parsed.hostname) &&
+    (parsed.port === '7391' || parsed.port === '') &&
+    parsed.pathname === expected
+  );
+}
+
+/**
  * 清单地址：基址永远取自壳内常量，只加一个防缓存查询串（OSS 侧对 latest.json 也配了 no-cache，双重保险）。
  * ts 由调用方给，本函数因此不取时钟、可离线单测。
  * @param {number|string} [ts] 防缓存时间戳
@@ -242,6 +271,11 @@ export function latestUrl(ts, base) {
   if (!u) return '';
   const q = ts === undefined || ts === '' ? String(Date.now()) : String(ts);
   return `${u}?_t=${q}`;
+}
+
+/** @returns {string} 远程配置文件 URL（未配置基址则空串） */
+export function remoteConfigUrl() {
+  return assertUrl(REMOTE_CONFIG_FILE);
 }
 
 /**
@@ -351,24 +385,6 @@ function resolveTarget(latest) {
     if (!best || cmpVer(c.ver, best.ver) > 0) best = c;
   }
   return best;
-}
-
-/**
- * 选择启动时要执行的文本：缓存与包内基线取版本高者，都没有则回 none。
- * @param {{cached?:{ver?:string,text?:string}|null, baseline?:{ver?:string,text?:string}|null}} p 两个本地来源
- * @returns {{from:'cache'|'baseline'|'none', ver:string, text:string}}
- */
-export function chooseReady({ cached, baseline } = {}) {
-  const c = cached && cached.text ? cached : null;
-  const b = baseline && baseline.text ? baseline : null;
-  if (c && b) {
-    return cmpVer(c.ver, b.ver) >= 0
-      ? { from: 'cache', ver: str(c.ver), text: c.text }
-      : { from: 'baseline', ver: str(b.ver), text: b.text };
-  }
-  if (c) return { from: 'cache', ver: str(c.ver), text: c.text };
-  if (b) return { from: 'baseline', ver: str(b.ver), text: b.text };
-  return { from: 'none', ver: '', text: '' };
 }
 
 /**
@@ -512,7 +528,7 @@ export function shouldBadge({ state = '', pendingId = '', locked = false } = {})
  */
 export function pendingNote(p = {}) {
   if (!shouldPromptUpdate(p)) return '';
-  return `新版 v${p.pendingId} 已就绪，刷新页面即生效`;
+  return `新配置 v${p.pendingId} 已就绪，刷新页面即生效`;
 }
 
 /** @returns {SubtleCrypto} 平台 WebCrypto（缺失即抛，调用方按验签失败处理） */

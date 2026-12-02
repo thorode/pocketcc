@@ -1,25 +1,25 @@
 ---
 name: pocketcc-extension
-description: pocketcc Chrome MV3 扩展侧工程规范，覆盖 feat 新增/修改、reactor 生命周期、网络层与推送订阅、日志分级、UID 隔离存储、调度原语 createCycle、壳/远程体两层分发与升级通道、JSDoc 与私有成员代码风格。当在 extension/ 目录下新增或修改玩法（feat）、核心模块（core）、菜单、面板 UI、升级通道，或用户提到 reactor、sendPBV2、ctx.on.push、createCycle、manifest、发版时使用。
+description: pocketcc Chrome MV3 扩展侧工程规范，覆盖 feat 新增/修改、reactor 生命周期、网络层与推送订阅、日志分级、UID 隔离存储、调度原语 createCycle、固定主程序/远程配置两层分发与更新通道、JSDoc 与私有成员代码风格。当在 extension/ 目录下新增或修改玩法（feat）、核心模块（core）、菜单、面板 UI、配置更新通道，或用户提到 reactor、sendPBV2、ctx.on.push、createCycle、manifest、发版时使用。
 ---
 
 # pocketcc 扩展工程规范
 
 ## 构建与验证
 
-- 改动后必须跑 `npm run build`（esbuild 六入口 IIFE，target chrome110：壳侧 shell/bridge/background/anti-throttle/popup + 远程体 remote）与 `npm run lint`；结构性改动再跑 `npm run arch` / `test` / `ui-snapshot`。
+- 改动后必须跑 `npm run build`（esbuild 五入口 IIFE，target chrome110：remote/bridge/background/anti-throttle/popup；主程序由 manifest 直接注入）与 `npm run lint`；结构性改动再跑 `npm run arch` / `test` / `ui-snapshot`。
 - `extension/dist/` 是构建产物，禁止手工编辑或直接改它来"调试"。
 - 新增入口需同时修改 `esbuild.config.mjs` 的 builds 数组（壳侧进 `shellGroup`、玩法侧进 `remoteGroup`）与 `extension/manifest.json`。
 
-## 分发与升级通道（壳 / 远程体两层）
+## 分发与配置更新通道（固定主程序 / 远程配置两层）
 
-- **壳文件禁改清单**：`shell.js` / `bridge.js` / `background.js` / `anti-throttle.js` / `popup.js`。改一个就得让所有人重新加载扩展，故新增玩法/面板/core 能力**只挂 `remote.entry.js` 一侧**；红线由 `.dependency-cruiser.cjs` 禁边守住（壳不得 import `feats/**` 与 `core/ui/**`）。
-- `dist/remote.js` 是双重身份：既是要上传 OSS 的远程体，也是包内基线（OSS 不可用时壳直接 exec 它），不设第二份副本。
+- **随包文件禁改清单**：`bridge.js` / `background.js` / `anti-throttle.js` / `popup.js`。改一个就得让所有人重新加载扩展，故新增玩法/面板/core 能力**只挂 `remote.entry.js` 一侧**；红线由 `.dependency-cruiser.cjs` 禁边守住（支撑入口不得 import `feats/**` 与 `core/ui/**`）。
+- `dist/remote.js` 由 `manifest.content_scripts` 直接注入；OSS 只发布 `pocketcc-remote-config.json`，不上传 JS。
 - 升级判据（版本比较、清单解析、地址拼接、就绪选择、下载决策、验签、提示口径）**全部收口 `core/update.js` 的纯函数**，`background.js` 只做 I/O 与定时；新判据先写成纯函数并补 `tests/core/update-*.test.js`，不在 SW 里就地判断。快照通道的身份判据另有用例锁定（`tests/core/update-snapshot-identity.test.js`、`tests/core/ui/update-display-snapshot.test.js`：靠构建前设 `globalThis.__PCC_CHANNEL__` 取快照态实例）。
 - 升级相关的缓存与偏好走 `chrome.storage.local` 顶层字面键（`pccupd<通道后缀>:bundle|state|pref`，正式通道无后缀），**刻意绕开 `core/storage.js` 的 UID 命名空间**：升级态是全局的，按 UID 存会换号即丢且重复占空间。
-- 两条语义纪律：启动路径绝不阻塞网络（壳只 exec 本地已就绪的最优版本，检查结果只写缓存）；「已下载」不等于「已生效」（运行期不热替换，提示统一为「刷新页面即生效」，默认不自动 reload）。
+- 两条语义纪律：启动路径绝不阻塞网络（主程序固定随包注入，配置补丁只读本地已验签缓存）；「已下载」不等于「已生效」（运行期不热替换，提示统一为「刷新页面即生效」，默认不自动 reload）。
 - dev 构建注入空 `__OSS_BASE__` / `__UPDATE_KEY__` = 整条远程通道短路，只跑本地产物；发布构建的基址唯一真相是 `esbuild.config.mjs` 顶部 `UPDATE_BASES`（按通道取），密钥只来自 `PCC_UPDATE_KEY` 环境变量（不入库、面板上也不给可编辑入口）。
-- **版本号 = 三段纯数字 X.Y.Z，壳与远程体共用同一套语义**：`X` 架构上有重大调整（含存储结构不兼容）、`Y` 重大功能新增或删除、`Z` 小功能与漏洞修复。唯一真相源是根 `package.json` 的 `version`（构建会自动同步进 `extension/manifest.json`，**不要手改 manifest 的版本**）；**正式通道**内一号一正文，同号重发就 `Z++`；**快照通道**比发布身份 `版本号@摘要前 8 位`（`1.0.0@03b39054`），同号换正文即会推更新，不必抬号（正文文件名同步带摘要段，见 `extension/README.md`「快照通道的发布身份」）。壳号只能 ≤ 远程体号（两者同源一个 `version`，壳靠重新出壳才前进），面板上两者不同号属正常。
+- **版本号 = 三段纯数字 X.Y.Z，扩展包与远程配置共用同一套语义**：`X` 架构上有重大调整（含存储结构不兼容）、`Y` 重大功能新增或删除、`Z` 小功能与漏洞修复。唯一真相源是根 `package.json` 的 `version`（构建会自动同步进 `extension/manifest.json`，**不要手改 manifest 的版本**）；**正式通道**内一号一正文，同号重发就 `Z++`；**快照通道**比发布身份 `版本号@摘要前 8 位`（`1.0.0@03b39054`），同号换正文即会推更新，不必抬号（正文文件名同步带摘要段，见 `extension/README.md`「快照通道的发布身份」）。包号只能 ≤ 配置号（两者同源一个 `version`，包靠重新出包才前进），面板上两者不同号属正常。
 - **发布通道（dev / snapshot / release）是版本号之外的独立维度**（`__PCC_CHANNEL__`）：三档各持一组 `manifest.key` ⇒ 三个扩展 ID ⇒ 数据天然隔离。通道**绝不进版本号**（`cmpVer('1.0.0-dev','1.0.0') === 0`，会静默不更新）。理由与代价见 `extension/docs/adr/0003-release-channels.md`。三档显示名在 `chrome://extensions` 上分开（tracked manifest 写「口袋控制中心（开发版）」，出包时 `PKG_NAMES` 按通道覆写成「（快照版）」/无后缀）；名字与 ID 无关（ID 只由 key 派生），改名字不换实例。两条发布通道的产物统一收在 `extension/out/<通道>/{pocketcc-extension（壳）, oss（待上传件）}` 这个分发出口下，dev 不出包；构建输出 `extension/dist/` **刻意不在 out 里**（路径写死在 tracked manifest、Chrome 直读，并与壳内那层 `dist/` 逐字节对应）。
 - 凡「按扩展实例命名」的符号（postMessage 协议名、存储键前缀、字面缓存键）一律从 `core/constants.js` 的 `CHAN_SUFFIX` / `NS` / `STORAGE_ROOT` 派生，**不得写死字面量**（漏一处就是两条通道在同一页互踩）；闸门在 `tests/core/channel-isolation.test.js`。正式通道刻意留空后缀（存量零迁移），不得改。
 - 发布身份的摘要维度也只由通道常量得出（`core/update.js` 的 `DIGEST_IDENTITY = CHANNEL_NAME !== 'release'`），**摘要绝不并进版本号**（`cmpVer` 逐段 `parseInt` 会把 `@…` 折叠成数字 → 同号判等 → 静默不更新）；「稍后」与隔离按身份记账（`dismissedId` / `blockedId`，旧键 `dismissedVer` / `blockedVer` 只读兼容）。
@@ -29,13 +29,13 @@ description: pocketcc Chrome MV3 扩展侧工程规范，覆盖 feat 新增/修�
 
 ```
 feats/<分组>/<玩法> → core/ → 游戏 DOM/符号
-bridge.js(ISOLATED) ←postMessage→ MAIN（shell 取包并 exec remote）
+bridge.js(ISOLATED) ←postMessage→ MAIN（manifest 直接注入 remote，读取已验签配置 JSON）
 background.js(SW) = 唯一出网口：dashcam fetch 转发 + 升级状态机
 ```
 
 - feats 之间不得互相 import；公共逻辑下沉 `core/`。
 - **分层闸门**：`npm run arch`（dependency-cruiser，配置 `.dependency-cruiser.cjs`）强制执行上面两条（core 不回引 feats、feats 间不互 import），当前**无豁免基线**。跨 feat 复用的「常量真相 + 纯查询」下沉**薄底座**（`core/map.js` 地图、`core/item.js` 物品、`core/march.js` 行军）——范式：只收口真相/查询/只读发包骨架，**不聚合玩法动词**；feat 私货（UI 配色/筛选树/扫描调参如 `FILTER_TREE`/`SCAN_GRID`/`DEFAULTS`）留在 `feats/`，不发协议的聚合不下沉。
-- `remote.entry.js` 是远程体的唯一装配点：import 顺序即加载顺序（net → feat → boot），并把 bus/game/storage/reactor 等挂到 `window.pocketcc` 调试面。壳（`shell.js`）只做取包/exec/降级，不承载玩法与面板。
+- `remote.entry.js` 是主程序的唯一装配点：import 顺序即加载顺序（net → feat → boot），并把 bus/game/storage/reactor 等挂到 `window.pocketcc` 调试面。配置补丁在 `boot.js` 读盘后、启动功能前应用，`remote-config.js` 只接受 descriptor 白名单字段，不执行远程 JS。
 - 游戏 bundle 内部符号知识（模块注册名、类属性链、枚举成员名、配置表名）**一律收口 `core/game-api.js`（ACL 防腐层）**，业务层只依赖能力 API（l10n/nav/gameData/gameConf/bits/session），不得在 feat 里直接 `game.get` 或裸写符号链。
 
 ## 新增 feat 清单（按序执行）

@@ -2,29 +2,27 @@
  * pocketcc background service worker（MV3）
  * 两条职责：
  *   1. 代 bridge(ISOLATED) 向本地 dashcam 接收器发 POST，把录制报文与扩展日志落盘（报文只过路，写盘由 dashcam 工程负责）；
- *   2. 升级通道状态机：拉 latest.json、下远程体、验签、写全局缓存，并把状态广播给壳/远程体/面板。
+ *   2. 配置更新状态机：拉 latest.json、下远程配置 JSON、验签、写全局缓存，并把状态广播给主程序/面板。
  * 两件事都放这里而非 content/MAIN：service worker 用扩展自有源 + manifest host_permissions，
  * 不受游戏页 connect-src 与 https→http 混合内容限制，是绕开页面 CSP 的最干净出网口。
  * 判据全在 core/update.js（纯函数、可离线单测），本文件只做 I/O、状态持有与定时。
  * 状态机六态：unconfigured → idle → checking → uptodate | ready | failed；locked/autoCheck 为正交的用户开关位。
  */
 import {
-  BASELINE_URL,
   BUNDLE_TIMEOUT_MS,
   CACHE_KEY,
   CHECK_INTERVAL_MIN,
   LATEST_TIMEOUT_MS,
   PREF_KEY,
+  remoteConfigUrl,
+  assertUrl,
   STATE,
   STATE_KEY,
   WAKE_MIN_INTERVAL_MS,
-  assertUrl,
+  assertDashcamUrl,
   bumpFuse,
-  chooseReady,
   configured,
-  digestHex,
   fuseState,
-  identityOf,
   isRevoked,
   latestUrl,
   parseLatest,
@@ -59,12 +57,10 @@ let snap = {
 
 /** @type {boolean} 偏好与快照是否已从盘上读齐 */
 let loaded = false;
-/** @type {{ver:string, text:string, sha256:string, ts:number}|null} 已下载远程体的内存镜像 */
+/** @type {{ver:string, text:string, sha256:string, hmac:string, ts:number}|null} 已验签的远程配置缓存（JSON 文本，非 JS） */
 let cached = null;
 /** @type {boolean} 缓存键是否已读过一次（避免每次判断都碰盘） */
 let cacheLoaded = false;
-/** @type {{ver:string, text:string, sha256:string}|null} 包内基线的内存镜像 */
-let baseline = null;
 /** @type {Promise<*>|null} 在途检查（并发去重：多个页面同时补检只跑一轮） */
 let checking = null;
 
@@ -187,7 +183,7 @@ function publish() {
 }
 
 /**
- * 读已下载远程体（内存镜像优先；text 为空的半截记录按不存在处理，不得被执行）
+ * 读已下载远程配置（内存镜像优先；text 为空的半截记录按不存在处理，不得被应用）
  * @returns {Promise<{ver:string, text:string, sha256:string, ts:number}|null>}
  */
 async function readCached() {
@@ -195,102 +191,63 @@ async function readCached() {
   cacheLoaded = true;
   try {
     const rec = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
-    cached =
+    const loaded =
       rec && rec.text
         ? {
             ver: String(rec.ver || ''),
             text: rec.text,
             sha256: String(rec.sha256 || ''),
+            hmac: String(rec.hmac || ''),
             ts: Number(rec.ts) || 0,
           }
         : null;
+    cached = loaded && (await verifyCached(loaded)) ? loaded : null;
+    if (rec && !cached) {
+      await chrome.storage.local.remove(CACHE_KEY).catch(() => {});
+    }
   } catch (e) {
-    console.warn('[pocketcc bg] bundle cache read failed', e);
+    console.warn('[pocketcc bg] remote config cache read failed', e);
     cached = null;
   }
   return cached;
 }
 
 /**
- * 读包内基线：SW 经 chrome.runtime.getURL 取自己的产物，不出网。
- * 版本取 manifest.version（与本次构建同批产出，天然一致）；摘要就地算一次后留档，
- * 供快照通道下「跑的是基线」的用户也能回答「我手上这份到底是哪一份正文」。
- * @returns {Promise<{ver:string, text:string, sha256:string}>}
+ * 执行前重新验签缓存正文。下载落盘时有双验并写入 hmac，但 chrome.storage 对页面侧并非
+ * 绝对可信：历史配置可能没有 hmac 字段，桥接层漏洞或被其他通道写坏都可能留下伪正文。
+ * 这里缺标记/摘要不符/HMAC 不符一律拒绝应用并清缓存，宁可退回本地默认配置。
+ * @param {{text:string, sha256?:string, hmac?:string}} rec 待应用缓存
+ * @returns {Promise<boolean>} 是否允许作为远程配置正文
  */
-async function readBaseline() {
-  if (baseline) return baseline;
-  const res = await fetch(chrome.runtime.getURL(BASELINE_URL));
-  if (!res.ok) throw fail(`baseline http ${res.status}`, 'http');
-  const text = await res.text();
-  if (!text) throw fail('baseline is empty', 'no-baseline');
-  baseline = { ver: shellVer(), text: text, sha256: await digestHex(text) };
-  return baseline;
+async function verifyCached(rec) {
+  if (!configured()) return false;
+  const v = await verifyIntegrity(rec.text, rec.sha256 || '', rec.hmac || '');
+  if (v.ok) return true;
+  console.warn('[pocketcc bg] cached remote config rejected (%s)', v.reason);
+  return false;
 }
 
 /**
- * 取某个运行来源对应正文的摘要（none 回空串）。
- * @param {'cache'|'baseline'|'none'} from 来源
- * @returns {string}
+ * 只读返回已验签的远程配置 JSON；无缓存/未配置时回空串，由主程序用本地默认配置继续。
+ * 这里绝不返回 JS，也没有原来的“执行包”概念。
+ * @returns {Promise<{ver:string,from:string,text:string,state:object}>}
  */
-function shaOf(from) {
-  if (from === 'cache') return (cached && cached.sha256) || '';
-  if (from === 'baseline') return (baseline && baseline.sha256) || '';
-  return '';
-}
-
-/**
- * 刷新的运行来源（runningVer/runningSha/runningFrom）与本地就绪版本、待生效身份三者一致。
- * 基线读不到不阻断——缓存那份照样能跑，只是降级面收窄。
- * @returns {Promise<{ready:{from:string, ver:string, text:string}, base:{ver:string, text:string, sha256:string}|null}>}
- */
-async function loadLocal() {
+async function serveRemoteConfig() {
+  await loadOnce();
   const c = await readCached();
-  let base = null;
-  try {
-    base = await readBaseline();
-  } catch (e) {
-    snap.lastErr = why(e);
-    console.warn('[pocketcc bg] baseline unreadable', e);
-  }
-  const ready = chooseReady({ cached: c, baseline: base });
-  snap.readyVer = ready.ver;
-  snap.readySha = shaOf(ready.from);
-  // 待生效看「就绪那份 ≠ 正在运行那份」：正式通道即版本更高，快照通道同号但摘要不同也算
+  snap.runningVer = shellVer();
+  snap.runningFrom = 'baseline';
+  snap.runningSha = '';
+  snap.readyVer = c ? c.ver : '';
+  snap.readySha = c ? c.sha256 : '';
   snap.pendingId = pendingIdentity({
-    runningVer: snap.runningVer,
-    runningSha: snap.runningSha,
-    readyVer: ready.ver,
+    runningVer: '',
+    runningSha: '',
+    readyVer: snap.readyVer,
     readySha: snap.readySha,
   });
-  return { ready: ready, base: base };
-}
-
-/**
- * 回答壳的取包请求：同步返回本地已就绪的最优文本，绝不在此等网络。
- * @param {'ready'|'baseline'} prefer 取本地最优还是强制取包内基线（壳的降级路径）
- * @returns {Promise<{ver:string, from:string, text:string, state:object}>}
- */
-async function serveBundle(prefer) {
-  await loadOnce();
-  const { ready, base } = await loadLocal();
-  if (prefer === 'baseline') {
-    if (!base) throw fail('baseline unreadable', 'no-baseline');
-    snap.runningVer = base.ver;
-    snap.runningSha = shaOf('baseline');
-    snap.runningFrom = 'baseline';
-    // 降级路径：明确选了基线，就别再催用户刷回那份刚抛错的缓存包
-    snap.pendingId = '';
-    publish();
-    return { ver: base.ver, from: 'baseline', text: base.text, state: snapshot() };
-  }
-  if (!ready.text) throw fail('no runnable bundle', 'no-bundle');
-  snap.runningVer = ready.ver;
-  snap.runningSha = shaOf(ready.from);
-  snap.runningFrom = ready.from;
-  // 刚把某份交出去执行，它就不再是「待生效」
-  snap.pendingId = '';
   publish();
-  return { ver: ready.ver, from: ready.from, text: ready.text, state: snapshot() };
+  return { ver: snap.runningVer, from: 'baseline', text: c ? c.text : '', state: snapshot() };
 }
 
 /**
@@ -364,10 +321,11 @@ function runCheck(opts) {
       const raw = await timedText(url, LATEST_TIMEOUT_MS, 'latest');
       const latest = parseLatest(raw);
       if (!latest) throw fail('latest.json unusable', 'no-manifest');
-      const { ready } = await loadLocal();
+      const c = await readCached();
+      const ready = { ver: c ? c.ver : shellVer(), sha256: c ? c.sha256 : '' };
       const d = pickBundle({
         readyVer: ready.ver,
-        readySha: snap.readySha,
+        readySha: ready.sha256,
         latest: latest,
         shellVer: shellVer(),
         locked: pref.locked,
@@ -375,19 +333,29 @@ function runCheck(opts) {
       });
       if (d.action === 'download') {
         const fileUrl = assertUrl(d.file);
-        if (!fileUrl) throw fail(`bad bundle path: ${d.file}`, 'bad-path');
-        // 快照通道下同一版本号可能挂着好几份正文，故带 file 精确定位标签（按 file 找不着自动回落按版本）
+        if (!fileUrl || fileUrl !== remoteConfigUrl()) {
+          throw fail(`unexpected remote file: ${d.file}`, 'bad-path');
+        }
+        // 快照通道下同一版本号可能挂着好几份配置，故带 file 精确定位标签（按 file 找不着自动回落按版本）
         const tags = tagsFor(latest, d.ver, d.file);
         if (!tags.sha256 || !tags.hmac) throw fail(`no integrity tag for v${d.ver}`, 'no-tag');
         const text = await timedText(fileUrl, BUNDLE_TIMEOUT_MS, 'bundle');
         const v = await verifyIntegrity(text, tags.sha256, tags.hmac);
         if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
         cached = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
+        cached.hmac = tags.hmac;
         cacheLoaded = true;
         await chrome.storage.local.set({ [CACHE_KEY]: cached });
         snap.notes = String(latest.notes || '');
-        await loadLocal();
-        console.info('[pocketcc bg] remote bundle v%s ready (pending refresh)', d.ver);
+        snap.readyVer = cached.ver;
+        snap.readySha = cached.sha256;
+        snap.pendingId = pendingIdentity({
+          runningVer: '',
+          runningSha: '',
+          readyVer: cached.ver,
+          readySha: cached.sha256,
+        });
+        console.info('[pocketcc bg] remote config v%s ready (pending refresh)', d.ver);
         roundOk('newer');
       } else if (d.action === 'stay') {
         snap.notes = String(latest.notes || '');
@@ -418,14 +386,16 @@ function runCheck(opts) {
 }
 
 /**
- * 丢弃已下载的包（用户「清除已下载包」、远程体执行抛错后的隔离都走这里）
+ * 丢弃已下载的配置（用户「清除已下载配置」都走这里）
  * @returns {Promise<void>}
  */
 async function dropCache() {
   cached = null;
   cacheLoaded = true;
   await chrome.storage.local.remove(CACHE_KEY).catch(() => {});
-  await loadLocal();
+  snap.readyVer = '';
+  snap.readySha = '';
+  snap.pendingId = '';
 }
 
 /**
@@ -438,7 +408,7 @@ async function runCmd(cmd, args) {
   await loadOnce();
   const a = args || {};
   if (cmd === 'state') return snapshot();
-  // refresh：面板上的手动检查，一定真去拉一次清单；check：壳 exec 后的例行补检，受最小间隔与熔断约束，不把每次刷新页面都变成一次 OSS 请求
+  // refresh：面板上的手动检查，一定真去拉一次清单；check：启动后的例行补检，受最小间隔与熔断约束，不把每次刷新页面都变成一次 OSS 请求
   if (cmd === 'refresh') return runCheck({ force: true });
   if (cmd === 'check') return runCheck({});
   if (cmd === 'clear') {
@@ -464,21 +434,6 @@ async function runCmd(cmd, args) {
     // 快照通道下同号发了新正文，旧记录不该把新的也闷掉
     pref.dismissedId = String(a.ver || '');
     await savePref();
-    return publish();
-  }
-  if (cmd === 'quarantine') {
-    // 远程体执行抛错：把那一份隔离，避免每次刷新都撞同一个坑；同时丢缓存退包内基线
-    pref.blockedId = identityOf(String(a.ver || ''), snap.runningSha);
-    await savePref();
-    await dropCache();
-    snap.state = configured() ? STATE.FAILED : STATE.UNCONFIGURED;
-    snap.reason = 'exec-failed';
-    snap.lastErr = String(a.why || '');
-    console.warn(
-      '[pocketcc bg] %s quarantined after exec failure: %s',
-      pref.blockedId,
-      snap.lastErr,
-    );
     return publish();
   }
   throw fail(`unknown update cmd: ${cmd}`, 'bad-cmd');
@@ -526,15 +481,16 @@ function wakeCheck(opts) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && (msg.type === 'dashcam-flush' || msg.type === 'dashcam-log-flush')) {
     // 异步回执：return true 保持端口；失败/无接收器回 err 仅供诊断，bridge 侧已忽略、不阻断录制。
-    ingest(msg)
+    const task = msg.type === 'dashcam-flush' ? ingest(msg) : ingestLog(msg);
+    task
       .then((status) => sendResponse({ ok: status }))
       .catch((e) => sendResponse({ err: String(e) }));
     return true;
   }
   if (msg && msg.type === 'pcc-update') {
     const task =
-      msg.op === 'update-bundle'
-        ? serveBundle(msg.prefer)
+      msg.op === 'remote-config'
+        ? serveRemoteConfig()
         : runCmd(msg.cmd, { ver: msg.ver, why: msg.why, value: msg.value });
     task
       .then((data) => sendResponse({ ok: true, data: data }))
@@ -556,16 +512,32 @@ chrome.runtime.onStartup.addListener(() => wakeCheck({ force: true }));
 wakeCheck({});
 
 /**
- * 把一批 NDJSON 报文 POST 到转发地址，携会话元数据头供 dashcam 命名与建索引。
- * 同形复用：日志上送（dashcam-log-flush）走同一函数发 /log 端点，多带 x-run、缺省会话头落空串即可。
+ * 把一批 NDJSON POST 到本地 dashcam。URL 来自页面消息，故按通道精确校验后才会发请求。
+ * @param {string} url 目标端点
+ * @param {object} headers 附加请求头
+ * @param {string} ndjson 待落盘内容
+ * @param {'ingest'|'log'} kind 通道类型
+ * @returns {Promise<number>} HTTP 状态码
+ */
+async function postDashcam(url, headers, ndjson, kind) {
+  if (!assertDashcamUrl(url, kind)) throw fail(`dashcam ${kind} URL rejected`, 'bad-url');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': 'application/x-ndjson' }, headers),
+    body: String(ndjson || ''),
+  });
+  return res.status;
+}
+
+/**
+ * 报文上送：携会话元数据头供 dashcam 命名与建索引。
  * @param {{url?:string, session?:string, ndjson?:string, uid?:string, startTs?:number, note?:string, done?:boolean, run?:string}} msg
  * @returns {Promise<number>} HTTP 状态码
  */
-async function ingest(msg) {
-  const res = await fetch(msg.url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/x-ndjson',
+function ingest(msg) {
+  return postDashcam(
+    msg.url,
+    {
       'x-session': String(msg.session || ''),
       'x-run': String(msg.run || ''),
       'x-uid': String(msg.uid || ''),
@@ -574,7 +546,24 @@ async function ingest(msg) {
       'x-note': encodeURIComponent(String(msg.note || '')),
       'x-done': msg.done ? '1' : '',
     },
-    body: String(msg.ndjson || ''),
-  });
-  return res.status;
+    msg.ndjson,
+    'ingest',
+  );
+}
+
+/**
+ * 日志上送：与报文共用受控 POST，但只允许 /log 端点。
+ * @param {{url?:string, run?:string, uid?:string, ndjson?:string}} msg
+ * @returns {Promise<number>} HTTP 状态码
+ */
+function ingestLog(msg) {
+  return postDashcam(
+    msg.url,
+    {
+      'x-run': String(msg.run || ''),
+      'x-uid': String(msg.uid || ''),
+    },
+    msg.ndjson,
+    'log',
+  );
 }

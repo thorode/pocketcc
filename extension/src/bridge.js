@@ -1,6 +1,7 @@
 // 隔离世界脚本：扩展中唯一能访问 chrome.* API 的地方。
 // MAIN world 的 boot.js 无法调用 chrome.storage，故通过 window.postMessage 代理读写。
 import { NS } from './core/constants.js';
+import { CACHE_KEY, PREF_KEY, STATE_KEY } from './core/update.js';
 
 (() => {
   // 幂等守卫：同一 world 内 bridge 的 message 监听只允许绑定一次。
@@ -17,6 +18,18 @@ import { NS } from './core/constants.js';
   let contextDead = false;
 
   /**
+   * 升级通道由 background 独占管理；MAIN world 只允许读取升级状态，不得经通用存储代理改写
+   * 缓存/状态/偏好三个全局键。否则游戏页脚本只要猜中命名空间与键名，就能伪造已验签的缓存配置，
+   * 下次刷新由主程序按白名单应用到内存，等于让页面脚本长期改写扩展配置。
+   * @param {string} key 完整存储键
+   * @returns {boolean} 是否允许本次 postMessage 写入
+   */
+  function canWriteStorageKey(key) {
+    const k = String(key || '');
+    return k !== CACHE_KEY && k !== STATE_KEY && k !== PREF_KEY && !k.startsWith('pccupd:');
+  }
+
+  /**
    * 判别是否为「扩展上下文失效」抛错（重载/停用后 chrome.runtime 调用的统一报错）。
    * @param {unknown} e catch 到的异常
    * @returns {boolean}
@@ -26,9 +39,9 @@ import { NS } from './core/constants.js';
   }
 
   /**
-   * 升级通道请求中继：MAIN（壳 / 远程体）→ background 状态机，结果带同 id 以 dir='bridge->main' 回发。
-   * 与 dashcam 两条 fire-and-forget 通道不同，这里必须给回执——壳拿不到远程体文本就无法启动。
-   * @param {object} msg main->bridge 消息（op:'update-bundle' | 'update-cmd'）
+   * 配置通道请求中继：MAIN（主程序 / 面板）→ background 状态机，结果带同 id 以 dir='bridge->main' 回发。
+   * 与 dashcam 两条 fire-and-forget 通道不同，这里必须给回执——主程序拿不到配置正文就用本地默认值。
+   * @param {object} msg main->bridge 消息（op:'remote-config' | 'update-cmd'）
    */
   function relayUpdate(msg) {
     /**
@@ -148,8 +161,8 @@ import { NS } from './core/constants.js';
       return;
     }
 
-    // 升级通道：壳取待执行文本、远程体与面板发命令，都转交 background 状态机（它才是唯一出网口）。
-    if (msg.op === 'update-bundle' || msg.op === 'update-cmd') {
+    // 升级通道：主程序只读远程配置 JSON、面板发命令，都转交 background 状态机（它才是唯一出网口）。
+    if (msg.op === 'remote-config' || msg.op === 'update-cmd') {
       relayUpdate(msg);
       return;
     }
@@ -161,9 +174,11 @@ import { NS } from './core/constants.js';
       if (op === 'get') {
         result = (await chrome.storage.local.get(key))[key];
       } else if (op === 'set') {
+        if (!canWriteStorageKey(key)) throw new Error(`storage set blocked: ${key}`);
         await chrome.storage.local.set({ [key]: value });
         result = true;
       } else if (op === 'remove') {
+        if (!canWriteStorageKey(key)) throw new Error(`storage remove blocked: ${key}`);
         await chrome.storage.local.remove(key);
         result = true;
       } else {

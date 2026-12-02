@@ -604,7 +604,7 @@ const UPD_READY = {
   fuseTripped: false,
   revoked: false,
 };
-/** 壳交接的运行来源（真实值由 shell.js exec 前挂在 window.__pccShell__，此处合成同形对象） */
+/** 主程序的运行来源（真实值由后台快照提供，此处合成同形对象） */
 const UPD_SRC = { ver: '1.3.0', from: 'baseline', degraded: false, shellVer: '1.3.0' };
 
 CASES.push(
