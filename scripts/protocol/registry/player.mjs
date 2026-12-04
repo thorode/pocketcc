@@ -19,6 +19,11 @@ export default [
         feat: 'daily-supply',
         file: 'feats/player/daily-supply/constants.js',
       },
+      {
+        name: 'PUSH_LOGIN',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
     ],
   },
   {
@@ -74,6 +79,105 @@ export default [
         name: 'CMD_ARMY_HEAL_LIST',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 304,
+    dir: 'C2S',
+    note: '领取单个每日任务进度宝箱（V1 send；dailytask_one_click 未开启时游戏 UI 走此链路）',
+    src: 'game-source Script bundle: QuestController.requestGetDailyQuestBoxRewawrd',
+    fields: 'req {boxId:number}；resp d=JSON 串，含 boxId/status/reward',
+    usages: [
+      {
+        name: 'CMD_GET_DAILY_QUEST_BOX_REWARD',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 315,
+    dir: 'C2S',
+    note: '一键领取全部已完成每日任务奖励（V1 send；源码枚举名 GET_DAILY_QUEST_REWAR_ALL）',
+    src: 'game-source Script bundle: QuestController.requestGetDailyQuestRewardAll',
+    fields:
+      'req {}；resp d=JSON 串，含 dailyQuestDelIds/newDailyQuests/dailyQuestFinishCount/box1..box4/reward',
+    usages: [
+      {
+        name: 'CMD_GET_DAILY_QUEST_REWARD_ALL',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 316,
+    dir: 'C2S',
+    note: '一键领取全部可领每日任务宝箱（sendPBV2；dailytask_one_click 开启时游戏 UI 走此链路）',
+    src: 'game-source Script bundle: QuestController.requestGetDailyQuestBoxRewawrd',
+    fields: 'req {}；resp data.rewardInfos=[{boxId,boxStatus}]、rewardResult',
+    usages: [
+      {
+        name: 'CMD_GET_ALL_DAILY_QUEST_BOX_REWARD',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 741,
+    dir: 'C2S',
+    note: '查询特惠礼包进度档位领取态（每周重置玩法的 9 档买后领取记录）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent（init/progress 刷新拉取）；实录 dashcam 20261115T171032：req {} → resp exchangeList 9 档 giftId 10..18 全 buyTimes=0',
+    fields: 'req {}；resp d=JSON 串 {exchangeList:[{giftId,buyTimes}]}（buyTimes>0=该档已领）',
+    usages: [
+      {
+        name: 'CMD_OFFER_INFO',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 742,
+    dir: 'C2S',
+    note: '领取特惠礼包每日免费奖励（每日 1 次，赠 1 点进度值）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent.onClickGetFreeGift；实录 dashcam：成功伴 push 10053 {limitedTimeOfferScoreFreeReward:"1"}+{limitedTimeOfferScore:"N"} 与 10401 到账；服务器每日 0 点推 10053 {limitedTimeOfferScoreFreeReward:"0"} 重置（20261117 00:00:02）',
+    fields: 'req {}；resp d=JSON 串 {ret:1,reward{items:[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_FREE_REWARD',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 743,
+    dir: 'C2S',
+    note: '领取特惠礼包指定进度档位奖励（gift_points 表主键 giftId）',
+    src: 'game-source subpack/LimitedTimeOfferScoreCellComponent.onClickProgressCell；实录 dashcam 20261115T171032：req {giftId:10} → resp {ret:1} → 741 重查 buyTimes 0→1',
+    fields: 'req {giftId:number}；resp d=JSON 串 {ret:1,reward{items:[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_CLAIM_REWARD',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 750,
+    dir: 'C2S',
+    note: '领取当前至尊月卡当日礼包（V1 send；公开客户端 PrefabMonthlyCardNewCell 源码）',
+    src: '公开 H5 源码 subpack2.5c3c4.js：PrefabMonthlyCardNewCell.monthlyCardGetRewardBtnClick；Script bundle：MONTHLYCARD_SHIT_ID_NEW=5003',
+    fields: 'req {cardId:number}（当前至尊月卡 5003）；resp d=JSON 串（游戏回调 JSON_PARSE）',
+    usages: [
+      {
+        name: 'CMD_GET_TIMECARD_REWARD',
+        feat: 'monthly-card',
+        file: 'feats/player/monthly-card/constants.js',
       },
     ],
   },
@@ -565,6 +669,20 @@ export default [
     ],
   },
   {
+    cmd: 2002,
+    dir: 'C2S',
+    note: '领取军级宝箱（当前军级/VIP 每日免费礼包，日界刷新）',
+    src: '公开 H5 源码：GET_VIP_DAY_REWARD → UserData.updateVipRewardCdTime/CommonRewardPanel；实录 dashcam-rec-20261127T005909-军级宝箱领取：req:send {} → d={reward,freeFlag}',
+    fields: '{} → {freeFlag,reward.items[{itemId,itemCount}]}（V1 字符串 d）',
+    usages: [
+      {
+        name: 'CMD_VIP_DAY_REWARD',
+        feat: 'vip-daily-gift',
+        file: 'feats/player/vip-daily-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 3504,
     dir: 'C2S',
     note: '雷达主数据全量（RadarGetInfo，{clearFinishNotify:1} 真机实证）',
@@ -665,6 +783,35 @@ export default [
     ],
   },
   {
+    cmd: 3963,
+    dir: 'C2S',
+    note: '套装金币商城信息查询；读取 canGetFreeNum 免费额度',
+    src: '公开 H5 源码：DECORATION_CONTENT_SHOP_GET_INFO',
+    fields:
+      '{header:{},decorationContentShopGetInfo:{reqType:1}} → decorationContentShopGetInfo.canGetFreeNum',
+    usages: [
+      {
+        name: 'CMD_DECORATION_SHOP_INFO',
+        feat: 'decoration-free-gift',
+        file: 'feats/player/decoration-free-gift/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 3965,
+    dir: 'C2S',
+    note: '领取套装金币商城每周免费额度；不处理付费商品',
+    src: '公开 H5 源码：DECORATION_CONTENT_SHOP_FREE_GET',
+    fields: '{header:{}}',
+    usages: [
+      {
+        name: 'CMD_DECORATION_SHOP_FREE_GET',
+        feat: 'decoration-free-gift',
+        file: 'feats/player/decoration-free-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 4168,
     dir: 'C2S',
     note: '收取空投建筑奖励（Get_Home_Air_Drop_Reward，旧 JSON V1，{targetId}）',
@@ -703,6 +850,34 @@ export default [
         name: 'CMD_USE_SKILL',
         feat: 'secret-weapon-drop',
         file: 'feats/player/secret-weapon-drop/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 4203,
+    dir: 'C2S',
+    note: '金融中心购物车一键兑换；productId 按 Int64 字符串传递',
+    src: '公开 H5 源码：金融中心 ShoppingCarBuy 请求',
+    fields: '{header:{},shoppingCarBuy:{shopData:[{shopType,productData:[{productId,buyNum}]}]}}',
+    usages: [
+      {
+        name: 'CMD_SHOPPING_CAR_BUY',
+        feat: 'shopping-cart',
+        file: 'feats/player/shopping-cart/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 4204,
+    dir: 'C2S',
+    note: '金融中心购物车信息查询；空 singleShopData 是可确认空车',
+    src: '公开 H5 源码：金融中心 ShoppingCarInfo 请求',
+    fields: '{header:{}} → singleShopData',
+    usages: [
+      {
+        name: 'CMD_SHOPPING_CAR_INFO',
+        feat: 'shopping-cart',
+        file: 'feats/player/shopping-cart/constants.js',
       },
     ],
   },
@@ -1167,6 +1342,11 @@ export default [
         feat: 'ad-diamond',
         file: 'feats/player/ad-diamond/constants.js',
       },
+      {
+        name: 'CMD_GET_AD_MONTH_CARD_WATCH_INFO',
+        feat: 'monthly-card',
+        file: 'feats/player/monthly-card/constants.js',
+      },
     ],
   },
   {
@@ -1180,6 +1360,20 @@ export default [
         name: 'CMD_WATCH_REWARD',
         feat: 'ad-diamond',
         file: 'feats/player/ad-diamond/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 9708,
+    dir: 'C2S',
+    note: '一次领取广告月卡当前全部 ready x2 奖励（sendPBV2；公开客户端源码）',
+    src: 'game-source Script bundle: MonthCardController.getAdRewardAll',
+    fields: 'req {}；resp data {adMonthCardWatchInfos,reward}',
+    usages: [
+      {
+        name: 'CMD_GET_ALL_AD_MONTH_CARD_REWARD',
+        feat: 'monthly-card',
+        file: 'feats/player/monthly-card/constants.js',
       },
     ],
   },
@@ -1382,6 +1576,20 @@ export default [
         name: 'PUSH_CROSS_QUEUE_ADD',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20011,
+    dir: 'S2C',
+    note: '军级/VIP 每日免费礼包状态更新推送；仅用于刷新面板',
+    src: '公开 H5 源码：VIP_FREE_REWARD_UPDATE',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_VIP_FREE_REWARD_UPDATE',
+        feat: 'vip-daily-gift',
+        file: 'feats/player/vip-daily-gift/constants.js',
       },
     ],
   },

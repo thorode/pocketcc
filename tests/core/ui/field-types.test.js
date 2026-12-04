@@ -855,8 +855,8 @@ test('multiopts options 函数形式 + 数组初始化：全选现扫 cfg / c[ke
   assert.deepEqual(ctx.c.opts, [5, 6]);
 });
 
-// ───────────── minerules 事件级 dispatch（T3：change 不重刷 / ★再点=不限 / 加行关总开关） ─────────────
-// 矿种/等级 change 即落盘（原生 select 自持选中态，不 refresh）；★点选/增删是结构或视觉变化，整块重刷。
+// ───────────── minerules 事件级 dispatch（T3：change 不重刷 / 星级也是下拉 / 加行关总开关） ─────────────
+// 矿种/等级/星级 change 即落盘（原生 select 自持选中态，不 refresh）；增删行是结构变化，整块重刷。
 const MR_FD = {
   key: 'mrules',
   options: [
@@ -898,18 +898,6 @@ function mrEl(idx, part, value) {
     closest: (sel) => (sel === '.pc-mrrow[data-idx]' ? { dataset: { idx: String(idx) } } : null),
   };
 }
-/** ★ stub：closest('.pc-mrstar') 返回自身（带 data-star），行下标靠 .pc-mrrow[data-idx] */
-function mrStar(idx, s) {
-  const star = {
-    dataset: { star: String(s) },
-    closest: (sel) => {
-      if (sel === '.pc-mrstar') return star;
-      if (sel === '.pc-mrrow[data-idx]') return { dataset: { idx: String(idx) } };
-      return null;
-    },
-  };
-  return star;
-}
 function mrButton(kind, idx) {
   const btn = {
     closest: (sel) => {
@@ -923,20 +911,22 @@ function mrButton(kind, idx) {
 }
 const mrEv = (on) => minerulesType.events.find((e) => e.on === on);
 
-test('minerules events 声明：change(mrsel) + click(star/增删)', () => {
+test('minerules events 声明：change(mrsel) + click(增删)', () => {
   assert.equal(minerulesType.events.length, 2);
   assert.equal(mrEv('change').sel, '.pc-mrsel');
-  assert.equal(mrEv('click').sel, '.pc-mrstar,.pc-mrdel,.pc-mradd');
+  assert.equal(mrEv('click').sel, '.pc-mrdel,.pc-mradd');
 });
 
-test('minerules 矿种/等级 change：按 data-part 写维度 + commit 一次，不 refresh', () => {
+test('minerules 矿种/等级/星级 change：按 data-part 写维度 + commit 一次，不 refresh', () => {
   const list = [{ type: 0, level: 1, star: 0 }];
   const { ctx, calls } = mrCtx(list);
   mrEv('change').run({ target: mrEl(0, 'type', '2') }, ctx);
   assert.equal(list[0].type, 2);
   mrEv('change').run({ target: mrEl(0, 'level', '3') }, ctx);
   assert.equal(list[0].level, 3);
-  assert.equal(calls.commit, 2);
+  mrEv('change').run({ target: mrEl(0, 'star', '4') }, ctx);
+  assert.equal(list[0].star, 4);
+  assert.equal(calls.commit, 3);
   assert.equal(calls.refresh, 0);
 });
 
@@ -947,15 +937,17 @@ test('minerules change 非法值归 0（parseInt||0）', () => {
   assert.equal(list[0].type, 0);
 });
 
-test('minerules ★点选：点亮 / 再点当前星=不限（toggle）+ refresh + commit', () => {
+test('minerules 星级 change：选具体星/不限 都直写 star，不走 toggle', () => {
   const list = [{ type: 1, level: 1, star: 0 }];
   const { ctx, calls } = mrCtx(list);
-  mrEv('click').run({ target: mrStar(0, 3) }, ctx);
+  mrEv('change').run({ target: mrEl(0, 'star', '3') }, ctx);
   assert.equal(list[0].star, 3);
-  mrEv('click').run({ target: mrStar(0, 3) }, ctx); // 再点当前星
+  mrEv('change').run({ target: mrEl(0, 'star', '3') }, ctx); // 重复选同值仍直写，不做 toggle
+  assert.equal(list[0].star, 3);
+  mrEv('change').run({ target: mrEl(0, 'star', '0') }, ctx); // 0=不限
   assert.equal(list[0].star, 0);
-  assert.equal(calls.refresh, 2);
-  assert.equal(calls.commit, 2);
+  assert.equal(calls.commit, 3);
+  assert.equal(calls.refresh, 0);
 });
 
 test('minerules 增行：默认矿种=第一个真实值/等级=最高/星=最高 + 关总开关 + syncChecks', () => {

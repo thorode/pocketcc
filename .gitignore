@@ -21,6 +21,11 @@ nul
 # 一次性终验/迁移脚本（带 .once 后缀，用完即弃），不入库
 *.once.mjs
 
+# 发布端密钥（publish-oss 用；验签公钥在 extension/src/core/update-keys.js 入库）
+.update-sign-key.pem
+# 旧壳兼容用的 HMAC 密钥（只为 1.0.0 壳生成清单 hmac 字段，长期固定）
+.update-hmac-key
+
 # 逆向素材（游戏包再生品、竞对快照、分析台账）：只作本地分析用，整体不入库
 references/
 # 编辑器本地配置（个人偏好，不外推给克隆者）

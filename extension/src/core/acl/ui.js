@@ -75,9 +75,10 @@ export const ui = {
    * 在场判据含「正在异步加载」：dealOpenUI 同步置 `LoadingPanel[name]=!0` 后才 load 预制体，加载回调只在
    *   `LoadingPanel[name]` 仍为真时才 ShowUI → 此时 CloseUI（LastCloseUI 删标记）等于把还没露脸的窗口收掉。
    * @param {string} semantic 语义名（SYM.uiPanels 键，如 'bag' / 'pabFeedPopup'）
-   * @returns {{ok:boolean, err?:string, name?:string}} err: unavailable=符号漂移/缺方法，not_open=不在场，failed=游戏侧抛错
+   * @param {{onlyTop?:boolean}} [opts] onlyTop=true 时仅关闭当前顶层面板，避免自动化误收玩家新开的其他弹窗
+   * @returns {{ok:boolean, err?:string, name?:string}} err: unavailable=符号漂移/缺方法，not_open=不在场，not_top=非顶层，failed=游戏侧抛错
    */
-  close(semantic) {
+  close(semantic, opts) {
     var reg = uiRegistry();
     var member = reg && SYM.uiPanels[semantic];
     var info = member && reg[member];
@@ -86,6 +87,12 @@ export const ui = {
     var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
     if (!mgr || (typeof mgr.CloseUI !== 'function' && typeof mgr.Close !== 'function'))
       return { ok: false, err: 'unavailable' };
+    if (
+      opts &&
+      opts.onlyTop &&
+      (!mgr.CurrentUIDataInfo || mgr.CurrentUIDataInfo.name !== info.name)
+    )
+      return { ok: false, err: 'not_top', name: info.name };
     var pool = mgr.DataPool;
     var loading = mgr.LoadingPanel;
     if ((!pool || pool[info.name] == null) && (!loading || !loading[info.name]))

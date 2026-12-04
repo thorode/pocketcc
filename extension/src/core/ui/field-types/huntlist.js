@@ -14,7 +14,7 @@ import { escAttr, PLACEHOLDER_UNLIMITED } from '../dom.js';
 
 /**
  * 内层 HTML：每种怪一行（行集由 fd.catalog 给出），逐行可编辑。
- * 列：怪物类型 | 方式（select）| 攻打数量（0=不限）| 已打（只读，fd.todayText(key)）| ☑ 参与。
+ * 列：怪物 | 方式（select）| 攻打数量（0=不限）| 已打（只读，fd.todayText(key)）| ☑ 参与。
  * 行序恒等于本次渲染的 fd.catalog 下标，行身份同时钉在 data-hkey 上（目录刷新重排后委托靠 key 回写）。
  * 签名照渲染表 (val, fd, c, fid)，用 val/fd/fid（c 不用）。
  * @param {Array<object>} list 当前清单（configs[fid][fd.key]，按 key 匹配）
@@ -37,7 +37,7 @@ function huntListInnerHTML(list, fd, fid) {
       .join('');
   const head =
     `<div class="pc-hlrow pc-hlhead">` +
-    `<span class="pc-hlname">怪物类型</span>` +
+    `<span class="pc-hlname">怪物</span>` +
     `<span class="pc-hlmode">方式</span>` +
     `<span class="pc-hlcnt">数量</span>` +
     `<span class="pc-hldone">已打</span></div>`;

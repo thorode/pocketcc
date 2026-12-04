@@ -32,7 +32,7 @@ export const SCAN_GRID = { nx: 7, ny: 13, gw: SERVER.gameXMax / 7, gh: 76, offY:
  *   · itemIdPrefix[]  —— 资源田家族：Math.floor(itemId/100) 命中即匹配（1=石油 5=粮食 7=金矿 16=雷神，1/5/7 归属为推测，可就地改）；
  *   · bidPrefix[]     —— 资源塔家族：Math.floor(bid/1000) 命中即匹配（52=石油塔/炼油 53=粮食塔/谷仓 71=雷神塔/提纯 51=金矿塔/采金）；
  *   · rule            —— 归属判定：'local_ally'(本区联盟) / 'local_enemy'(本区敌对) / 'cross'(跨区玩家)，依赖 ctx.selfAid/selfServer。
- * 注：夺宝飞船暂映射 pointType 133/157（待实测确认）；type 0 空白等未收录类型走 showOther 灰色兜底。
+ * 注：133=夺宝奇兵飞船（可推算轮次）；157=海上夺宝·夺船，是另一套玩法，必须分开筛选。
  * @type {Array<{key:string, label:string, subs:Array<{key:string, label:string, color:string, match:object}>}>}
  */
 export const FILTER_TREE = [
@@ -102,7 +102,8 @@ export const FILTER_TREE = [
       { key: 'b_mecha', label: '机甲小游戏', color: '#7ac0d0', match: { types: [104] } },
       { key: 'b_honor', label: '荣誉殿', color: '#e0c060', match: { types: [132] } },
       { key: 'b_chip', label: '芯片空投', color: '#ff9a6a', match: { types: [259] } },
-      { key: 'p_treasure', label: '夺宝飞船', color: '#ff2fb0', match: { types: [133, 157] } },
+      { key: 'p_treasure_ship', label: '夺宝飞船', color: '#ff2fb0', match: { types: [133] } },
+      { key: 'p_sea_treasure', label: '海上夺船', color: '#9b6bff', match: { types: [157] } },
     ],
   },
 ];
@@ -118,6 +119,23 @@ export const SUB_MAP = (() => {
       m[sub.key] = Object.assign({}, sub, { catKey: cat.key, catLabel: cat.label });
   return m;
 })();
+
+/**
+ * 旧版 p_treasure 同时代表 133/157；拆分后把旧偏好迁移为两个独立开关，避免升级后飞船凭空消失。
+ * @param {string[]} subs
+ * @returns {string[]}
+ */
+export function normalizeSubs(subs) {
+  const src = Array.isArray(subs) ? subs : Object.keys(SUB_MAP);
+  const out = new Set();
+  for (const key of src) {
+    if (key === 'p_treasure') {
+      out.add('p_treasure_ship');
+      out.add('p_sea_treasure');
+    } else if (SUB_MAP[key]) out.add(key);
+  }
+  return Array.from(out);
+}
 
 /**
  * pointType → 该类型候选细分类（按声明序）。classifyPoint 只遍历同类型的候选，O(命中数) 而非全树。
@@ -216,6 +234,28 @@ export function playerPass(e, pf, now) {
   return true;
 }
 
+/** A 页「落单」最小群体定位距离（格） */
+export const SOLO_GROUP_MIN_DISTANCE = 180;
+
+/**
+ * A 页落单敌人：100 级、有主、非本人/非本盟、野外（无联盟），且离本人基地群体定位至少 180 格。
+ * 群体定位采用 UserData.WorldCoord（与游戏小地图本人基地同源）；坐标缺失时保守判 false。
+ * @param {object} e
+ * @param {{selfPid?:number,selfAid?:number}} ctx
+ * @param {{x:number,y:number}|null} groupPos
+ * @returns {boolean}
+ */
+export function isSoloEnemy(e, ctx, groupPos) {
+  if (!e || e.pointType !== CITY_POINT_TYPE || Number(e.level) !== 100) return false;
+  if (!e.oid || e.aid) return false;
+  if (ctx && ((ctx.selfPid && e.oid === ctx.selfPid) || (ctx.selfAid && e.aid === ctx.selfAid)))
+    return false;
+  if (!groupPos || !Number.isFinite(groupPos.x) || !Number.isFinite(groupPos.y)) return false;
+  if (!Number.isFinite(e.cellX) || !Number.isFinite(e.cellY)) return false;
+  const gx = 2 * e.cellX + (e.cellY & 1 ? 1 : 0);
+  return Math.hypot(gx - groupPos.x, e.cellY - groupPos.y) >= SOLO_GROUP_MIN_DISTANCE;
+}
+
 /**
  * 底图配色（实证真相）：本服 mapType=202 走 newTerrainV2 —— 地形是一张 GPU 合成的
  * 均匀草地平面（WORLD_TERRAIN_CONFIG[0] 的 base_image + Controltexture 棋盘），
@@ -259,7 +299,8 @@ export const DEFAULTS = {
     'p_ally_local',
     'p_enemy_local',
     'p_cross',
-    'p_treasure',
+    'p_treasure_ship',
+    'p_sea_treasure',
     'r_oil',
     'r_food',
     'r_gold',

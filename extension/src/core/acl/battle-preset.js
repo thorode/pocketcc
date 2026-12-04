@@ -47,4 +47,27 @@ export const battlePreset = {
       return null;
     }
   },
+  /**
+   * 多队列共享资源批量重算（秘境三槽）。**必须一次喂完整数组**：游戏会按数组顺序消耗
+   * 同一份兵力池、英雄名单和军阵名额；拆成三次 recalc 会让三个槽各自都判成“资源可用”而超发。
+   * 与 recalc 一样只改写调用方自建副本，空数组直接回空、不调用游戏方法。
+   * @param {object[]} entries 自建 entry 副本数组（允许重复预设，槽位身份由调用方保留）
+   * @param {boolean} [checkMarch=true] true=排除在途；false=活动/秘境全量池
+   * @returns {object[]|null} 原数组引用；符号缺失或游戏抛错返回 null
+   */
+  recalcMany(entries, checkMarch) {
+    var inst = marchStorage();
+    if (!inst || !Array.isArray(entries)) return null;
+    if (!entries.length) return entries;
+    try {
+      inst.checkPreMarchExtraList(entries, { checkMarch: checkMarch !== false });
+      return entries;
+    } catch (e) {
+      log.warn(
+        'battlePreset.recalcMany threw: multi-queue preset recalculator unavailable (symbol drift?); caller will use degraded path',
+        e,
+      );
+      return null;
+    }
+  },
 };

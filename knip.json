@@ -6,6 +6,7 @@
     "extension/src/popup.js",
     "extension/src/bridge.js",
     "extension/src/anti-throttle.js",
+    "extension/src/page-boot.js",
     "dashcam/server.js",
     "dashcam/cli.js",
     "dashcam/migrate-store.js",

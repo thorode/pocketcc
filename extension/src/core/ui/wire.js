@@ -13,7 +13,7 @@ import {
 } from '../registry.js';
 import { storage } from '../storage.js';
 import { getUid } from '../player.js';
-import { revision } from '../update.js';
+import { assertUrl, identityOf, revision } from '../update.js';
 import { CHANNEL_NAME } from '../constants.js';
 import { buildEnvelope, exportFileName, parseSettings } from '../settings-io.js';
 import { collectFeatureIds } from '../menu.js';
@@ -169,6 +169,20 @@ export function wirePanel(panel) {
     });
   });
 
+  // 行内「唤出」按钮（聊天窗口/全局地图/镜头跳转）：手机无快捷键时点此直接开浮层并收起面板。
+  // 走面板级委派：卡片可能被 rerenderFeatureCard 整卡重建，直接绑在按钮上会随旧 DOM 一起失效。
+  panel.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.pc-sec-open') : null;
+    if (!btn) return;
+    const f = findFeature(btn.dataset.fid);
+    if (!f || typeof f.panelOpen !== 'function') return;
+    try {
+      f.panelOpen();
+    } catch (err) {
+      logCore.warn('panelOpen failed: %s', err && err.message);
+    }
+  });
+
   // 卡内字段控件的逐元素绑定抽成 wireControls：卡片 body 会被 rerenderFeatureCard 整块换掉（联盟集结/自动打野的行集随目录浮动），
   //   换出来的新控件若不重走一遍绑定就一个监听都没有——表现是「照常可点、看着像勾上了，值却不落盘也不生效」（面板级委托只管容器型字段）。
   wireControls(panel);
@@ -189,21 +203,41 @@ function wireUpdate(panel) {
   const pick = (e, sel) => (e.target && e.target.closest ? e.target.closest(sel) : null);
 
   panel.addEventListener('click', (e) => {
-    const el = pick(e, '.pc-upd-go,.pc-upd-later,.pc-upd-lock,#pc-upd-check,#pc-upd-clear');
+    const el = pick(
+      e,
+      '.pc-upd-go,.pc-upd-later,.pc-upd-shell,.pc-upd-later-shell,.pc-upd-remind,#pc-upd-check,#pc-upd-clear',
+    );
     if (!el) return;
     // 立即刷新：运行期永不热替换配置（会打断在途行军与 reactor 态），刷新是唯一生效途径
     if (el.classList.contains('pc-upd-go')) {
       window.location.reload();
       return;
     }
-    // 稍后 = 本会话不再弹横幅（不清包、不锁定）；记的是发布身份，故下轮检到同号码的新正文仍会再提
+    // 稍后 = 本会话不再弹远程体横幅（不清包）；记的是发布身份，故下轮检到同号码的新正文仍会再提
     if (el.classList.contains('pc-upd-later')) {
       const s = updateSnapshot() || {};
       updateCmd('dismiss', { ver: String(s.pendingId || '') });
       return;
     }
-    if (el.classList.contains('pc-upd-lock')) {
-      updateCmd('lock');
+    // 壳提醒的下载：直接开新标签页到 OSS 上的 zip（包由用户手动解压替换，壳无自更新能力）
+    if (el.classList.contains('pc-upd-shell')) {
+      const s = updateSnapshot() || {};
+      const url = assertUrl(String(s.shellFile || ''));
+      if (url) window.open(url, '_blank', 'noopener');
+      return;
+    }
+    // 壳提醒的「稍后」：按发布身份记账（快照通道=版本号@摘要前8位，同号换包会再提醒），独立于远程体的 dismissedId
+    if (el.classList.contains('pc-upd-later-shell')) {
+      const s = updateSnapshot() || {};
+      updateCmd('dismiss-shell', {
+        ver: identityOf(String(s.shellLatest || ''), String(s.shellLatestId || '')),
+      });
+      return;
+    }
+    // 1.0.0 壳的内置提醒：下载地址随正文常量化（旧壳 SW 拼不出地址），点了才开；不设「稍后」
+    if (el.classList.contains('pc-upd-remind')) {
+      const url = String(el.dataset.url || '');
+      if (url) window.open(url, '_blank', 'noopener');
       return;
     }
     if (el.id === 'pc-upd-check') {
@@ -224,14 +258,34 @@ function wireUpdate(panel) {
 }
 
 /**
- * 触发一次页面内下载（「导出设置」用）：blob + `<a download>`。
+ * 触发一次文件保存（「导出设置」用）：Android 宿主优先走原生桥，桌面回退 blob + `<a download>`。
+ * 为什么需要原生桥：Android WebView 不接管 blob 下载，`<a download>` 在壳里没有落点；
+ *   原生 saveTextFile 会把 JSON 写进系统「下载/PocketCC/」并 toast 实际路径。
  * 为什么不走 chrome.downloads：那要在**壳侧**加权限与消息通道，为一个导出功能改壳文件等于让所有人重新加载扩展；
  * 为什么不走 showSaveFilePicker（popup.js 导出凭证走的就是它）：系统保存框会让玩家改名甚至改了后缀，
  *   而「文件名可预期、按名称排序就是按时间排序」正是这个功能要给的保证，宁可直落下载文件夹。
  * @param {string} name 文件名
  * @param {string} text 文件内容
+ * @returns {boolean} 是否已成功触发保存（原生桥存在但落盘失败时返回 false）
  */
 function saveTextFile(name, text) {
+  /** @type {{saveTextFile?:function(string,string):boolean}|undefined} Android 宿主注入的原生桥 */
+  const native = window.__pccNative;
+  if (native) {
+    if (typeof native.saveTextFile !== 'function') {
+      // 旧版 Android 壳：有原生桥但没有落盘方法，blob 下载在 WebView 里同样不可用
+      logCore.warn('native bridge lacks saveTextFile; update the Android APK');
+      return false;
+    }
+    try {
+      if (native.saveTextFile(name, text)) return true;
+      logCore.warn('native saveTextFile declined: %s', name);
+    } catch (e) {
+      logCore.warn('native saveTextFile failed: %s', e instanceof Error ? e.message : String(e));
+    }
+    // 原生桥在但写入失败：不要再用 Android WebView 不支持的 blob 下载假装成功
+    return false;
+  }
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const a = document.createElement('a');
   a.href = url;
@@ -242,6 +296,7 @@ function saveTextFile(name, text) {
   a.remove();
   // 立刻 revoke 会让部分浏览器来不及取走文件，留一拍再回收
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return true;
 }
 
 /**
@@ -293,7 +348,11 @@ function wireSettings(panel) {
       remoteVer: revision(),
       channel: CHANNEL_NAME,
     });
-    saveTextFile(name, JSON.stringify(env, null, 2));
+    if (!saveTextFile(name, JSON.stringify(env, null, 2))) {
+      setStatus('导出失败：无法写入下载目录，详见控制台日志', true);
+      logCore.warn('settings export failed: %s', name);
+      return;
+    }
     const n = Object.keys(settings).length;
     setStatus(`已导出 ${n} 项设置：${name}`);
     logCore.info('settings exported: %s (items=%d)', name, n);
@@ -458,7 +517,7 @@ function wireContainerFields(panel) {
   // multiopts 已迁 field-types/multiopts.js（T3）：勾选 change（满额回弹只 refresh 不提交）+ 全选/清空 click
   // 由上方 dispatchToModule 按 fd.type 分发；options 运行时枚举、maxSelect 上限退化取前 N 均随 module 自持。
 
-  // minerules 已迁 field-types/minerules.js（T3）：矿种/等级 change（不重刷）+ ★点选/增删 click 由 dispatchToModule
+  // minerules 已迁 field-types/minerules.js（T3）：矿种/等级/星级 change（不重刷）+ 增删 click 由 dispatchToModule
   // 按 fd.type 分发；加行关总开关改走 ctx.box.closest('.pc-sec') + ctx.syncChecks（不取 panel 根，同 farmrules）。
 
   // farmrules 已迁 field-types/farmrules.js（T2）：family/kind/preset change + 增删 click 三路数据事件由上方

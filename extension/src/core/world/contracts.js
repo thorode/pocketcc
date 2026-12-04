@@ -29,11 +29,17 @@ export const KIND = {
   kvk_c8: 'kvk_c8',
   /** 八国 S2（跨战区天梯赛·八国第二季，mapType=kvk_s2） */
   kvk_c8s2: 'kvk_c8s2',
+  /**
+   * 跨服天梯（CSB，服对服积分赛）：登录包下发 crossFightZoneInfo（self/dst 战斗区）并换服重连到敌区；
+   * 与八国/四国 KVK 并列（后者是八国多国混战，前者是 1v1 服对服）。mapType 仍折回本服图变体，
+   * 只能靠 WorldMapCrossServerModel 的战斗区分配识别（真机：敌区 4403、self=1/dst=4）。
+   */
+  csb: 'csb',
   /** 征服者·异能（EniConqueror，mapType=cnc/cnc_high） */
   cnc: 'cnc',
   /** 征服者·CQ25（mapType=cnc_25/cnc_high_25） */
   cnc25: 'cnc25',
-  /** 盟决战场（mapType=adp_war；写入点未在静态源码定位，靠 mapType 反查兜住） */
+  /** 盟决战场：换服重连登录态（ServerId≠OriginServerId 且 crossType=7）或 mapType=adp_war 反查 */
   adp_war: 'adp_war',
   /** 信号在场但落不进任何已知档（版本漂移警报位） */
   unknown: 'unknown',
@@ -52,6 +58,7 @@ export const KIND_GROUPS = {
     KIND.kvk_c4,
     KIND.kvk_c8,
     KIND.kvk_c8s2,
+    KIND.csb,
     KIND.cnc,
     KIND.cnc25,
     KIND.adp_war,

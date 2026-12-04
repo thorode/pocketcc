@@ -6,10 +6,10 @@
 
 ## 0. 修复状态（2026-12-02）
 
-- **SEC-001 已修复**：`bridge.js` 拒绝经通用 storage 代理写入 `pccupd:*` 升级三键；`background.js` 读取缓存时重新做 SHA-256 + HMAC 双验，无 `hmac` 标记或验签失败即删除缓存并退回包内默认配置。
+- **SEC-001 已修复**：`bridge.js` 拒绝经通用 storage 代理写入 `pccupd:*` 升级三键；`background.js` 读取缓存时重新做 SHA-256 + ECDSA P-256 验签，无 `sig` 或验签失败即删除缓存并退回包内默认配置。
 - **SEC-002 已修复**：`update.js` 新增 `assertDashcamUrl()`，后台按 `http://127.0.0.1(:7391)/ingest|/log` 或 `http://localhost(:7391)/ingest|/log` 精确白名单校验；报文与日志分流到各自端点。
 - **SEC-003 已修复（方案 A）**：删除 `shell.js` 与 `new Function`/`eval` 执行链；`manifest.content_scripts` 直接注入固定主程序，OSS 只下发受限 JSON 配置。
-- **SEC-004 仍存在**：HMAC 共享密钥仍内联在客户端，只能防 OSS 文件篡改，不能防发布方自身。
+- **SEC-004 已修复**：改为 ECDSA P-256 非对称验签，客户端只内置公钥，不再包含共享 HMAC 密钥。
 - **SEC-005 属产品行为**：自动登录仍在本地读写游戏 token，应保持透明提示。
 
 ## 1. 执行摘要
@@ -172,3 +172,14 @@
 - 全文检索 URL、`fetch`、`WebSocket`、`sendBeacon`、`postMessage`、`eval`、`new Function`、`chrome.storage`、`child_process`、长 Base64 等风险模式。
 - 重点阅读升级链路：`shell.js` → `bridge.js` → `background.js` → `core/update.js`。
 - 检查工作区未跟踪/忽略文件、`package-lock.json` 差异与本机构建产物。
+
+## 6. 上游合并复审（2026-12-04）
+
+- 合并来源：`oldmanpushcart/pocketcc` 的 `main`，审查时 HEAD 为 `bd4d0c6`。接入其新增玩法、全局地图、快捷战斗、移动端和触屏适配，未接受上游恢复远程 JS 执行的部分。
+- **上游同类风险已移除**：上游 `extension/src/shell.js` 仍含 `new Function(text)()`，已从合并结果删除；Android 的 `shell.js` 取包执行链也改为固定注入 `remote.js`。当前桌面与移动端均只接收 JSON 配置。
+- **配置缓存升级为非对称验签**：采用上游 ECDSA P-256 验签实现，但只签 JSON 配置；缓存读取同样复验，发布端不再生成 HMAC 兼容字段。
+- **URL 白名单保持有效**：桌面 dashcam 仍只认本机 `127.0.0.1` / `localhost` 的 `/ingest`、`/log`；更新文件只认固定配置名或 `pocketcc-remote-config-<版本>[-<摘要>].json`，基址不可由清单改写。Android 的 OSS HTTPS 白名单仅用于获取清单、JSON 配置与 APK 安装包。
+- **移动端同步封堵**：`bridge-mobile.js` 仅处理 `remote-config` / `update-cmd`，通用存储代理禁止写 `pccupd:*`，缓存应用前重新验签。
+- **Edge 功能加载**：保留上游本地脚本兼容注入，把兜底目标从已删除的 `shell.js` 改成包内 `remote.js`，避免 Edge 上因入口缺失而整片功能不启动。
+
+复审后仍需保持的边界：不能把静态审计说成“数学上绝对无后门”；本次没有发现新增的硬编码凭证外传地址或混淆执行器，但新增玩法会按用户启用情况操作游戏协议。后续合并仍应重点检查动态执行、通用网络代理、凭证导出与更新缓存写入。

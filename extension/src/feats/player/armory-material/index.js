@@ -18,9 +18,11 @@
  *   等级判定 = 镜像游戏 getProductRedPointShow：新手调整开关 FunctionOn(key_novice_adjustments) 开启且
  *              UserData.Level < DATACONFIG 920004 时生产未解锁，此时不补产（收割读态无害，保持运行）。
  *
- * 关键工程点：客户端镜像 ArmyEquipSystemMeterial 仅在游戏自身面板/控制器的应答回调里刷新；
- *   面板未开时本 feat 自发协议的应答不会驱动该镜像更新。故 feat 自持一份 shadow（{st,wait}），
- *   镜像在场时以它为初值、其余一律用本 feat 收到的应答覆盖，跨周期持久，靠 createCycle 自愈纠偏。
+ * 关键工程点：客户端镜像 ArmyEquipSystemMeterial 仅在游戏自身面板/控制器的应答回调里刷新。
+ *   收割时先捕获 ArmyEquipNewController.harvestItem 的原生请求，再由 pocketcc.net 发送并重放
+ *   原生应答回调，使建筑/快捷入口的待领取状态与红点随真实应答更新（自动收割不弹奖励窗）。
+ *   原生桥不可用时退回直发，feat 自持 shadow（{st,wait}）继续保证生产循环不中断；镜像在场时
+ *   以它为初值、其余一律用本 feat 收到的应答覆盖，跨周期持久，靠 createCycle 自愈纠偏。
  *
  * 生命周期由 reactor 托管：install/run 两钩子，places 限定 base/world（Home/NWorldMap），战斗模式暂停（offInCombat）。
  *
@@ -35,6 +37,7 @@ import { createCycle } from '../../../core/cycle.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
 
 import { CMD_PRODUCE, CMD_PRODUCE_GET } from './constants.js';
+import { armoryNative } from './api.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ARMORY-MATERIAL） */
 const log = createLog('ARMORY-MATERIAL');
@@ -84,6 +87,9 @@ const cfg = {
    *  有在产料时 cycleRun 会直接睡到队首到期（见 nextWakeDelayMs），不再固定 30 秒轮询 */
   cycleInterval: 1000 * 30,
 };
+
+/** @type {object} 原生收割应答桥；单测可注入假实现 */
+var nativeBridge = armoryNative;
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net = null;
@@ -185,9 +191,9 @@ function rawMeterial() {
 
 /**
  * 当前生效队列态 = feat 自持 shadow（唯一真相），返回浅拷贝。
- * 客户端镜像 ArmyEquipSystemMeterial 只由游戏面板应答回调刷新，本 feat 的 net.send 不触发它，
- * 若每周期回读会拿到陈旧值进而误判「有空槽」，故仅在 seedShadow() 一次性取作初值，
- * 运行期一律以本 feat 收到的 1643/1645 应答为准。
+ * 客户端镜像 ArmyEquipSystemMeterial 只由游戏自身应答回调刷新；原生桥可用时收割应答会重放
+ * 该回调，桥不可用时的直发则不触发它。故仍在 seedShadow() 一次性取作初值，运行期一律以
+ * 本 feat 收到的 1643/1645 应答为准，避免陈旧镜像误导「有空槽」判断。
  * @returns {{st:number, wait:number[]}} shadow 的浅拷贝
  */
 function currentState() {
@@ -362,17 +368,22 @@ async function harvestDue() {
     var shouldProbe = !haveSt && (blocked || s.wait.length > 0);
     if (!dueByTime && !forceSync && !shouldProbe) return;
     if (net.isSending(CMD_PRODUCE_GET)) return;
+    // 捕获游戏自己的 1645 回调：应答由原生回调同步 UserData 队列镜像与建筑红点。
+    // 捕获失败仍走直发，生产自动化不因 UI 符号漂移停摆。
+    var native = nativeBridge.prepareHarvest();
     var harvestThrew = false;
-    var ret = await net.sendGuarded(
-      CMD_PRODUCE_GET,
-      {},
-      {
-        onError: function (e) {
-          log.warn('harvest send threw.', e);
-          harvestThrew = true;
-        },
+    var sendOpts = {
+      onError: function (e) {
+        log.warn('harvest send threw.', e);
+        harvestThrew = true;
       },
-    );
+    };
+    if (native) {
+      sendOpts.protocol = native.protocol;
+      sendOpts.nativeTarget = native.target;
+      sendOpts.nativeCallback = native.callback;
+    }
+    var ret = await net.sendGuarded(CMD_PRODUCE_GET, native ? native.data : {}, sendOpts);
     if (harvestThrew) return;
     if (!aliveFn()) return;
     synced = true; // 点火后已完成一次权威读，不再强制；失败则退回 produce 试探（由 blocked 兜底）
@@ -501,6 +512,7 @@ function install(ctx) {
   var missing = [];
 
   net = ctx.net;
+  nativeBridge = ctx.armoryNative || armoryNative;
   if (!net || !net.install || !net.install()) {
     missing.push('pocketcc.net');
     net = null;
@@ -556,9 +568,9 @@ function run(ctx) {
  */
 reactor.register({
   id: 'armoryMaterial',
-  label: '军火库生产材料',
+  label: '军火库生产',
   storageKey: 'pocketcc.feat.armoryMaterial',
-  symbols: ['tableManager', 'tableName', 'dataCenter', 'gameTools'],
+  symbols: ['tableManager', 'tableName', 'dataCenter', 'gameTools', 'armoryNative?'],
   places: ['base', 'world'],
   kinds: ['homeland'],
   offInCombat: true,

@@ -4,6 +4,8 @@
  * 本 feat 由「两套独立动作」构成，各持独立计时器、互不牵连（2026-10 由单文件按动作拆分，口径同 mine-cave）：
  *   ① 攻打（AttackFlow，attack.js）  ：窗口内自动派兵打世界 BOSS，每天定额 5 次，自持 scanTimer + 当日额度（落盘）。
  *   ② 领奖（RewardFlow，reward.js）  ：攻击次数奖励三箱，全天独立低频链，自持 claimTimer + 已领镜像（仅内存）。
+ *      9952 成功后经 api.js 捕获并重放游戏原生回调（UserData 已领档位 + 打开中的宝箱 + 活动红点），
+ *      避免直发绕过面板回调导致游戏一直显示待领取；镜像仅在原生回调不可用时兜底。
  * 攻打与领奖是两个真正不相干的时间窗（领奖全天可领、与打不打得到 BOSS 无关），故各跑各的；本层只做：
  *   - 安装共享底座（net/dataCenter）、持有 presets、提供 env（getNet/getData/getPresets/alive）注入两引擎
  *   - 生命周期：install 取底座、configure 写 presets、run 起两引擎
@@ -21,6 +23,7 @@ import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
 import { AttackFlow } from './attack.js';
 import { RewardFlow } from './reward.js';
+import { sowReward } from './api.js';
 
 /** @type {ReturnType<createLog>} 装配层日志器（tag=SOURCE-OF-WAR，与两引擎一致） */
 const log = createLog('SOURCE-OF-WAR');
@@ -61,6 +64,15 @@ const env = {
   },
   getPresets: function () {
     return presets;
+  },
+  syncClaim: function (tier, data) {
+    return sowReward.syncClaimedTier(tier, data);
+  },
+  flushClaims: function (tiers) {
+    return sowReward.flushClaimedTiers(tiers);
+  },
+  hasPendingClaims: function () {
+    return sowReward.hasPendingClaims();
   },
   alive: aliveFn,
 };

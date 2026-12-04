@@ -81,7 +81,7 @@ export function getNamespace() {
 
 /**
  * 向 bridge 发一次存储操作请求并等回执
- * raw=true：无视命名空间，直接操作传入的字面键（仅供旧全局键一次性迁移使用）。
+ * raw=true：无视命名空间，直接操作传入的字面键（旧全局键一次性迁移，以及按浏览器生效的全局 UI 偏好）。
  * @param {'get'|'set'|'remove'} op 操作类型
  * @param {string} key 字面键或命名空间内逻辑键
  * @param {*} [value] 待写入值
@@ -264,7 +264,7 @@ export const storage = {
     set: (name, value) => slot('set', name, value),
     remove: (name) => slot('remove', name),
   },
-  // 绕过 UID 前缀 + 绕过 blob：仅 migrateLegacyKeys / 图标位置旧全局键认领用。
+  // 绕过 UID 前缀 + 绕过 blob：旧全局键迁移/认领，以及按浏览器生效的全局 UI 偏好（如欢迎页「不再显示」）。
   getRaw: (key) => call('get', key, undefined, true),
   setRaw: (key, value) => call('set', key, value, true),
   removeRaw: (key) => call('remove', key, undefined, true),

@@ -129,7 +129,11 @@ export class ShopEngine {
   #loadedXY = '';
   /** @type {Object<number,number>} specId → 本会话已购件数（我们自己的进度账，权威于 getTime 做「还差多少」） */
   #bought = {};
-  /** @type {Object<number,1>} 本会话已买满/无法继续而降级的 specId（不再重复尝试，防逐拍重发） */
+  /**
+   * @type {Object<number,1>} 本**店**已买满/确实不可得的 specId（防逐拍重发）。
+   *   四家店货品独立 → 到店 8540 装载时整体清空（#sendInfo），只在本店本次停靠内有效；
+   *   「余额不足」等暂时态**不写 done**（余额会随打野/拾取增长，下拍/换店要能重试）。
+   */
   #done = {};
   /** @type {Object<string,1>} 已打过的 info 提示键（防刷屏） */
   #told = {};
@@ -375,6 +379,8 @@ export class ShopEngine {
       if (!env.alive()) return;
       if (isOk(r)) {
         const items = this.#parseItems(r);
+        // 四家店货品独立：降级账按店记，到店重开（余额/额度/携带余量都可能已变）
+        this.#done = {};
         this.#items = items;
         this.#loadedXY = xy;
         // 刷店预算**不在这里归零**（根因 F：刷新应答也会回到本路，归零等于预算无限）：按店计、会话级不重置
@@ -508,8 +514,7 @@ export class ShopEngine {
       }
       if (buyBalance <= 0) {
         this.#note('broke' + itemId, 'shop: item ' + itemId + ' no buy currency, skip.');
-        for (let j = 0; j < live.length; j++) this.#done[live[j]] = 1; // 缺购买币——本轮降级，下次轮巡再试
-        continue;
+        continue; // 缺购买币是暂时态（晶块会增长）：不写 done，下拍/换店可重试
       }
       for (let j = 0; j < live.length; j++) {
         const spec = live[j];
@@ -531,8 +536,22 @@ export class ShopEngine {
           this.#done[spec] = 1; // 携带已满（T 已达）且无额度可刷空间，本行降级
           continue;
         }
-        if (cost <= 0 || buyBalance < cost) {
-          this.#done[spec] = 1; // 该货行买不起（缺购买币）——本行降级，试下一行
+        if (cost <= 0) {
+          this.#done[spec] = 1; // 货表异常（无价）——本行降级
+          continue;
+        }
+        if (buyBalance < cost) {
+          // 暂时买不起（余额会增长）：本轮跳过、不写 done，换店/余额恢复后再试（同 #grabType3 note=broke 口径）
+          this.#note(
+            'broke' + itemId,
+            'shop: item ' +
+              itemId +
+              ' unaffordable (have ' +
+              buyBalance +
+              ' < cost ' +
+              cost +
+              '), wait balance.',
+          );
           continue;
         }
         if (quotaLeft <= 0) {
@@ -832,8 +851,25 @@ export class ShopEngine {
         continue;
       }
       const cost = Number(row.cost) || 0;
-      if (cost <= 0 || buyBalance < cost) {
-        this.#done[spec] = 1; // 买不起——本店降级（缺购买币：刷新不改变余额，不再刷）
+      if (cost <= 0) {
+        this.#done[spec] = 1; // 货表异常（无价）——本店降级
+        continue;
+      }
+      if (buyBalance < cost) {
+        // 暂时买不起（余额会随打野/拾取增长）：本轮跳过、**不写 done**（写了会锁死本场后续店铺）。
+        //   本行在架且未降级 → 已置 onShelf，下面的刷新分支不会触发（刷新不改变余额）。
+        this.#note(
+          'sausage-broke|' + cur.key + '|' + spec,
+          'shop: sausage spec ' +
+            spec +
+            ' unaffordable at ' +
+            cur.key +
+            ' (have ' +
+            buyBalance +
+            ' < cost ' +
+            cost +
+            '), wait balance.',
+        );
         continue;
       }
       const getTime = this.#items[spec] || 0;
@@ -1006,6 +1042,8 @@ export class ShopEngine {
           const sSpecs = this.#specsOf(ITEM_SAUSAGE) || [];
           let onShelf = false;
           for (let i = 0; i < sSpecs.length; i++) {
+            // 与 #grabSausage 同口径：已降级的货行不算命中，否则 miss 恒清零、止损永不触发（会烧干刷新预算）
+            if (this.#done[sSpecs[i]]) continue;
             if (sSpecs[i] in this.#items) {
               onShelf = true;
               break;
@@ -1145,6 +1183,7 @@ export class ShopEngine {
     this.#gates.reset();
     this.#cycle = createCycle({
       log: env.log,
+      label: 'shop',
       alive: function () {
         return self.#active && env.alive();
       },

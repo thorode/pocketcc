@@ -25,6 +25,7 @@ status: accepted
 - 摘要与版本号正交，所以不会重踩本节开头那条红线：它**不进 `ver` 字段**，只在客户端拼身份串（`core/update.js` 的 `identityOf` / `pendingIdentity`）。把 `@03b39054` 拼进版本号会被 `cmpVer` 逐段 `parseInt` 折叠成 `0`，等于换个写法重演一遍「静默不更新」。
 - 正文对象名同步带上摘要段（`pocketcc-remote-1.0.0-03b39054.js`）：同号重发落在**不同对象**上，`Cache-Control: …, immutable` 没有被违背，旧正文也不必删（删了会让已拿到它的机器回滚不了）。清单里的 `file` 就是这个名字，所以清单索引要优先按 `file` 取标签（`tagsFor`），否则同号的两份条目会拿错摘要。
 - 人工位（「稍后」/ 执行崩溃隔离）按身份而不是按号记账：快照通道里只消掉 `1.0.0@aa11bb22` 那一份，同号的另一份正文照旧会提示。旧键 `dismissedVer` / `blockedVer` 仍可读出，写入走 `dismissedId` / `blockedId`，存量配置不抹。
+- 同一条策略覆盖壳安装包：`shell.json` 也带 `id`（壳包内容摘要，与包内 `dist/shell-id.json` 同一个值），快照通道的壳身份同样是 `版本号@壳摘要前 8 位`，zip 对象名同步带 `-<id8>`（`pocketcc-extension-1.0.0-03b39054.zip`）；运行中的壳自读 `dist/shell-id.json` 回答「我装的是哪一份」，旧壳没有该文件时判据退化为只比版本号——宁可不提示，也不猜。
 
 分叉只由 `CHANNEL_NAME !== 'release'` 得出（`DIGEST_IDENTITY`）：正式构建与未注入通道的测试同态，身份串退化成纯版本号，release 侧的判据与既有断言一字不变。`tests/core/channel-isolation.test.js` 把这条分叉也守成源码级纪律：不许有人绕开通道常量自己比字面量。
 

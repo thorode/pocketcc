@@ -30,7 +30,7 @@ import { createCycle } from '../../../core/cycle.js';
 import { createLog } from '../../../core/log.js';
 import { bits } from '../../../core/game-api.js';
 import { csHunt } from './api.js';
-import { TeamEngine, getDailyRuns, DEFAULT_WAIT_MIN } from './engine-team.js';
+import { TeamEngine, DEFAULT_WAIT_MIN } from './engine-team.js';
 import { SKILL_GROUP_IDS, groupName, skillGroupRep } from './skills.js';
 import {
   SESSION_KEYS,
@@ -60,7 +60,7 @@ var engine = null;
  *   modeBySession=「按场次设置模式」开关（默认关）：关=有效模式恒等 mode 主设置（矩阵隐藏且引擎忽略）；
  *   开=附 9 个场次键 modeFri1..modeSun3（'main'|'helper'，见 session-mode.js SESSION_KEYS）按场覆盖，
  *   follow 仅作未定制标记（开启瞬间播种为当时主设置）；引擎 #cfg() 按当前场次解析有效模式并按局锁存。
- * @type {{mode:'main'|'helper', modeBySession:boolean, targetMemberNum:number, waitMin:number, rolePool:Array<{uid:string,name:string}>, rejectOutsidePool:boolean, useBeaconWhenShort:boolean, dailyRuns:number, autoSwitchToHelper:boolean, presetPool:number[], skillPool:number[], luckyRewards:Object<string,number[]>}}
+ * @type {{mode:'main'|'helper', modeBySession:boolean, targetMemberNum:number, waitMin:number, rolePool:Array<{uid:string,name:string}>, rejectOutsidePool:boolean, useBeaconWhenShort:boolean, autoSwitchToHelper:boolean, presetPool:number[], skillPool:number[], luckyRewards:Object<string,number[]>}}
  *   presetPool = 单元素数组（面板单选一个预设 1~8）；skillPool = 族代表 id 的优先级序（见 skills.js SKILL_GROUPS）。
  */
 var modCfg = normalize({});
@@ -275,8 +275,8 @@ function normalize(raw) {
   var mode = raw.mode === 'helper' ? 'helper' : 'main'; // 兼容旧存档：无 mode 字段一律按主跑（旧 needRewardAsMember 语义并入 mode）
   var n = Number(raw.targetMemberNum) || 0;
   if (n < 2) n = 2;
-  if (n > 5) n = 5; // 主表 max_ppl_num=5（§9.1 实测），下限 2 由服务器校验（2 人可开整局，§9.3 实样）
-  var wm = Number(raw.waitMin); // 竞对口径 waitmin 默认 3；显式 0=关（不超时、等人齐），非法/负值亦回默认
+  if (n > 5) n = 5; // 主表 max_ppl_num=5（§9.1 实测）；<2 由服务器拒（2 人可开整局，§9.3 实样），引擎按达标才发起
+  var wm = Number(raw.waitMin); // 凑人超时留痕默认 3（借鉴竞对 waitmin）；显式 0=关提示、静默等人齐，非法/负值亦回默认
   if (!(wm >= 0)) wm = DEFAULT_WAIT_MIN;
   var out = {
     mode: mode,
@@ -286,10 +286,9 @@ function normalize(raw) {
     rolePool: sanitizePool(raw.rolePool),
     rejectOutsidePool: !!raw.rejectOutsidePool,
     useBeaconWhenShort: !!raw.useBeaconWhenShort,
-    // ⑤ 每日夺宝局数上限（借鉴竞对 setting.team.count）：0=不限；主跑每完成一局计 1、跳日归零、到上限当日停跑
-    dailyRuns: Math.max(0, Number(raw.dailyRuns) || 0),
-    // ⑥ 每日局数满后自动转陪跑（借鉴竞对 autoSwitchToHelp）：默认关=到上限停跑（旧口径）；开=主跑跑满当日上限后自动转陪跑找跟队
-    autoSwitchToHelper: !!raw.autoSwitchToHelper,
+    // 自动转陪跑（用户口径 2026-11-28）：主跑次数耗尽且无法信标补次数时转陪跑找队；
+    //   旧存档（带已删除的 dailyRuns 键）升级后默认开，新版按显式值（缺省开）保留用户关闭
+    autoSwitchToHelper: raw.dailyRuns != null ? true : raw.autoSwitchToHelper !== false,
     // 面板单选一个预设，但引擎（buildPlanFromPool）仍收数组：包成单元素保持出兵语义链路不变
     presetPool: (function () {
       var p = sanitizePreset(
@@ -333,16 +332,8 @@ function statusText() {
       ? '｜本场 ' + eng.session.label + ' → ' + (eff === 'helper' ? '陪跑' : '主跑')
       : '｜未在场次（到点按对应格子运行）';
   }
+  if (eng && eng.helperFallback) modeLine += '｜次数耗尽且无法补信标，已自动转陪跑';
   var lines = ['剩余次数：' + count + '（未知显示 0）', '玩法开关：' + st.open, modeLine];
-  if (eff !== 'helper') {
-    var ran = getDailyRuns(); // -1=当日计数尚未读回
-    var lim = modCfg.dailyRuns | 0;
-    lines.push(
-      '今日已跑：' +
-        (ran < 0 ? '?' : ran) +
-        (lim > 0 ? ' / ' + lim + ' 局上限' : ' 局（未设上限）'),
-    );
-  }
   if (!team) return lines.join('\n') + '\n当前无队';
   lines.push(
     '队伍 ' +
@@ -505,6 +496,11 @@ reactor.register({
   ],
   places: ['base', 'world'],
   kinds: ['homeland'],
+  // 面板可用性：控制器不在场（未进玩法子包/活动未开）或不在开赛期（ctrl.open≠1）时整卡置灰
+  available: function () {
+    if (!csHunt.present()) return { ok: false, reason: '夺宝奇兵尚未开放' };
+    return csHunt.openFlag() === 1 ? true : { ok: false, reason: '夺宝奇兵当前未在开赛期' };
+  },
   offInCombat: true, // 出征由 7519 满编行军承载，战斗演出模式让位（与发射井/打野同侧）
   defaults: {
     enabled: false,
@@ -526,8 +522,7 @@ reactor.register({
     rolePool: [],
     rejectOutsidePool: false,
     useBeaconWhenShort: false,
-    dailyRuns: 0,
-    autoSwitchToHelper: false,
+    autoSwitchToHelper: true,
     preset: 1,
     skillPool: SKILL_GROUP_IDS.slice(),
     // 幸运池只留 rollDice 一组勾选（键与 luckyFieldKey(rollDice) 对应）；旧 luckyPickReward/luckyCodeBox/luckyDefPVE 及全量勾选存档已废弃、不再读
@@ -577,17 +572,17 @@ reactor.register({
       min: 2,
       step: 1,
       showIf: isMain,
-      hint: '2 人即可开完整局（人数下限由服务器校验）。',
+      hint: '人数达到此值且全员派兵后才召集出发；不足（含仅队长 1 人）不发起。2 人即可开完整局。',
     },
     {
       key: 'waitMin',
       type: 'number',
-      label: '凑人超时发车（分钟）',
+      label: '凑人超时提示（分钟）',
       section: '组队',
       min: 0,
       step: 1,
       showIf: isMain,
-      hint: '人数未凑齐但已到位成员都派兵成功时，等满本分钟数即召集出发（避免永久等待）；0=死等人数到齐。',
+      hint: '人数未凑齐时，等满本分钟数记录一条等待提示（不会发起出发）；0=不提示。',
     },
     {
       key: 'rolePool',
@@ -609,29 +604,19 @@ reactor.register({
       hint: '勾选=拒绝池外入队申请；不勾=忽略（留着等其他队友好）。',
     },
     {
-      key: 'dailyRuns',
-      type: 'number',
-      label: '每日局数上限',
-      section: '组队',
-      min: 0,
-      step: 1,
-      showIf: isMain,
-      hint: '0=不限；主跑每完成一局计 1（持久跨页、明日自动归零），到上限当日不再建队/加入，陪跑不计数不受此限',
-    },
-    {
-      key: 'autoSwitchToHelper',
-      type: 'checkbox',
-      label: '满次自动转陪跑',
-      section: '组队',
-      showIf: (cfg) => isMain(cfg) && Number(cfg.dailyRuns) > 0,
-      hint: '需「每日局数上限」>0：主跑跑满后自动转陪跑（不耗次数、不主动要奖励）继续跟队；明日归零或调高上限自动回主跑。不勾=到上限当日停跑。',
-    },
-    {
       key: 'useBeaconWhenShort',
       type: 'checkbox',
       label: '次数不足用信标补',
       section: '组队',
       hint: '勾选且背包有定位信标时，建队前/要奖励前自动消耗 1 个补次数；库存不足或未勾选则照旧。',
+    },
+    {
+      key: 'autoSwitchToHelper',
+      type: 'checkbox',
+      label: '自动转陪跑',
+      section: '组队',
+      showIf: isMain,
+      hint: '主跑次数耗尽、且无法用信标补（未勾选上方「次数不足用信标补」或信标已耗尽）时，自动转陪跑继续跟队（不耗次数）；次数恢复或信标可补后自动回主跑。',
     },
     {
       key: 'preset',

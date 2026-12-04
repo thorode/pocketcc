@@ -1,6 +1,6 @@
 // 口袋控制中心 — 配置升级通道在 MAIN world 的镜像。
 // 主程序不碰网络、也不碰 chrome.*：状态只由 background 经 bridge 广播而来，面板上的写操作
-// （检查配置 / 清除已下载配置 / 锁定 / 稍后）一律以命令形式转给后台，回执即最新快照。
+// （检查配置 / 清除已下载配置 / 稍后 / 壳下载与壳稍后）一律以命令形式转给后台，回执即最新快照。
 // 本模块只做「取快照 + 请求配置 + 发命令 + 把状态摊到 bus 上」，判据一律在 core/update.js（纯函数）。
 import { NS } from './constants.js';
 import { bus, EVT } from './bus.js';
@@ -128,7 +128,7 @@ export function askRemoteConfig() {
 
 /**
  * 发一条升级命令并取回新快照。失败时把原因记 warn 并回 null，由调用方决定要不要提示。
- * @param {string} cmd 命令名（refresh|clear|lock|unlock|dismiss|auto）
+ * @param {string} cmd 命令名（refresh|clear|dismiss|dismiss-shell|auto|quarantine）
  * @param {object} [args] 参数
  * @returns {Promise<object|null>}
  */

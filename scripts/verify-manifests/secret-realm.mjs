@@ -45,6 +45,7 @@ const {
   PUSH_TILE_INFO,
   PUSH_SELF_ATTACKED,
   PUSH_POINT_FIGHTING_INFO,
+  PUSH_TEAM_ARRIVE,
   ST_BOSS_FIGHTING,
   ST_PLANE_MARCH,
   PAB_SHOP,
@@ -99,6 +100,8 @@ export default {
     'dashcam/store/rec/14179309129759/dashcam-rec-20261018T200040-异能秘境-我是队长.ndjson',
     'dashcam/store/rec/14179309129759/dashcam-rec-20261101T200401-异能秘境-我是队长.ndjson',
     'dashcam/store/rec/14179309129759/dashcam-rec-20261115T200249-异能秘境-我是队长.ndjson',
+    // 1128 场（27 连败无退避的 P0-3 现场 + L1-1 本体计数波 79 条样本）：警告判据覆盖与秒回锚点的唯一数据源
+    'dashcam/store/rec/15596140531952/dashcam-rec-20261128T205535-异能秘境-我是队长.ndjson',
   ],
   engineMods: {
     'pilot.js': ['PilotEngine'],
@@ -122,6 +125,7 @@ export default {
     const tileSnaps = new Map(); // "x,y" -> [{ts,nTeams}] 10018/901 瓦片占用时间线（1115 逃逸落点观察）
     const threatSnaps = []; // {ts,num} 21534 受击（evade 上下文识别）
     const pvpSnaps = []; // {ts,x,y,round,left,right,isEnd} 21523 遭遇战回合账
+    const arriveSnaps = []; // {ts,x,y} 21529 到点（num=1 回声降噪的同拍料源）
     const flatOkByReqTs = new Map(); // reqTs -> 0/1：新版录制器 resp 平铺 {ok} 形态（无 header 包层）
     let sawRespHeader = false; // 旧形态 {header,data} 是否出现过（两种录制器格式的判别器）
 
@@ -168,6 +172,9 @@ export default {
               }
             } else if (e.cmd === PUSH_SELF_ATTACKED) {
               threatSnaps.push({ ts: e.ts, num: Number(body && body.num) || 0 });
+            } else if (e.cmd === PUSH_TEAM_ARRIVE) {
+              // 21529 到点：{x,y}（部分形态不带坐标，保留 ts 供同拍判据用）
+              arriveSnaps.push({ ts: e.ts, x: Number(body && body.x), y: Number(body && body.y) });
             } else if (e.cmd === PUSH_POINT_FIGHTING_INFO) {
               // 21523 载荷两种形态：{x,y,info:{...}} 与平铺（与 pilot.onPvpInfo 同口径）
               const info = (body && body.info) || body || {};
@@ -229,6 +236,7 @@ export default {
     feedPos.sort(byTs);
     threatSnaps.sort(byTs);
     pvpSnaps.sort(byTs);
+    arriveSnaps.sort(byTs);
     for (const arr of tileSnaps.values()) arr.sort(byTs);
 
     // 应答配对率
@@ -255,6 +263,7 @@ export default {
       tileSnaps,
       threatSnaps,
       pvpSnaps,
+      arriveSnaps,
       flatOkByReqTs,
       sawRespHeader,
       pairedResp,
@@ -682,8 +691,8 @@ export default {
         } else {
           const rn = toNum(found.rewardNum);
           const mx = toNum(found.rewardMaxNum);
-          if (!Number.isFinite(rn) || !Number.isFinite(mx)) {
-            skip++; // 账本字段缺失（服务端裁剪）→ 无法判定，不判负
+          if (!Number.isFinite(rn) || !Number.isFinite(mx) || mx <= 0) {
+            skip++; // 账本字段缺失/上限未配（rewardMaxNum=0，1128 场 (173,177) 实证）→ 无法判定，不判负
           } else if (Number(found.isFight) === 1 && rn < mx) {
             ok++;
           } else {
@@ -903,6 +912,210 @@ export default {
             `${S.pairedResp}/${writes.length} = ${(pairRate * 100).toFixed(1)}%（次通道频控/超时会压低，>50% 视为链路正常）`,
           ],
         );
+      }
+    }
+
+    // ── 维度：警告判据覆盖（HARD 数据契约）─────────────────────────
+    //   对应 pilot.#warnVerdict 的四段门控：L0-1 本点 21523 确真 / L1-1 本体计数波证伪 /
+    //   L2 同拍回声降噪 / L3 fail-safe。本维度只核「录制事实是否支撑这些判据」（不重放引擎决策），
+    //   行为回归由 tests/feats/secret-realm-warn-verdict.test.js 硬保证。
+    {
+      const DIM = '警告判据';
+      const WIN_PVP = Number(tuning.warnPvpRecallMs) || 10000;
+      const MIN_NUM = Number(tuning.warnBossCountMinNum) || 3;
+      const ECHO_ARR = Number(tuning.warnEchoArriveMs) || 500;
+      const ECHO_MARCH = Number(tuning.warnEchoSelfMarchMs) || 1000;
+      const rel = (t) => '+' + ((t - S.minTs) / 1000).toFixed(1) + 's';
+      const mk = (p) => Math.floor(toNum(p && p.x)) + ',' + Math.floor(toNum(p && p.y));
+      /** num 推送时刻的现场点（最近 21521 快照 ≤15s，与 pilot.#warnVerdict 的 base 同口径）；取不到回 null */
+      const siteAt = (t) => {
+        const snap = snapshotAt(S.baseSnaps, t);
+        if (!snap || t - snap.ts > 15000) return null;
+        const b = snap.info || {};
+        if (!b.startPoint || !Number.isFinite(toNum(b.startPoint.x))) return null;
+        return {
+          key: mk(b.startPoint),
+          pt: Number(b.pointType),
+          sp: mk(b.startPoint),
+          tp: b.targetPoint ? mk(b.targetPoint) : '',
+        };
+      };
+      /** 本场该点 21523 史（到 t 为止，与 #pvpSeen「按点位累计、本场不清零」同口径） */
+      const pvpSeenAt = (key, t) =>
+        S.pvpSnaps.some((p) => Number.isFinite(p.x) && mk(p) === key && p.ts <= t);
+
+      // L1-1：本体计数波（pt177/178，或 176 且正飞向本体 sp≠tp）且 num≥阈值
+      //   → 应全部「本场本点无 21523 史」（542 条计数波 0 条 21523 的 8 场实证 = 数据契约）
+      {
+        let pass = 0;
+        let fail = 0;
+        let skip = 0;
+        const samples = [];
+        for (const th of S.threatSnaps) {
+          if (!(th.num >= MIN_NUM)) continue;
+          const site = siteAt(th.ts);
+          if (!site) {
+            skip++;
+            continue;
+          }
+          const bodyWave = site.pt === PT.BOSS_BIG || site.pt === PT.BOSS_SMALL;
+          const flying = site.pt === PT.PLANE && site.sp !== site.tp;
+          if (!bodyWave && !flying) continue;
+          if (pvpSeenAt(site.key, th.ts)) {
+            fail++;
+            if (samples.length < 3)
+              samples.push(
+                `${rel(th.ts)} num=${th.num}@${site.key} pt=${site.pt} 本点已有 21523 史（L1-1 不适用，应走 fail-safe）`,
+              );
+          } else pass++;
+        }
+        rep.check(
+          `本体计数波(num≥${MIN_NUM} 且 pt177/178 或 176→本体)均无本场 21523 史 [HARD]`,
+          DIM,
+          pass,
+          fail,
+          skip,
+          [
+            `合约：命中 ${pass} 条应落 L1-1 证伪；${fail} 条带 21523 史退回 fail-safe（期望 0）` +
+              (skip ? `；${skip} 条因 21521 快照稀疏无法定位现场点` : ''),
+            ...samples,
+          ],
+        );
+      }
+
+      // L0-1：num 推送时刻的现场点，在前回看窗内有同点 21523 → 应落确真。
+      //   21534 载荷无坐标且常落后于移动（1115 实证：21523@94,174 后 6s 在 92,170 收到 num=1），
+      //   故以「现场点 + 同点 21523」定样本；跨点移动中收到的计数由 L1/L2/L3 接住，不属契约违例。
+      {
+        let pass = 0;
+        let moved = 0;
+        let skip = 0;
+        const samples = [];
+        for (const th of S.threatSnaps) {
+          if (th.num <= 0) continue;
+          const site = siteAt(th.ts);
+          if (!site) {
+            skip++;
+            continue;
+          }
+          const sameKey = S.pvpSnaps.filter(
+            (p) => Number.isFinite(p.x) && mk(p) === site.key && p.ts <= th.ts,
+          );
+          const last = sameKey.length ? sameKey[sameKey.length - 1].ts : -Infinity;
+          if (th.ts - last <= WIN_PVP) pass++;
+          else if (
+            S.pvpSnaps.some(
+              (p) =>
+                Number.isFinite(p.x) &&
+                p.ts <= th.ts &&
+                th.ts - p.ts <= WIN_PVP &&
+                mk(p) !== site.key,
+            )
+          ) {
+            moved++;
+            if (samples.length < 3)
+              samples.push(
+                `${rel(th.ts)} num=${th.num} 现场点 ${site.key}，回看窗内 21523 在其他点（移动中收到，不属确真样本）`,
+              );
+          }
+        }
+        rep.check(
+          `num>0 且现场点 ${Math.round(WIN_PVP / 1000)}s 内有同点 21523 → 应落 L0-1 [HARD]`,
+          DIM,
+          pass,
+          0,
+          skip,
+          [
+            `合约：同点确真 ${pass} 条全部可落 L0-1；跨点移动中收到计数 ${moved} 条（21534 无坐标，由 L1/L2/L3 接住，不属违例）` +
+              (skip ? `；${skip} 条无 base 快照` : ''),
+            ...samples,
+          ],
+        );
+      }
+
+      // L2（仅观测）：num===1 且与 21529 同拍（≤500ms）或与本端 8521 出发同拍（≤1000ms）→ 回声候选
+      {
+        const marchTs = writes.filter((w) => w.cmd === CMD_MARCH_MOVE).map((w) => w.t);
+        let n1 = 0;
+        let arr = 0;
+        let march = 0;
+        const samples = [];
+        for (const th of S.threatSnaps) {
+          if (th.num !== 1) continue;
+          n1++;
+          const a = S.arriveSnaps.some((s) => Math.abs(s.ts - th.ts) <= ECHO_ARR);
+          const m = marchTs.some((t) => Math.abs(t - th.ts) <= ECHO_MARCH);
+          if (a) arr++;
+          if (m) march++;
+          if ((a || m) && samples.length < 3)
+            samples.push(
+              `${rel(th.ts)} num=1 回声候选：${[a ? '21529 同拍' : '', m ? '8521 出发同拍' : ''].filter(Boolean).join(' + ')}`,
+            );
+        }
+        rep.check('num=1 到点/出发回声候选（仅观测）', DIM, n1 ? 1 : 0, 0, n1 ? 0 : 1, [
+          n1
+            ? `num=1 共 ${n1} 条：21529 同拍 ${arr}｜本端 8521 同拍 ${march}（L2 降噪只作用于 num=1）`
+            : '本录制无 num=1 受击样本',
+          ...samples,
+        ]);
+      }
+    }
+
+    // ── 维度：1128 旧行为锚点（OBSERVATION：旧录制必然违例，只报量不判负）──────────
+    //   1128 场两个误逃窗：13:22:50–13:24:50（小BOSS 本体计数波）与 13:39:15–13:39:35（大BOSS 挑战失败回平台）。
+    //   窗口按录制首条日期的 UTC+8 绝对时刻重建；样本钉住三个实证时间点（13:23:11.438 / 13:39:19 / 13:39:26）。
+    {
+      const DIM = '警告判据';
+      const rel = (t) => '+' + ((t - S.minTs) / 1000).toFixed(1) + 's';
+      // 录制日 UTC 零点的 epoch（1128 锚点时间取自录制/日志的 UTC 口径，不依赖 Node 时区）
+      const day0 = Math.floor(S.minTs / 86400e3) * 86400e3;
+      const at = (h, m, s, ms) => day0 + ((h * 60 + m) * 60 + s) * 1000 + (ms || 0);
+      const winA = { a: at(13, 22, 50), b: at(13, 24, 50), tag: '13:22:50–13:24:50' };
+      const winB = { a: at(13, 39, 15), b: at(13, 39, 35), tag: '13:39:15–13:39:35' };
+      const inWin = (t, w) => t >= w.a && t <= w.b;
+      const marchTs = writes.filter((w) => w.cmd === CMD_MARCH_MOVE).map((w) => w.t);
+      let ev = 0;
+      const samples = [];
+      for (const th of S.threatSnaps) {
+        if (th.num <= 0 || (!inWin(th.ts, winA) && !inWin(th.ts, winB))) continue;
+        const hit = marchTs.find((t) => t > th.ts && t - th.ts <= 10000);
+        if (hit) ev++;
+      }
+      const hasWindow = S.threatSnaps.some((th) => inWin(th.ts, winA) || inWin(th.ts, winB));
+      if (!hasWindow) {
+        rep.check('1128 旧行为锚点：两个误逃窗内 evade 8521 计数 [观察]', DIM, 0, 0, 1, [
+          '本录制不在 1128 两误逃窗内（非 2026-11-28 场或窗外），无法判定',
+        ]);
+      } else {
+        // 三个实证锚点：各自前 30s 内最近的 num>0 受击与其后 15s 内第一条 8521（受击常先于撤离包十余秒）
+        const parts = [];
+        for (const [hh, mm, ss, mss, label] of [
+          [13, 23, 11, 438, '13:23:11.438'],
+          [13, 39, 19, 0, '13:39:19'],
+          [13, 39, 26, 0, '13:39:26'],
+        ]) {
+          const a = at(hh, mm, ss, mss);
+          let th = null;
+          for (let i = S.threatSnaps.length - 1; i >= 0; i--) {
+            const s = S.threatSnaps[i];
+            if (s.ts <= a - 30000) break;
+            if (s.ts <= a && s.num > 0) {
+              th = s;
+              break;
+            }
+          }
+          const m = marchTs.find((t) => t > a && t - a <= 15000);
+          parts.push(
+            `${label}：` +
+              (th ? `num=${th.num}@${rel(th.ts)}（距锚点 ${a - th.ts}ms）` : '前 30s 无受击') +
+              (m ? `｜其后 ${m - a}ms 发 8521` : '｜其后 15s 无 8521'),
+          );
+        }
+        if (parts.length) samples.push(parts.join('；'));
+        rep.check('1128 旧行为锚点：两个误逃窗内 evade 8521 计数 [观察]', DIM, 1, 0, 0, [
+          `窗 ${winA.tag} / ${winB.tag}：受击后 10s 内发 8521 共 ${ev} 次（旧录制必违例：27 连败无退避；新规则属版本收紧，只报量不判负）`,
+          ...samples,
+        ]);
       }
     }
 

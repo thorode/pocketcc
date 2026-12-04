@@ -14,26 +14,27 @@ import { escAttr } from '../dom.js';
 import { bus, EVT } from '../../bus.js';
 
 /**
- * 资源种类定义（值 → 下拉摘要短名 / 展开后的全名 / 说明）。雷神(family16) 无遗迹田，渲染时单独禁用。
+ * 资源种类定义（值 → 下拉摘要单字缩略语 / 展开后的全名 / 说明）。雷神(family16) 无遗迹田，渲染时单独禁用。
  * 数组顺序就是下田优先级（遗迹 > 机械 > 普通），摘要拼接与展开列表都按此序，不随勾选先后变化。
+ * 摘要刻意用单字（遗/机/普）连排：一行要塞下预设+两组多选+技能+删除五段，只留字段名才挤得进一行。
  * @type {Array<{value:string,label:string,short:string,title:string}>}
  */
 const FARM_KIND_DEFS = [
   {
     value: 'relic',
-    short: '遗迹',
+    short: '遗',
     long: '遗迹(6级)',
     title: '遗迹田：只能由「遗迹区域刷新」邮件开出，刷新后 4 小时内可采',
   },
   {
     value: 'tower',
-    short: '机械',
+    short: '机',
     long: '机械田',
     title: '机械田：联盟成员建造的资源塔，需有余量（派前查驻军容量）',
   },
   {
     value: 'normal',
-    short: '普通',
+    short: '普',
     long: '普通田',
     title: '普通田：1~5 级，走 906 服务端搜索，等级从高到低试',
   },
@@ -44,35 +45,41 @@ const KIND_BOX_SEL = '.pc-frkinds'; // 多选组行容器
 const KIND_BTN_SEL = '.pc-frkbtn'; // 摘要触发按钮
 
 /**
- * 种类多选 → 下拉按钮上的摘要文案（按优先级序拼短名，一项未选回「未选」= 该行不下田）。
+ * 种类多选 → 下拉按钮上的摘要文案（按优先级序拼单字缩略语，一项未选回「未选」= 该行不下田）。
  * 首次渲染与勾选后就地刷新共用此函数，避免两处文案口径漂移。
  * @param {string[]} kinds 已选种类
- * @returns {string} 形如 "遗迹·机械"
+ * @returns {string} 形如 "遗-机-普"（单字缩略语，用「-」分隔）
  */
 function farmKindSummary(kinds) {
   const arr = Array.isArray(kinds) ? kinds : [];
   const picked = FARM_KIND_DEFS.filter((d) => arr.indexOf(d.value) >= 0);
-  return picked.length ? picked.map((d) => d.short).join('·') : '未选';
+  return picked.length ? picked.map((d) => d.short).join('-') : '未选';
 }
 
 /**
- * 资源类型多选 → 下拉按钮上的摘要文案（按 familyOptions 的**展示序**拼短名，一项未选回「未选」= 该队不下田）。
+ * 资源类型多选 → 下拉按钮上的摘要文案（按 familyOptions 的**展示序**拼单字缩略语，一项未选回「未选」= 该队不下田）。
  * 摘要顺序不表达优先级：同分时的家族优先级（雷神 > 石油 = 粮食 > 金矿）真相在 priority.FAMILY_RANK，
  * 与面板展示序故意解耦，改下拉选项顺序不会偷偷改掉取田优先级。
+ * 单字缩略语用「-」分隔（金-油-田-雷）：不插分隔符时四个字连成一团，分不清是哪几个族。
  * @param {number[]} families 已选家族编码
  * @param {Array<{value:number,label:string,short?:string}>} options 家族下拉数据源
- * @returns {string} 形如 "金·粮·油"
+ * @returns {string} 形如 "金-油-田-雷"
  */
 function farmFamilySummary(families, options) {
   const arr = (Array.isArray(families) ? families : []).map((f) => Number(f) || 0);
   const picked = (options || []).filter((o) => arr.indexOf(Number(o.value)) >= 0);
-  return picked.length ? picked.map((o) => o.short || String(o.label)).join('·') : '未选';
+  return picked.length ? picked.map((o) => o.short || String(o.label)).join('-') : '未选';
 }
 
 /**
  * 下田规则字段（type:'farmrules'，自动下田）内层 HTML：标题行（含右上＋）+ 若干「队伍行」。
- * **一行 = 一支队伍去匹配资源**：预设编队▾(1~16，单选、整表互斥) + 资源类型▾多选(金/粮/油/雷神)
- * + 资源种类▾多选(遗迹/机械/普通) + × 删除。
+ * **一行 = 一支队伍去匹配资源**，行内固定五段（左→右，单行连排）：
+ *   预设编队▾(战斗1~8/采集1~8，定宽下拉、整表互斥) + 资源类型▾多选 + 资源种类▾多选 + 技能勾选 + × 删除（右对齐）。
+ * 五段能挤进一行靠**摘要单字缩略语 + 「-」分隔**（金-油-田-雷 / 遗-机-普，见 farmKindSummary / farmFamilySummary）：
+ * 展开后的选项列表仍写全名（战斗5、金矿、遗迹(6级)…），摘要只承担“认得出”的职责。
+ * 宽度口径：预设与种类下拉按视口比例定宽（clamp）、两个多选等分余宽（宽度不随摘要长短伸缩），整行填满不露空；
+ * 窄屏（≤430 视口）下只收间距与内边距，技能位文案退成「技」，把宽度让给家族摘要（见 panel-css 同名注释）。
+ * 行内不再分「谁去/采什么」两级：五段各有固定槽位，结构不随预设名长短每行不一（旧版 flex-wrap 曾把种类下拉挤成孤零零第二排）。
  * 两个多选控件是**下拉样式的多选**（原生 select 做不到“展开后不收起、每项带勾选框”，故自研）：
  * 按钮显示已选摘要，点开是一份浮在下方的选项列表（每项 checkbox + 文案），勾完可连着勾下一项、点列表外即收起。
  * 两处共用同一套类名与结构（.pc-frkinds[data-grp] / .pc-frkbtn / .pc-frkpop / .pc-frkin），
@@ -156,17 +163,13 @@ function farmRulesInnerHTML(list, fd) {
       }));
       return (
         `<div class="pc-frrow" data-idx="${i}">` +
-        `<div class="pc-frmain">` +
         `<div class="pc-frbox">` +
-        `<select class="pc-frsel" data-part="preset" title="预设编队（1~8 战斗 / 9~16 采集；整表内不可重复）">${optsHTML(
+        `<div class="pc-frline">` +
+        `<select class="pc-frsel" data-part="preset" title="预设编队（战斗1~8 / 采集1~8；整表内不可重复）">${optsHTML(
           fd.presetOptions,
           preset,
           usedPresets,
         )}</select>` +
-        `<span class="pc-frdiv" aria-hidden="true"></span>` +
-        `<label class="pc-frskill" title="派兵前自动装配采集技能：以组1 为模板复制进组2 并按资源族补采集书，派完即卸归还（书在编队间轮转）">` +
-        `<input type="checkbox" class="pc-frskillin" data-part="skill"${skill ? ' checked' : ''}><span>技能</span></label>` +
-        `<span class="pc-frdiv" aria-hidden="true"></span>` +
         optCell(
           'family',
           '资源类型（多选；全不勾 = 该队不下田）',
@@ -175,7 +178,6 @@ function farmRulesInnerHTML(list, fd) {
           farmFamilySummary(families, fd.familyOptions),
           i,
         ) +
-        `<span class="pc-frdiv" aria-hidden="true"></span>` +
         optCell(
           'kind',
           '资源种类（多选；全不勾 = 该队不下田）',
@@ -184,8 +186,11 @@ function farmRulesInnerHTML(list, fd) {
           farmKindSummary(kinds),
           i,
         ) +
-        `</div>` +
+        `<label class="pc-frskill" title="派兵前自动装配采集技能：以组1 为模板复制进组2 并按资源族补采集书，派完即卸归还（书在编队间轮转）">` +
+        `<input type="checkbox" class="pc-frskillin" data-part="skill"${skill ? ' checked' : ''}>` +
+        `<span class="pc-frskfull">技能</span><span class="pc-frskabbr">技</span></label>` +
         `<button class="pc-frdel" type="button" title="删除这支队伍" aria-label="删除这支队伍">×</button>` +
+        `</div>` +
         `</div></div>`
       );
     })

@@ -44,7 +44,8 @@
  *   拒绝 key 命中 enigma_beast130（每日培育耗尽）当日停申请、命中 enigma_beast132（每日加油耗尽）当日停加油；
  *   两标记在 10132 显示额度回升（如买次数）时提前解除，否则跳日清；领奖照常跑。
  *
- * 合规红线：全程只读游戏数据（经 game-api ACL）+ 直发 15xx，不调用游戏的 Update 系列接口改写本地态、不 OpenUI。
+ * 合规红线：全程只读游戏数据（经 game-api ACL）+ 15xx 发包，不调用游戏的 Update 系列接口改写本地态。
+ *   领取成功优先重放游戏原生回调刷新列表/帮助箱，自动领取不弹奖励面板；桥不可用时退回直发并补发列表刷新事件。
  *   唯一的非 15xx 出站是 670 聊天分享（求加油，走 core/chat.js 底座，与聊天浮层同一发送链）。
  *   唯一本地写是 storage.data 的当日账本（在途首发时刻 + 培育/加油「次数耗尽」标记 + 上次分享时刻）。
  *   刷屏防护：发包条间 sleep 限流 + 在途集合本轮不撞同一目标 + 「次数耗尽」当日不再申请/不再加油；
@@ -68,6 +69,7 @@ import { reactor } from '../../../core/reactor.js';
 import { chatApi } from '../../../core/chat.js';
 import { createCycle } from '../../../core/cycle.js';
 import { l10n, gameData, gameConf, bits } from '../../../core/game-api.js';
+import { beastBreedNative } from './api.js';
 
 import {
   CMD_GET_INFO,
@@ -194,6 +196,8 @@ var cfg = {
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net = null;
+/** @type {object} 原生领取应答桥；符号漂移时由调用方退回直发 */
+var nativeBridge = beastBreedNative;
 /** @type {object|null} reactor 上下文；alive() 反映运行态 */
 var ctxRef = null;
 /** @type {boolean} install 是否已成功（依赖只在首次装配） */
@@ -455,6 +459,38 @@ async function send(cmd, body) {
   });
 }
 
+/**
+ * 发一条培育领取请求：优先捕获并重放游戏原生 callback，让列表、帮助箱与红点由游戏自身刷新。
+ * 捕获失败仍直发，不因 UI 符号漂移阻断领奖。
+ * @param {number} cmd 1584 / 1599
+ * @param {object} body 请求载荷
+ * @param {Function} prepare 原生请求捕获器
+ * @returns {Promise<object>} Ret {code,data,ok}
+ */
+async function sendNativeClaim(cmd, body, prepare) {
+  if (!net) return netApi.Ret.from(CODE_NOT_SENT, null);
+  var native = null;
+  try {
+    native = prepare();
+  } catch (e) {
+    log.warn('native claim prepare threw. cmd=%d;err=%s', cmd, e && e.message);
+  }
+  var opts = {
+    protocol: native ? native.protocol : 'sendPBV2',
+    defaultBody: true,
+    onError: function (err) {
+      log.warn('send %d threw: %s', cmd, err && err.message);
+    },
+  };
+  if (native) {
+    opts.nativeTarget = native.target;
+    opts.nativeCallback = native.callback;
+  }
+  var ret = await net.sendGuarded(cmd, native ? native.data : body, opts);
+  if (ret && ret.code === 0 && !native) nativeBridge.refreshList();
+  return ret;
+}
+
 // ─────────────────────────── 出访兽匹配 ───────────────────────────
 /**
  * 该兽是否占用着联盟机械领域（游戏 getBeastInFiled，key=strId）；控制器/符号缺失时回 false（降级不过滤，
@@ -640,12 +676,13 @@ function pickSpecifiedTarget(visit, inflightUids, nowSec, myUid) {
  * @param {object[]} mainList 1583 的 info
  * @param {string} myUid 我的 StrUid
  * @param {number} nowSec 服务器时刻（秒）
- * @returns {Promise<{sent:number, wakeAt:number}>} sent=发出的领取请求数；wakeAt=待领到点的毫秒时刻（0=无）
+ * @returns {Promise<{sent:number,claimed:number,wakeAt:number}>} sent=发出的领取请求数；claimed=成功数；wakeAt=待领到点的毫秒时刻（0=无）
  */
 async function claimRewards(mainList, myUid, nowSec) {
   var sent = 0;
+  var claimed = 0;
   var wakeAt = 0;
-  if (!cfg.claim) return { sent: sent, wakeAt: wakeAt };
+  if (!cfg.claim) return { sent: sent, claimed: claimed, wakeAt: wakeAt };
 
   /** @type {string[]} 待领目标家（去重：1583 与 breedData 两处来源可能指同一个家） */
   var targets = [];
@@ -668,22 +705,29 @@ async function claimRewards(mainList, myUid, nowSec) {
   for (var j = 0; j < targets.length; j++) {
     var uid = targets[j];
     if (!aliveFn()) break;
-    var ret = await send(CMD_BREEDING_BORN, { uid: uid });
-    if (ret.code === 0) log.info('breeding reward claimed. uid=%s', uid);
-    else if (ret.code !== CODE_NOT_SENT)
+    var ret = await sendNativeClaim(CMD_BREEDING_BORN, { uid: uid }, function () {
+      return nativeBridge.preparePetClaim(uid);
+    });
+    if (ret.code === 0) {
+      claimed++;
+      log.info('breeding reward claimed. uid=%s', uid);
+    } else if (ret.code !== CODE_NOT_SENT)
       log.info('claim rejected. uid=%s;code=%d;data=%s', uid, ret.code, rejectText(ret));
     sent++;
     if (j < targets.length - 1) await sleep(cfg.applyIntervalMs, ctxRef && ctxRef.signal);
   }
 
   if (breedData && (breedData.helpBornRewardCnt | 0) > 0 && aliveFn()) {
-    var r2 = await send(CMD_HELP_BORN_REWARD, {});
-    if (r2.code === 0)
+    var r2 = await sendNativeClaim(CMD_HELP_BORN_REWARD, {}, function () {
+      return nativeBridge.prepareHelpClaim();
+    });
+    if (r2.code === 0) {
+      claimed++;
       log.info('help-born reward claimed (cnt=%d).', breedData.helpBornRewardCnt | 0);
-    else if (r2.code !== CODE_NOT_SENT)
+    } else if (r2.code !== CODE_NOT_SENT)
       log.info('help-born claim rejected. code=%d;data=%s', r2.code, rejectText(r2));
   }
-  return { sent: sent, wakeAt: wakeAt };
+  return { sent: sent, claimed: claimed, wakeAt: wakeAt };
 }
 
 // ─────────────────────────── 段③：主宠维持 ───────────────────────────
@@ -1159,7 +1203,8 @@ async function cycleRun() {
     log.debug('apply/cancel stage skipped: full-read channel unavailable.');
   }
 
-  if (cycle.pending) return 0;
+  // 领取已改变服务器状态：立即重读 1583/10132 镜像，避免旧 mainList 把下一拍误排到 5 分钟后。
+  if (cycle.pending || (claim && claim.claimed > 0)) return 0;
   var delay = planNextDelay(mainList, inflight, claim);
   // 全量读通道有降级（-1 未发出 / 读失败，多与游戏客户端刷新的在途撞车）→ 别按「全空闲」睡 30 分，短隔重试
   if (!(poolD && mainD && visitD)) delay = Math.min(delay, ACTIVE_INTERVAL_MS);
@@ -1170,7 +1215,7 @@ async function cycleRun() {
  * 择时：有待领但没到点 → 睡到绝对到点时刻（游戏 breedingEndTimeSec 显式时刻，仅 24h 硬顶）；有在途/在培育 → ACTIVE；其余 IDLE。
  * @param {object[]} mainList 1583 的 info
  * @param {Array<{uid:string,beastId:string}>} inflight 在途单
- * @param {{sent:number, wakeAt:number}} claim 领奖摘要
+ * @param {{sent:number, claimed:number, wakeAt:number}} claim 领奖摘要
  * @returns {number} 下拍毫秒
  */
 function planNextDelay(mainList, inflight, claim) {
@@ -1247,6 +1292,7 @@ function install(ctx) {
   if (installed) return true;
 
   net = ctx.net;
+  nativeBridge = ctx.beastBreedNative || beastBreedNative;
   if (!net || !net.install()) {
     log.warn('install failed. missing=pocketcc.net');
     net = null;
@@ -1409,9 +1455,14 @@ reactor.register({
     'long64Bit',
     'enigmaBeast?',
     'beastBreedGate?',
+    'beastBreedNative?',
   ],
   places: ['base', 'world'],
   kinds: ['homeland'],
+  // 面板可用性：培育玩法未开放时整卡置灰（beastBreedOpen 为 boolean：控制器未就绪也算未开放）
+  available: function () {
+    return gameData.beastBreedOpen() ? true : { ok: false, reason: '异能兽培育玩法未开放' };
+  },
   offInCombat: true,
   defaults: {
     enabled: false,

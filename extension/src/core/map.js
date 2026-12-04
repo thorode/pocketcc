@@ -9,7 +9,7 @@
  *     面板默认值（DEFAULTS）、渲染样式（GRID_STYLE/TERRAIN_COLORS）、归属过滤谓词（classifyPoint/playerPass）
  *     都留在 feats/system/map/map-meta.js —— 那些是「全局地图」这个 feat 的私货，不是底座真相。
  *   - 只发 901/906 拉数据（只读查询），不改写游戏任何状态；901 的 k（服号）由调用方按 `UserData.ServerId|0` 传入
- *     （实证陷阱：viewServerId() 在 Home 返回 -1，绝不可作 k，见 fetchWindow JSDoc）。
+ *     （viewServerId() 只认正数视角号：Home 态 -1 已在 acl 层回退本服号，但 k 仍应取 ServerId）。
  *     906 请求体无坐标/视口无关，groupType/pointType 的语义由各调用方决定（资源/野怪/集结/惧星…）。
  *
  * 数值来源均有实证（游戏源码 + 实录报文）：
@@ -427,7 +427,7 @@ export function pickSub(p, subs, keys) {
  * @param {number} x 请求中心 game x
  * @param {number} y 请求中心 game y
  * @param {{k:number, width?:number, height?:number, viewLevel?:number, marchInfo?:boolean}} opts
- *   k=本服服号（务必 `UserData.ServerId|0`，非 viewServerId——Home 下后者返回 -1 会致 status=3 空应答）
+ *   k=本服服号（务必 `UserData.ServerId|0`，而非 viewServerId——Home 态它会返回 -1 并致 status=3 空应答）
  * @returns {Promise<{ok:boolean, code:*, points:object[], marches:object[], err?:*>}>}
  *   ok=false 时 points/marches 均为空数组；marches=marchInfo:true 时的原始 marchList（未开启时为空）
  */

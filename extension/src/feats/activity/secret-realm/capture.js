@@ -3,8 +3,9 @@
  *
  * 语义：**仅自动拍**——队伍已经在拍异能兽时，接管整个拍宠物节奏直到捕获成功/失败；
  *   不负责找怪、不派兵过去、不主动开拍，全部走游戏原生动作，零 INFO 扫描。
- *   **不抓宠（drive.petLevel=0）时普通野宠窗拒拍**（不手拍/不能量/不事件/不投喂，由 pilot beast-off-leave 档即离切断）；
- *   BOSS 窗（boss:1）照拍——大BOSS 投喂/手拍是 BOSS 链默认能力，与抓宠意图无关。
+ *   抓宠等级（drive.petLevel）只管**自动驾驶档**：drive 开启且 petLevel=0 时普通野宠窗拒拍（不手拍/不能量/不事件/不投喂，
+ *   由 pilot beast-off-leave 档即离切断）；**drive 关（手动接管/手动驾驶）时不看 petLevel，无论几星都照常自动拍**。
+ *   BOSS 窗（boss:1）在任何档都照拍——大BOSS 投喂/手拍是 BOSS 链默认能力，与抓宠意图无关。
  *   **BOSS 也算「在拍宠物」**（21530 载荷带 boss:1）：BOSS 与普通异能兽同协议同 specId 集，
  *   只差 allFavor（大BOSS 1000000 vs 普通宠 7000~5000）→ 同一套节奏照拍，不为 BOSS 分叉。
  *
@@ -142,7 +143,7 @@ export class CaptureEngine {
   #tick() {
     const env = this.#env;
     if (!env.alive()) return 0;
-    if (!env.realmActive()) return tuning.feedIdleMs;
+    if (!env.realmActive()) return tuning.realmOffMs;
 
     const pab = env.secret.getPabController();
     if (!pab) return tuning.feedIdleMs;
@@ -163,13 +164,13 @@ export class CaptureEngine {
     }
     this.#notFeedLogged = false;
     this.#lastFeedAt = Date.now();
-    // 不抓宠拒拍（二轮收口）：普通野宠窗在 petLevel=0 时一律不拍（pilot 会即离切断本窗）；
-    //   边沿 info 一条（同窗不重复），BOSS 窗不受影响。
+    // 不抓宠拒拍：**仅自动驾驶档**（drive 开启且 petLevel=0）普通野宠窗不拍（pilot 会即离切断本窗）；
+    //   手动档（drive 关/手动接管）不看 petLevel，照常自动拍。边沿 info 一条（同窗不重复），BOSS 窗不受影响。
     if (this.#wildBlocked(st)) {
       if (!this.#petOffLogged) {
         this.#petOffLogged = true;
         env.log.info(
-          'capture: wild-beast window refused (petLevel=0), pilot leaves. reason=pet_off_refuse',
+          'capture: wild-beast window refused (auto-drive petLevel=0), pilot leaves. reason=pet_off_refuse',
         );
       }
       return tuning.feedIdleMs;
@@ -233,15 +234,18 @@ export class CaptureEngine {
   }
 
   /**
-   * 不抓宠拒拍闸（二轮收口）：普通野宠窗（非 BOSS）且面板抓宠等级=0 → 拒拍。
-   *   **只看 petLevel、不看 drive.enabled**：不抓宠是意图级真相（drive 关时用户手动踏点也不替它拍）。
+   * 不抓宠拒拍闸：**只在自动驾驶档**生效——普通野宠窗（非 BOSS）且 drive.enabled && petLevel=0 → 拒拍。
+   *   抓宠等级是自动驾驶的抓宠意图（0=不抓宠、1~4=至少 N 星），不接管手动档：
+   *   drive 关（手动接管/手动驾驶）时无论几星都照常自动拍（高光时刻/拍拍拍/能量/投喂全开）。
    *   轮询（#tick）与推送（onBeastEvent）两路共用，保证「能不能拍」一字不差。
    * @param {{cap:object,boss:boolean}} st #feedState 取样
    * @returns {boolean} true=本窗拒拍
    */
   #wildBlocked(st) {
     if (st.boss) return false;
-    return !(Number((this.#env.cfg().drive || {}).petLevel) > 0);
+    const dv = this.#env.cfg().drive || {};
+    if (dv.enabled !== true) return false; // 手动档：抓宠等级不生效，无条件自动拍
+    return !(Number(dv.petLevel) > 0);
   }
 
   /**
@@ -363,9 +367,12 @@ export class CaptureEngine {
       );
       return;
     }
-    // 与 #tick 同闸：不抓宠时普通野宠窗的事件动作也不发（两路一字不差）
+    // 与 #tick 同闸：自动驾驶档不抓宠时普通野宠窗的事件动作也不发（两路一字不差；手动档照发）
     if (this.#wildBlocked(st)) {
-      env.log.debug('capture push type=%d dropped: petLevel=0 (wild window refused).', et);
+      env.log.debug(
+        'capture push type=%d dropped: auto-drive petLevel=0 (wild window refused).',
+        et,
+      );
       return;
     }
     this.#tryEvent(et, es, toNum(inner.endTime), 'beast push', pab);
@@ -574,6 +581,7 @@ export class CaptureEngine {
     }
     this.#cycle = createCycle({
       log: env.log,
+      label: 'capture',
       alive: function () {
         return self.#active && env.alive();
       },

@@ -1,13 +1,11 @@
 // postMessage 安全边界单测：
 //   1. dashcam URL 只认本地接收器两个端点，页面消息不能再把录制内容 POST 到任意地址；
 //   2. 通用 storage 代理不得写入升级三键，否则页面脚本可伪造缓存正文，刷新后被主程序当配置应用；
-//   3. 升级缓存缺 hmac 时拒绝作为可应用正文，堵住老缓存/外部写坏留下的未签名配置。
+//   3. 升级缓存缺 sig 时拒绝作为可应用正文，堵住老缓存/外部写坏留下的未签名配置。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const KEY = 'pcc-update-key-for-test';
-globalThis.__UPDATE_KEY__ = KEY;
 globalThis.__OSS_BASE__ = 'https://pcc.example.test/ext/';
 
 const U = await import('../../extension/src/core/update.js');
@@ -55,9 +53,21 @@ test('bridge：通用 storage 代理拒绝写入升级三键', () => {
   assert.ok(bridge.includes("!k.startsWith('pccupd:')"), '未覆盖非正式通道的 pccupd.* 键');
 });
 
-test('background：缓存应用前重新验签，缺 hmac 一律拒绝', () => {
+test('background：缓存应用前重新验签，缺 sig 一律拒绝', () => {
   const bg = src('background.js');
   assert.ok(bg.includes('await verifyCached(loaded)'), '读缓存时未重新验签');
-  assert.ok(bg.includes("verifyIntegrity(rec.text, rec.sha256 || '', rec.hmac || '')"));
-  assert.ok(bg.includes('cached.hmac = tags.hmac'), '下载落盘未保存 hmac，执行前无法复验');
+  assert.ok(
+    bg.includes('verifyIntegrity(rec.text, rec.ver, { sha256: rec.sha256, sig: rec.sig })'),
+    '缓存复验未绑定版本号、摘要和签名',
+  );
+  assert.ok(bg.includes('cached.sig = tags.sig'), '下载落盘未保存 sig，应用前无法复验');
+});
+
+test('更新配置文件白名单：允许固定与版本化 JSON，拒绝 JS、目录穿越和绝对地址', () => {
+  assert.equal(U.isRemoteConfigFile('pocketcc-remote-config.json'), true);
+  assert.equal(U.isRemoteConfigFile('pocketcc-remote-config-1.0.1.json'), true);
+  assert.equal(U.isRemoteConfigFile('pocketcc-remote-config-1.0.1-deadbeef.json'), true);
+  assert.equal(U.isRemoteConfigFile('pocketcc-remote-1.0.1.js'), false);
+  assert.equal(U.isRemoteConfigFile('../pocketcc-remote-config.json'), false);
+  assert.equal(U.isRemoteConfigFile('https://evil.test/pocketcc-remote-config.json'), false);
 });

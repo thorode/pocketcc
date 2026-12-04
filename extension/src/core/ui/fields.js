@@ -6,13 +6,14 @@ import { escAttr, fieldBox, findFieldDescriptor } from './dom.js';
 import { getTypeModule } from './field-types/index.js';
 
 /**
- * 卡片标题行 HTML：折叠箭头 + 标题 + 启用 checkbox（组用 pc-gen[data-gid]，功能用 pc-en[data-id]）
+ * 卡片标题行 HTML：折叠箭头 + 标题 + 行内附加按钮 + 启用 checkbox（组用 pc-gen[data-gid]，功能用 pc-en[data-id]）
  * @param {string} label 标题文本
  * @param {string} chkHTML checkbox 片段
  * @param {boolean} expandable 是否可展开（否则箭头隐藏）
+ * @param {string} [extraHTML] 标题与 checkbox 之间的行内按钮片段（如「唤出」，事件由 wire.js 委托绑定）
  * @returns {string}
  */
-export function cardHead(label, chkHTML, expandable) {
+export function cardHead(label, chkHTML, expandable, extraHTML) {
   const title =
     `<span class="pc-chev${expandable ? '' : ' invisible'}">▶</span>` +
     `<span class="pc-sec-title">${label}</span>`;
@@ -20,7 +21,7 @@ export function cardHead(label, chkHTML, expandable) {
   const toggle = expandable
     ? `<button type="button" class="pc-sec-toggle" aria-expanded="false">${title}</button>`
     : title;
-  return `<div class="pc-sec-head">${toggle}${chkHTML}</div>`;
+  return `<div class="pc-sec-head">${toggle}${extraHTML || ''}${chkHTML}</div>`;
 }
 
 // 全部字段类型渲染器已迁 field-types/<type>.js module（T1~T5，strangler 终态）：

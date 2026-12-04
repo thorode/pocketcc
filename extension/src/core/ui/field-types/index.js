@@ -28,6 +28,7 @@ import { rangesType } from './ranges.js';
 import { huntlistType } from './huntlist.js';
 import { farmrulesType } from './farmrules.js';
 import { multioptsType } from './multiopts.js';
+import { matrixselectType } from './matrixselect.js';
 import { minerulesType } from './minerules.js';
 import { queueskillsType } from './queueskills.js';
 import { timerangesType } from './timeranges.js';
@@ -47,6 +48,7 @@ import { uidType } from './uid.js';
 import { tripickType } from './tripick.js';
 import { ctrlrowType } from './ctrlrow.js';
 import { rallygridType } from './rallygrid.js';
+import { slotgridType } from './slotgrid.js';
 
 /** @type {Map<string, object>} type → 字段类型 module */
 const MODULES = new Map();
@@ -132,6 +134,7 @@ registerType(rangesType);
 registerType(huntlistType);
 registerType(farmrulesType);
 registerType(multioptsType);
+registerType(matrixselectType);
 registerType(minerulesType);
 registerType(queueskillsType);
 registerType(timerangesType);
@@ -151,3 +154,4 @@ registerType(uidType);
 registerType(tripickType);
 registerType(ctrlrowType);
 registerType(rallygridType);
+registerType(slotgridType);

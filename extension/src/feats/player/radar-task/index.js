@@ -73,7 +73,7 @@
  *     配 0 也强制至少 1 点，保证「体力耗尽必停」这一用户口径不被面板误关。
  *   派兵 —— 战斗预设单选 1~8（0=不派兵）；Battle().plan().preset().adjust().build() 出兵，无兵或 freeSlots≤0 本轮不派、等唤醒。
  *   领奖 —— 与执行解耦：任何 state=4 任务（含未知/即时型）直接 3508，不需要 type。
- *   防御 —— 面板「雷达防御」开关：`deBeginTime>0` 且 `sign<5` 且战力达 PLAYER_LEVEL 门槛时发一笔 3515，打完功率直接
+ *   防御 —— 恒定开启（面板不再提供开关）：`deBeginTime>0` 且 `sign<5` 且战力达 PLAYER_LEVEL 门槛时发一笔 3515，打完功率直接
  *     满格 → 下一次截取必为 5 星（字典 radar_help_4017/4022），干扰攻击每日至多 1 次。幂等键 = **触发时刻 deBeginTime
  *     本身**（落 storage.data，扩展重载不重发；deBeginTime 被推回 0 即服务器已清理该次攻击，自然停手，故不本地估窗——
  *     估窗要引配置 4000034 与服务时钟差，收益不抵风险）。战力读不到/门槛行缺失一律不发（fail-closed，宁可不做的代价
@@ -138,7 +138,7 @@ const RALLY_WAIT_TIME = 60;
  * @typedef {object} RadarAction 任务一步动作描述
  * @property {string} act start|zero|attack|rally|unsupported
  * @property {number} [marchType] 902 行军类型（zero/attack 用）
- * @property {boolean} [needsTroops] 是否派兵动作（受 doMarch/preset/freeSlots 闸门）
+ * @property {boolean} [needsTroops] 是否派兵动作（受 preset/freeSlots 闸门）
  */
 
 /**
@@ -252,7 +252,7 @@ var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
 
-/** @type {object} 模块配置（configure 灌入）：{doDaily,doEvents,doMarch,doDefend:boolean,preset:number,minStamina:number} */
+/** @type {object} 模块配置（configure 灌入）：{preset:number,minStamina:number} */
 var MCFG = normalize({});
 
 /**
@@ -400,10 +400,10 @@ function pokePanel() {
 // ── 配置归一 ────────────────────────────────────────────────────────
 /**
  * 面板原始配置 → 归一化运行时配置（toModuleCfg 产出；configure 只整体赋值、绝不二次归一）。
- * 四个开关缺省视为 true（defaults 即 true，旧存档缺键不误关）；preset 取整钳 [0,8]，0=不派兵；
- *   minStamina 取整钳非负并钳上界 minStaminaCap（面板可填 0，体力闸内部再抬到至少 1 点）。
+ * 四类行为（每日三连环/普通任务/派兵任务/雷达防御）恒定开启、面板不给开关，故旧存档里的开关字段一律忽略。
+ * preset 取整钳 [0,8]，0=不派兵；minStamina 取整钳非负并钳上界 minStaminaCap（面板可填 0，体力闸内部再抬到至少 1 点）。
  * @param {object} raw 面板 configs 快照
- * @returns {object} { doDaily, doEvents, doMarch, doDefend, preset, minStamina }
+ * @returns {object} { preset, minStamina }
  */
 function normalize(raw) {
   raw = raw || {};
@@ -414,10 +414,6 @@ function normalize(raw) {
   // 上界钳：number 渲染器不吃 fd.max（core/ui/fields.js renderNumber 只吐 min/step），故只能在归一里钳
   else if (minStamina > cfg.minStaminaCap) minStamina = cfg.minStaminaCap;
   return {
-    doDaily: raw.doDaily !== false,
-    doEvents: raw.doEvents !== false,
-    doMarch: raw.doMarch !== false,
-    doDefend: raw.doDefend !== false,
     preset: preset,
     minStamina: minStamina,
   };
@@ -631,7 +627,7 @@ function candCmp(a, b) {
 /**
  * 挑选下一个可执行任务（纯决策，闸门以参数注入，单测可直驱）。
  * @param {Iterable<object>} all 账本全量
- * @param {object} mcfg 归一化配置 {doDaily,doEvents,doMarch,preset}
+ * @param {object} mcfg 归一化配置 {preset}
  * @param {(evt:object)=>{type:number,quality:number}} resolve 类型解析（注入，查表键为实例 id）
  * @param {string|null} execKey 当前单飞锁持有者实例 id
  * @param {Set<string>=} blacklist 当日「不再 dispatch」集合（服务器连续拒 + 受理但连续停滞两类让位实例合并而来）
@@ -649,7 +645,6 @@ function pickCandidate(all, mcfg, resolve, execKey, blacklist, opts) {
       out.blacklisted++; // 当日拉黑：不重试也不计入 gated，否则会误归因 no-preset
       continue;
     }
-    if (t.dayGroupId > 0 ? !mcfg.doDaily : !mcfg.doEvents) continue;
     var info = resolve(t);
     if (info.type === 0) {
       out.unknown = true;
@@ -663,7 +658,6 @@ function pickCandidate(all, mcfg, resolve, execKey, blacklist, opts) {
       continue;
     }
     if (act.needsTroops) {
-      if (!mcfg.doMarch) continue;
       if (!mcfg.preset) {
         out.gated = true; // 想动但没配预设 → no-preset 归因
         continue;
@@ -717,11 +711,10 @@ function energyWakeMs(nextRecoverSec) {
  * 口径来源：游戏 `RadarDefPop` 的门槛就是「战力 ≥ PLAYER_LEVEL[等级].att_new」，不足则按钮置灰；
  * 竞品 B 同条另加 `radarSignNum <= 3`——那是给 3517「免费增强信号」留位（本 feat 不做 3517），
  *   我方只按 `sign<满格` 放行：击退本身就是把功率顶满，早做晚做都是净收益。
- * @param {{open:boolean,deBeginTime:number,sign:number,maxSign:number,handled:number,rejects:number,limit:number,power:number|null,needPower:number|null}} s 快照
- * @returns {{fire:boolean,reason:string}} reason: off|no-trigger|handled|full|reject-limit|no-reading|weak|fire
+ * @param {{deBeginTime:number,sign:number,maxSign:number,handled:number,rejects:number,limit:number,power:number|null,needPower:number|null}} s 快照
+ * @returns {{fire:boolean,reason:string}} reason: no-trigger|handled|full|reject-limit|no-reading|weak|fire
  */
 function defenseGate(s) {
-  if (!s.open) return { fire: false, reason: 'off' };
   var key = Number(s.deBeginTime) || 0;
   if (!(key > 0)) return { fire: false, reason: 'no-trigger' };
   if (key === (Number(s.handled) || 0)) return { fire: false, reason: 'handled' };
@@ -1145,7 +1138,6 @@ function defenseNeedPower() {
 async function tryDefend() {
   var key = scalars.deBeginTime;
   var g = defenseGate({
-    open: MCFG.doDefend,
     deBeginTime: key,
     sign: scalars.sign,
     maxSign: SIGN_MAX,
@@ -1540,7 +1532,7 @@ function install(ctx) {
 
 /**
  * 配置灌入：整体接收 toModuleCfg 归一化产物（绝不二次归一）；运行中即时唤醒一轮。
- * @param {object} partial reactor 推送的 { enabled, doDaily, doEvents, doMarch, doDefend, preset, minStamina }
+ * @param {object} partial reactor 推送的 { enabled, preset, minStamina }
  * @returns {object} MCFG
  */
 function configure(partial) {
@@ -1577,15 +1569,7 @@ function run(ctx) {
   ctx.on.push(PUSH_RING_CHANGE, onRadarPush);
   ctx.on.push(PUSH_DAYGROUP_CHANGE, onRadarPush);
   ctx.on.push(PUSH_ENERGY, onEnergyPush);
-  log.info(
-    'started. doDaily=%d doEvents=%d doMarch=%d doDefend=%d preset=%d minStamina=%d',
-    MCFG.doDaily ? 1 : 0,
-    MCFG.doEvents ? 1 : 0,
-    MCFG.doMarch ? 1 : 0,
-    MCFG.doDefend ? 1 : 0,
-    MCFG.preset,
-    MCFG.minStamina,
-  );
+  log.info('started. preset=%d minStamina=%d', MCFG.preset, MCFG.minStamina);
   loadStats().then(function () {
     if (aliveFn()) cycle.kick();
   });
@@ -1599,24 +1583,21 @@ function pause() {}
 
 // ── 面板 descriptor ─────────────────────────────────────────────────
 /**
- * 生成 defaults：四类开关全开（含雷达防御）、出兵预设未选（0=只领奖/零部队任务）；
+ * 生成 defaults：出兵预设未选（0=只领奖/零部队任务）；
  *   体力下限默认 8（=实测最贵一档单价：带兵单打/集结各 8，零部队求援 5），保证不会「认领了却打不起」。
  * @returns {object}
  */
 function buildDefaults() {
   return {
     enabled: false,
-    doDaily: true,
-    doEvents: true,
-    doMarch: true,
-    doDefend: true,
     preset: 0,
     minStamina: 8,
   };
 }
 
 /**
- * 生成 fields：四个 checkbox + 体力下限 + 一行 ctrlrow（预设下拉 | 今日已领只读）。
+ * 生成 fields：体力下限 + 一行 ctrlrow（预设下拉 | 今日已领只读）。
+ * 四类任务行为恒定开启，面板不再给开关（旧版四个 checkbox 已删，旧存档同名键由 normalize 忽略）。
  * @returns {object[]}
  */
 function buildFields() {
@@ -1624,38 +1605,13 @@ function buildFields() {
   for (var i = 1; i <= 8; i++) presetOptions.push({ value: i, label: '预设 ' + i });
   return [
     {
-      key: 'doDaily',
-      label: '每日三连环',
-      type: 'checkbox',
-      title: '类一：day_group 链式三任务（零部队援助/带兵单打/集结各一），逐个解锁',
-    },
-    {
-      key: 'doEvents',
-      label: '普通任务',
-      type: 'checkbox',
-      title: '类二：环上普通任务（含黑暗军团据点集结、玩家求援、即时领奖型）',
-    },
-    {
-      key: 'doMarch',
-      label: '派兵任务',
-      type: 'checkbox',
-      title: '关闭后仍领奖与零部队行军，但不做带兵单打/集结',
-    },
-    {
-      key: 'doDefend',
-      label: '雷达防御',
-      type: 'checkbox',
-      title:
-        '黑暗军团干扰攻击（deBeginTime>0，任务全部做完后触发）时自动发一笔 3515 击退：不派兵、不扣体力，打完信号功率满格→下一次截取必为 5 星；每日至多 1 次，战力不够则不做',
-    },
-    {
-      // number 渲染器不吃 title/hint/max（只吐 min/step/placeholder/value），关键口径进 label（同 auto-hunt）
+      // number 渲染器只渲染 label（title/hint/max 都不吐），故 label 只留字段名，闸门口径记在这里：
+      // 体力低于此值只继续领奖（3508 不扣体力），不再认领（3505）与出兵（902/1201）；填 0 抬到 1，即耗尽必停
       key: 'minStamina',
-      label: '体力下限(低于即停·0按1)',
+      label: '体力下限',
       type: 'number',
       min: 0,
       step: 1,
-      title: '出兵一次实扣 5~8 体力（3505 认领/3508 领奖不扣）；低于此值只继续领奖、不再认领与出兵',
     },
     {
       key: 'radarRow',

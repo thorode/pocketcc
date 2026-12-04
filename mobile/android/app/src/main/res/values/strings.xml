@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">口袋控制中心</string>
+    <string name="credential_fab_subtitle">凭证 · 登录 · 更新</string>
+    <string name="credential_fab_desc">打开口袋控制中心菜单（凭证 / 登录 / 更新）</string>
+    <string name="shortcut_credentials_short">凭证导入导出</string>
+    <string name="shortcut_credentials_long">导入或导出登录凭证</string>
+    <string name="shortcut_clear_login_short">清除账号登录</string>
+    <string name="shortcut_clear_login_long">清除本机缓存的登录凭证</string>
+    <string name="shortcut_export_dashcam_short">导出排障记录</string>
+    <string name="shortcut_export_dashcam_long">把 dashcam 录制与日志打包导出</string>
+    <string name="shortcut_check_update_short">检查更新</string>
+    <string name="shortcut_check_update_long">从发布通道检查并安装 APK 更新</string>
+</resources>

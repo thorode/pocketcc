@@ -92,7 +92,7 @@ export const REJECT_RULES = {
     name: 'in-flight',
     match: 'exact',
     // pilot：不记退避、不改相位，下一拍自然重评；boss：入口退避已写，只留痕等 21529
-    pilot: { keepPhase: true },
+    pilot: { keepPhase: true, dropIfMoored: true },
     boss: {
       keepPhase: true,
       log: {
@@ -283,4 +283,21 @@ export function matchReject(rej) {
     if (ru.match === 'contains' ? s.indexOf(ru.code) >= 0 : s === ru.code) return ru;
   }
   return null;
+}
+
+/**
+ * 158「小队尚未抵达」的幻影行军判据：本地已停泊（`marchState===ARRIVED`）却收到「未抵达」，
+ *   说明这笔 8521 在服务器视角根本没成行（典型场景：evade 与返航攻打撞在飞）。
+ *   命中时调用侧应清相位重评（否则在途相位只认“到达目标点”，会在非目标平台静默等 90s 超时）；
+ *   未停泊（真在途）时返回 false，保持 158 的静默语义。
+ * @param {{dropIfMoored?:boolean}} p rejects 表 pilot 列
+ * @param {object|null} base 21521 roomBaseInfo
+ * @param {number} arrivedState NMarchState.ARRIVED
+ * @returns {boolean} true=幻影行军，应清相位
+ */
+export function dropPhantomOnMoored(p, base, arrivedState) {
+  if (!p || p.dropIfMoored !== true) return false;
+  const sp = base && base.startPoint;
+  if (!sp) return false;
+  return Number(base.marchState) === Number(arrivedState);
 }

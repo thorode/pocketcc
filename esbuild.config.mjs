@@ -1,5 +1,6 @@
 import esbuild from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { UPDATE_PUBKEY_SPKI } from './extension/src/core/update-keys.js';
 
 const watch = process.argv.includes('--watch');
 const release = process.argv.includes('--release');
@@ -49,32 +50,33 @@ const remote = channel !== 'dev';
 
 /** @type {string} 本次构建实际注入的基址：dev 恒为空串（远程通道整体短路，只跑本地 entry） */
 const ossBase = remote ? String(argVal('oss-base') ?? UPDATE_BASES[channel]).trim() : '';
-/** @type {string} 本次构建实际注入的 HMAC 密钥：只认 --update-key= / 环境变量 PCC_UPDATE_KEY，绝不入库 */
-const updateKey = remote
-  ? String(argVal('update-key') || process.env.PCC_UPDATE_KEY || '').trim()
-  : '';
+/**
+ * @type {boolean} 验签公钥是否就位（ECDSA P-256，公开常量、随壳入库）。
+ * 客户端不再内联任何签名密钥：HMAC 密钥只存在于发布脚本里，用来生成兼容旧壳的 hmac 字段。
+ */
+const pubkeyConfigured = !!UPDATE_PUBKEY_SPKI;
 
 // 只回报「本次构建会用的升级配置」然后退出：publish-oss.mjs 靠它取基址、通道与版本号，避免第二处常量。
 // 放在任何写盘动作之前，保证这一模式是纯读取。
 if (process.argv.includes('--print-update-config')) {
   console.log(
-    JSON.stringify({ version: pkg.version, channel, ossBase, keyConfigured: !!updateKey }),
+    JSON.stringify({ version: pkg.version, channel, ossBase, pubkeyConfigured: pubkeyConfigured }),
   );
   process.exit(0);
 }
 
-if (remote && ossBase && !updateKey) {
+if (remote && ossBase && !pubkeyConfigured) {
   console.error(
-    '[esbuild] 配了升级基址却没给 HMAC 密钥：设环境变量 PCC_UPDATE_KEY 或传 --update-key=。' +
-      '缺钥的包客户端会把通道判为「未配置」，发出去永远不会自升级。',
+    '[esbuild] 配了升级基址但没有验签公钥：先跑 node scripts/gen-update-sign-key.mjs。' +
+      '缺公钥的包客户端会把通道判为「未配置」，发出去永远不会自升级。',
   );
   process.exit(1);
 }
-if (remote && updateKey && !ossBase) {
-  console.warn('[esbuild] 有密钥但未配升级基址：远程通道不启用，产物只跑包内产物。');
+if (remote && !ossBase) {
+  console.warn('[esbuild] 未配升级基址：远程通道不启用，产物只跑包内产物。');
 }
 if (remote) {
-  const chan = ossBase && updateKey ? `通道 ${ossBase}` : '通道未配置（只跑包内产物）';
+  const chan = ossBase && pubkeyConfigured ? `通道 ${ossBase}` : '通道未配置（只跑包内产物）';
   console.log(
     `[esbuild] ${channel} 构建 rev=${pkg.version}${remoteOnly ? ' (仅主程序)' : ''} · ${chan}`,
   );
@@ -124,13 +126,12 @@ const common = {
   legalComments: release ? 'none' : 'eof',
   logLevel: 'info',
   // 编译期常量注入：各入口（remote/anti-throttle/bridge/background/popup）独立打包内联同一份值。
-  // 升级通道两个常量只有 release 才给值（见上方 UPDATE_BASE / PCC_UPDATE_KEY）；空串即客户端闸门短路。
+  // 升级通道只注入基址（远程通道才给值）；验签公钥是公开常量，由 core/update-keys.js 静态引入。
   define: {
     __PCC_VERSION__: JSON.stringify(pkg.version),
     // 发布通道名：供主程序/支撑入口派生存储前缀、postMessage 命名空间与面板展示（release 为空后缀，保证存量数据零迁移）。
     __PCC_CHANNEL__: JSON.stringify(channel),
     __OSS_BASE__: JSON.stringify(ossBase),
-    __UPDATE_KEY__: JSON.stringify(updateKey),
     // dev 专属调试探针闸门（core/devtools.js）：非 release=true 保留，release=false 配合 minify 死代码消除。
     __DEVTOOLS__: JSON.stringify(!release),
   },
@@ -142,6 +143,11 @@ const supportGroup = [
     ...common,
     entryPoints: ['extension/src/anti-throttle.js'],
     outfile: 'extension/dist/anti-throttle.js',
+  },
+  {
+    ...common,
+    entryPoints: ['extension/src/page-boot.js'],
+    outfile: 'extension/dist/page-boot.js',
   },
   { ...common, entryPoints: ['extension/src/bridge.js'], outfile: 'extension/dist/bridge.js' },
   {

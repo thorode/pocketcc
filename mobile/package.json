@@ -1,0 +1,19 @@
+{
+  "name": "pocketcc-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "description": "口袋控制中心 手机壳（Android WebView 宿主）：把扩展壳/远程体注入游戏页，内部自用",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "apk": "node scripts/build-apk.mjs",
+    "apk:dev": "node scripts/build-apk.mjs --channel=dev",
+    "apk:snapshot": "node scripts/build-apk.mjs --channel=snapshot",
+    "apk:release": "node scripts/build-apk.mjs --channel=release",
+    "key:init": "node scripts/init-release-key.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

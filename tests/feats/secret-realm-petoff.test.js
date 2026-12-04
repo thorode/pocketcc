@@ -1,7 +1,8 @@
-// 异能秘境「不抓宠」（drivePetLevel=0）意图级真相专项单测（二轮收口 §4.3）。
+// 异能秘境抓宠等级（drivePetLevel）与「不抓宠即离」专项单测（二轮收口 §4.3；抓宠等级只管自动驾驶档）。
 // pilot：moored@172 → 当拍 evade 撤往非 172 落点（beast 档零派发、更近的空闲 172 也不踩）；
 //   在途（toKind 非空）不改道（158 语义）；行军中（marchState≠ARRIVED）不派发、到站 moored 后下一拍即离。
-// capture：普通野宠窗拒拍（轮询/推送两路同闸，只看 petLevel、不看 drive.enabled）；
+// capture：普通野宠窗拒拍只在自动驾驶档生效（drive.enabled 且 petLevel=0；轮询/推送两路同闸）；
+//   drive 关（手动接管/手动驾驶）时抓宠等级不生效，任何星级都照常自动拍（高光时刻/拍拍拍/能量/投喂全开）；
 //   BOSS 窗（boss:1）不受影响——投喂/手拍是 BOSS 链默认能力，与抓宠意图无关。
 // 手法：mock env + node:test mock timers（同 secret-realm-heal-default.test.js 范式），经 start() 真跑 createCycle。
 //   pilot 首拍在 start() 内同步点火（kick→exec 同步段），故先以 drive.enabled=false _boot（cfg-off 早退零副作用），
@@ -230,7 +231,7 @@ async function bootCap(t, over) {
 
 const refuseLogs = (logs) => logs.filter((s) => s.includes('reason=pet_off_refuse'));
 
-test('K1 petLevel=0 普通野宠窗拒拍：轮询零动作 + 边沿 info 一条；推送路同闸', async (t) => {
+test('K1 自动驾驶档 petLevel=0 普通野宠窗拒拍：轮询零动作 + 边沿 info 一条；推送路同闸', async (t) => {
   const rig = await bootCap(t, {
     drive: { petLevel: 0 },
     pos: { x: 50, y: 50 },
@@ -251,7 +252,7 @@ test('K1 petLevel=0 普通野宠窗拒拍：轮询零动作 + 边沿 info 一条
   }
 });
 
-test('K1b 拒拍只看 petLevel：drive.enabled=false（用户手动踏点）普通窗仍拒拍', async (t) => {
+test('K1b 手动档（drive.enabled=false）petLevel=0 普通窗照拍：抓宠等级只管自动驾驶', async (t) => {
   const rig = await bootCap(t, {
     drive: { enabled: false, petLevel: 0 },
     pos: { x: 50, y: 50 },
@@ -259,8 +260,20 @@ test('K1b 拒拍只看 petLevel：drive.enabled=false（用户手动踏点）普
   });
   try {
     await rig.step(C.tuning.feedIdleMs);
-    assert.equal(rig.ops.length, 0, '不抓宠是意图级真相：drive 关也拒拍普通野宠窗');
-    assert.equal(refuseLogs(rig.logs).length, 1);
+    assert.ok(rig.ops.includes(C.SPEC_TAP), '手动接管：免费手拍照常');
+    rig.subs.get(C.PUSH_BEAST_EVENT)({
+      data: { type: C.EVT_TYPE_DRAG, specId: [3], endTime: Date.now() + 2000 },
+    });
+    rig.subs.get(C.PUSH_BEAST_EVENT)({
+      data: { type: C.EVT_TYPE_FEED_POP, specId: [7, 8, 9, 10], endTime: Date.now() + 5000 },
+    });
+    await flush();
+    assert.ok(rig.ops.includes(3), '拍拍拍（type=2 拖拽）照发');
+    assert.ok(
+      rig.ops.some((s) => [7, 8, 9, 10].includes(s)),
+      '高光时刻（type=5 投喂弹窗）照投',
+    );
+    assert.equal(refuseLogs(rig.logs).length, 0, '手动档不出现拒拍');
   } finally {
     rig.eng.stop();
   }

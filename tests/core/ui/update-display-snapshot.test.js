@@ -61,7 +61,6 @@ function snap(over) {
       notes: '',
       shellVer: '1.0.0',
       autoCheck: true,
-      locked: false,
       dismissedId: '',
       blockedId: '',
       fuseTripped: false,

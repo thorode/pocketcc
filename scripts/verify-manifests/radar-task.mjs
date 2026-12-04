@@ -150,15 +150,15 @@ function eventsOf(body) {
 
 export default {
   id: 'radar-task',
-  featDir: 'extension/src/feats/player',
+  featDir: 'extension/src/feats/player/radar-task',
   defaultRecs: [
     'dashcam/store/rec/14179309129759/dashcam-rec-20261106T002310-雷达任务.ndjson',
     // 第二账号的日常任务录制：含雷达派兵，给「体力只在出兵时扣」提供交叉样本
     'dashcam/store/rec/15596140531952/dashcam-rec-20261105T010023-日常任务.ndjson',
   ],
   engineMods: {
-    // 单文件 feat：冒烟即「模块可解析 + 协议字典与决策纯函数在册」
-    'radar-task.js': [
+    // 单入口 feat：冒烟即「模块可解析 + 协议字典与决策纯函数在册」
+    'index.js': [
       'CMD_GET_INFO',
       'CMD_START_TASK',
       'CMD_GET_REWARD',
@@ -829,7 +829,7 @@ export default {
     // ── 维度：defenseGate 与真人击退对齐（HARD）正向不比真人严、反向不在无触发时白撞 ────
     // 拿录制当时的标量快照直驱 feat 导出的同一个 `defenseGate`（单一真相源）：
     //   正向——真人发了 3515 的那一拍，我方闸必须同样放行（否则漏做当日唯一一次机会，功率满格换 5 星的收益丢掉）；
-    //   反向——同快照叠加「已满格/已受理/开关关/达拒阈」必须收手，且 deBeginTime≤0 的常态一律不得放行（无攻击白撞）。
+    //   反向——同快照叠加「已满格/已受理/达拒阈」必须收手，且 deBeginTime≤0 的常态一律不得放行（无攻击白撞）。
     {
       let pass = 0;
       let fail = 0;
@@ -839,7 +839,6 @@ export default {
       /** 用录制快照驱 feat 闸；战力桩为「达标」，门槛本身已由单测钉住（离线拿不到 PLAYER_LEVEL 表） */
       const gateSnap = (s, over) =>
         defenseGate({
-          open: true,
           deBeginTime: s.deBeginTime,
           sign: s.sign,
           maxSign: SIGN_MAX,
@@ -883,7 +882,6 @@ export default {
         const cases = [
           [{ maxSign: s.sign }, 'full'],
           [{ handled: s.deBeginTime }, 'handled'],
-          [{ open: false }, 'off'],
           [{ rejects: 2, limit: 2 }, 'reject-limit'],
         ];
         for (const [over, want] of cases) {

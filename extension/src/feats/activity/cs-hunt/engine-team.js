@@ -5,7 +5,7 @@
  *   1. 队长无队 → 7521 建队（`{cfg:1}`，实录报文实证）；
  *   2. 队长审批 → 21374 置脏 → 7528 复核申请池 → 池内 7523 `{uid,op:1}`（池外按配置忽略/拒绝）；
  *   3. 队长凑够 targetMemberNum 且全员派兵到位（每人 marchId 非零）→ 7527 `{op:1}` 发起出发召集（服务端随后派 21372 给全队）；
- *      凑人超时（借鉴竞对 waitmin，面板 waitMin 默认 3 分钟）：人数未达标但已到位成员皆已派兵 → 也直接召集，不永久等；
+ *      人数不达标（含仅队长 1 人，服务器 min_ppl_num=2）绝不发起；凑人超时（面板 waitMin）只留等待日志；
  *   4. 两角色共用：入队后表态要奖励/陪跑 7520 `{op:1|2}`（队长恒要奖励，不发此包）；
  *      本人满编出征 7519（NET.send，`{marchType:137,...}`，体内无 treasureId）；
  *      收 21372 召集 → 7527 `{op:1}` 同意出发。
@@ -38,7 +38,7 @@
  *     每拍只搜 1 个成员，整池空转一圈升一档退避 5→10→15→20s 封顶（#joinGap，用户口径 2026-11-22；申请到队/散队即回落首档）；
  *   - 次数不足且勾了 useBeaconWhenShort → 走通用使用物品 815 消耗定位信标(47001001) 补次数（§7-6 已报文关闭）。
  */
-import { CODE_NOT_SENT, todayStr, rejectText } from '../../../core/util.js';
+import { CODE_NOT_SENT, rejectText } from '../../../core/util.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { CMD_GET_WORLD_INFO } from '../../../core/map.js';
@@ -46,7 +46,6 @@ import { bits, gameData } from '../../../core/game-api.js';
 import { csHunt } from './api.js';
 import { resolveMode, sessionAt } from './session-mode.js';
 import { createLog } from '../../../core/log.js';
-import { storage } from '../../../core/storage.js';
 import { chatApi } from '../../../core/chat.js';
 import { FlowEngine } from './engine-flow.js';
 import {
@@ -79,6 +78,7 @@ import {
   REQ_FIELD,
   REQ_TEAM_MARCH,
   REQ_TEAM_USE_ITEM,
+  TEAM_MEMBER_OP,
   TEAM_STATUS,
 } from './constants.js';
 
@@ -123,9 +123,9 @@ const WAIT_HOME_MAX_MS = 300000;
 /** @type {number} 回城等待期快照轮询重查间隔（毫秒）：行军不在队列表即判已到家 */
 const HOME_POLL_MS = 10000;
 /**
- * @type {number} 队长凑人超时强制发车的默认分钟数（借鉴竞对 setting.team.waitmin 默认 3）：
- *   人数未达 targetMemberNum 但已到位成员都已派兵成功，等满本分钟数即直接 7527 召集发车，
- *   杜绝「目标人数高于实时来人数」时永久等下去；0 表示在面板里显式关闭。
+ * @type {number} 队长凑人超时留痕的默认分钟数（借鉴竞对 setting.team.waitmin 默认 3）：
+ *   人数未达 targetMemberNum 时等满本分钟数打一条等待日志；不发 7527——人数不达标发车必被服务器拒
+ *   （min_ppl_num=2 主表实测）；0 表示在面板里显式关闭留痕。
  *   【导出】面板 index.js 的 defaults/normalize 与此共用同一默认值，防两处口径漂移。
  */
 export const DEFAULT_WAIT_MIN = 3;
@@ -135,108 +135,12 @@ export const DEFAULT_WAIT_MIN = 3;
  *   命中即停止对已消亡 treasureId 的空拉（否则游戏会一直弹「小队不存在」），清队转下一轮。
  */
 const HUNT_OVER_REASONS = new Set(['cs_treasure294']);
-
-// ── ⑤ 每日夺宝局数上限（借鉴竞对 state.counter + setting.team.count + dayInit）──────────
-//   竞对口径：每次真开跑（非陪跑）计数 +1、跳日归零、到上限当日停跑（createTeam/joinTeam 同闸）。
-//   我方口径：一局严格串行（终局→等回城散队→才建下一队），故在 #finishHunt 统一收口处 +1（每完成一局计一次），
-//   与竞对「开局 +1」在串行语义下等价；陪跑不耗次数、不计数、不触上限。计数持久跨页（storage.data、与配置分离）。
-/** @type {string} storage.data 逻辑键：当日已跑局数、日期戳与最近计数局 id */
-const DAILY_RUNS_NAME = 'csHunt.daily';
 /**
- * @type {{loaded:boolean, loading:boolean, date:string, runs:number, lastId:string}} 当日局数持久态内存镜像。
- *   模块级（跨引擎重建/pause→resume/换页保留）：lastId 为**跨实例去重键**，随快照落盘，防同一局多路收敛或
- *   战斗演出导致的 pause→resume→重建引擎后对同一 treasureId 重复 +1。
+ * @type {Set<string>} 7519/7521 拒因中指向「本地队伍快照已失效」的键（多语言键）：
+ *   update_0013=team not exist or not leader（僵尸队权威拒因，实录 11:00 场连拒 13 次）、
+ *   ava_team_tips_011=已加入其他队伍（旧队未散）。命中即下拍强拉 7501 校验，无 team 由 resp 通道清队重建。
  */
-const dailyRuns = { loaded: false, loading: false, date: '', runs: 0, lastId: '' };
-
-/** 跳日归零：已读回且日期非今日则重置 runs/lastId 并落盘（未读回不动，避免把内存 0 覆盘上真值）。
- */
-function rollDailyDate() {
-  if (!dailyRuns.loaded) return;
-  var today = todayStr();
-  if (dailyRuns.date !== today) {
-    dailyRuns.date = today;
-    dailyRuns.runs = 0;
-    dailyRuns.lastId = ''; // 换日：上一局的 id 不再参与去重
-    persistDailyRuns();
-  }
-}
-
-/** 异步读回当日局数（首调完成前按 0 处理；读失败不置 loaded——读不到 ≠ 盘上没数据，留待下次重试）。
- *   ⑤#3 在途读单飞：未 loaded 期间多路调用只踢一笔 get，避免多个 then 反复覆写；读回时刻以**当前内存 runs**
- *   为「已发生但尚未落盘的 bump」补算（loaded 前置闸门使读回前永不写盘，故内存增量必不在盘上，相加不重复），
- *   防读回前若已完成的 bump 被盘值覆盖而少计。
- */
-function ensureDailyLoaded() {
-  if (dailyRuns.loaded) {
-    rollDailyDate();
-    return;
-  }
-  if (dailyRuns.loading) return;
-  dailyRuns.loading = true;
-  Promise.resolve(storage.data.get(DAILY_RUNS_NAME))
-    .then(function (saved) {
-      dailyRuns.loaded = true;
-      dailyRuns.loading = false;
-      var preBumps = dailyRuns.runs; // 读回前已 bump、未落盘的增量（正常恒 0）
-      dailyRuns.runs = 0;
-      if (saved && typeof saved === 'object' && typeof saved.date === 'string') {
-        dailyRuns.date = saved.date;
-        dailyRuns.runs = Number(saved.runs) || 0;
-        if (!dailyRuns.lastId) dailyRuns.lastId = saved.lastId ? String(saved.lastId) : '';
-      }
-      rollDailyDate(); // 非今日则归零（含 date/lastId 更新）
-      if (preBumps > 0) dailyRuns.runs += preBumps; // ⑤#3 补回读回前已发生的一局
-      persistDailyRuns();
-    })
-    .catch(function (err) {
-      dailyRuns.loading = false; // 读失败复位在途闸门，loaded 仍 false 留待下次重试
-      log.warn('daily runs load failed, retry next. %s', err && err.message);
-    });
-}
-
-/** 落盘当日局数：未 loaded 绝不写盘（否则把内存 0 覆掉盘上真值）。
- *   ⑤#8 不再自建单飞闸门/看门狗——storage.data.set 已按 blob 串行队列落盘（core/storage.js enqueue），
- *   每次都以**当前最新态**入队，队列尾那笔即最终值，在途写不会丢最新快照。
- */
-function persistDailyRuns() {
-  if (!dailyRuns.loaded) return;
-  Promise.resolve(
-    storage.data.set(DAILY_RUNS_NAME, {
-      date: dailyRuns.date,
-      runs: dailyRuns.runs,
-      lastId: dailyRuns.lastId,
-    }),
-  ).catch(function () {});
-}
-
-/** 跑完一局 +1 并落盘（仅主跑调用；陪跑不计数、也不触发上限）。
- * @param {string} runId 本局 treasureId（⑤#2 去重键：与 dailyRuns.lastId 相同则不重复计）
- */
-function bumpDailyRun(runId) {
-  ensureDailyLoaded();
-  rollDailyDate();
-  if (runId && runId === dailyRuns.lastId) return; // ⑤#2 跨实例/跨页去重（模块级 + 持久化）
-  if (runId) dailyRuns.lastId = runId;
-  dailyRuns.runs = (dailyRuns.runs | 0) + 1;
-  persistDailyRuns();
-}
-
-/** 今日是否已达夺宝局数上限（limit=0/未读回视为不限、放行）。
- * @param {number} limit 面板配置的每日上限（0=不限）
- * @returns {boolean} */
-function isDailyLimitReached(limit) {
-  if (!(limit > 0)) return false;
-  ensureDailyLoaded();
-  rollDailyDate();
-  return dailyRuns.runs >= limit;
-}
-
-/** 面板展示用：今日已跑局数（读回前回 -1 占位）。
- * @returns {number} */
-export function getDailyRuns() {
-  return dailyRuns.loaded ? dailyRuns.runs : -1;
-}
+const TEAM_STALE_REASONS = new Set(['update_0013', 'ava_team_tips_011']);
 
 /**
  * @typedef {object} TeamEnv 引擎的外部依赖（由 index.js 注入，避免引擎直接摸 reactor/core 单例造成环）
@@ -293,10 +197,10 @@ export class TeamEngine {
   /** @type {number|null} 剩余夺宝次数（唯一来源是推送 21375，null=本会话还没收到过，即「未知」） */
   #count = null;
   /**
-   * ⑥ 每日局数满后「自动转陪跑」运行时开关位（借鉴竞对 autoSwitchToHelp，面板 cfg.autoSwitchToHelper 默认关）：
-   *   主跑跑满 cfg.dailyRuns 后，若开了本开关则本引擎内部把有效模式视为 'helper'（不改面板 modCfg、不动 UID 存档），
-   *   走陪跑找队/表态 op:2/不计数/不发 7534-7535 全套 helper 语义；未达上限（跳日归零或调高上限）即自动复位回主跑。
-   *   与面板 mode 独立：仅当 rawCfg.mode==='main' 且达上限且开关开时才置真，故开关关（默认）时行为与本字段引入前完全一致（到上限停跑）。
+   * 自动转陪跑运行时开关位（用户口径 2026-11-28，面板 cfg.autoSwitchToHelper 默认开）：
+   *   主跑次数已明确耗尽（#count===0）且无法信标补次数（未勾 useBeaconWhenShort 或信标库存为 0）时置真，
+   *   本引擎内部把有效模式视为 'helper'（不改面板 modCfg、不动 UID 存档），走陪跑找队/表态 op:2/不发 7534-7535；
+   *   次数恢复（21375 >0）/信标可补/关了开关/本场模式本就是陪跑 → tick 顶部自动复位回主跑。
    * @type {boolean}
    */
   #helperForced = false;
@@ -304,7 +208,7 @@ export class TeamEngine {
    * 各场模式矩阵按局锁存（用户口径 2026-11-19）：有效模式经 session-mode.resolveMode 解析
    *   （当前场次格钉 main/helper 则覆盖，否则跟随主设置），并在「首次见到队伍」时按 team.id 锁存——
    *   一局可能跨场次边界（如 12:55 开跑 13:10 结束）、跑中改面板也不得漂移；队伍清空（null）即解锁，
-   *   无队期每拍实时解析。END 计数 bumpDailyRun 用当局锁存模式，语义正确。
+   *   无队期每拍实时解析。
    * @type {string}
    */
   #modeTeamId = '';
@@ -354,7 +258,18 @@ export class TeamEngine {
   /** @type {number} 上次 7501 拉态的墙上时刻（毫秒），兜底周期闸 */
   #lastInfoAt = 0;
   /**
-   * @type {number} 当前队就位（本端首次看到该 teamId）的墙上时刻（毫秒）——「凑人超时」基准（借鉴竞对 `_ctWait`/`waitmin`）。
+   * @type {number} 7501 最近一次「真正发出」的墙上时刻（毫秒）：应答可能是请求发出时的旧快照，
+   *   仅当请求晚于本端看到队伍（#infoSentAt>=#teamSince）时才允许用「应答无 team」清队，
+   *   防建队应答与在途 7501 交错时把刚建的队误清。
+   */
+  #infoSentAt = 0;
+  /**
+   * @type {number} 7519 被拒后的重试退避截止（毫秒）：拒后 ACTIVE_TICK_MS 内不再重发，挡推送 wake 抖动
+   *   造成的秒级连发（实录 21373 密集推送期同秒 3 发）；成功/换队/清队/stop 即复位。
+   */
+  #marchRetryAt = 0;
+  /**
+   * @type {number} 当前队就位（本端首次看到该 teamId）的墙上时刻（毫秒）——「凑人超时留痕」基准（借鉴竞对 `_ctWait`/`waitmin`）。
    *   换队/散队/收引擎时与 #marchStartTeamId 一并复位；用本端观察时刻而非服务器 createTime（字典未见该字段，不臆造）。
    */
   #teamSince = 0;
@@ -401,10 +316,10 @@ export class TeamEngine {
   }
 
   /**
-   * 有效模块配置：mode 经「各场解析 + 按局锁存 + ⑥ 满次强制」三层叠加注入——
+   * 有效模块配置：mode 经「各场解析 + 按局锁存 + 自动转陪跑强制」三层叠加注入——
    *   base = session-mode.resolveMode（当前场次格钉 main/helper 则覆盖，否则跟随面板主设置）；
    *   有队时按 team.id 锁存（跨场次边界/跑中改面板不漂移），队伍清空解锁；
-   *   #helperForced 置位时再叠 'helper'（满次自动转陪跑语义不变）。
+   *   #helperForced 置位时再叠 'helper'（自动转陪跑）。
    *   返回浅拷贝，绝不改指 env.cfg() 的面板 modCfg 引用。
    *   引擎内所有「依赖 mode 的行为分叉」（tick 表态 wantReward / 计次 / FlowEngine.isMain 门 7534-7535）一律读本方法，
    *   而非裸读 env.cfg()，使各场覆盖/自动转陪跑的运行语义与面板手选完全一致。
@@ -474,7 +389,6 @@ export class TeamEngine {
    */
   start(ctx) {
     this.#lastApplyListAt = 0; // 冷启动：首个 tick 即拉一次 7528 兜底补漏（此后按 APPLY_LIST_POLL_MS 节流）
-    ensureDailyLoaded(); // ⑤ 预热当日局数计数（异步读回，读回前按 0 放行；跳日由 rollDailyDate 归零）
     ctx.on.push(21371, (ev) => this.#onTeamChange(this.#ack(ev, FIELD_TEAM_CHANGE)));
     ctx.on.push(21372, (ev) => this.#onReadyChange(this.#ack(ev, FIELD_READY_CHANGE)));
     ctx.on.push(21373, (ev) => this.#onMemberChange(this.#ack(ev, FIELD_MEMBER_CHANGE)));
@@ -500,13 +414,25 @@ export class TeamEngine {
       // 活动开关态 + 每日时段表（报文实证 7501 crossTreasureInfo 的 open / openTime[]）：控制器缺席时这是建队/找队前判「进行中 + 到点」的唯一真相
       var sched = csHunt.parseSchedule(ack);
       if (sched) {
-        if (sched.open !== this.#openFlag) {
-          this.#openFlag = sched.open;
-          this.#wake(); // 开关态变化（如开赛/休赛）立即重评，不等下一拍
-        }
+        // 先落地再唤醒：#wake 同步重入 tick，若 slots 尚未赋值，tick 顶部的 #cfg() 会按「时段未知」兜底主设置
+        //   （启动瞬间陪跑被误判 main 建队的竞态根因）；时段表首落同样唤醒重评场次。
+        var slotsFirst = this.#slots == null;
+        var opened = sched.open !== this.#openFlag;
+        this.#openFlag = sched.open;
         this.#slots = sched.slots;
+        if (opened || slotsFirst) this.#wake(); // 开关态/时段表变化（如开赛/休赛）立即重评，不等下一拍
       }
-      if (ack.team) this.#onTeamChange({ team: ack.team });
+      if (ack.team) {
+        this.#onTeamChange({ team: ack.team });
+      } else if (this.#team && this.#infoSentAt >= this.#teamSince) {
+        // 服务器权威快照已无本队（被踢/主动退队/散队漏推）：按快照清队自愈，否则会对死队空打 7519（update_0013 刷屏）。
+        //   在途防护：本次 7501 若发出于本端看到队伍之前，应答可能是建队前的旧快照，不采信其「无队」。
+        log.info(
+          'team %s absent from 7501 snapshot (server-side disbanded), clearing local team',
+          this.#team.id,
+        );
+        this.#onTeamChange({ team: null });
+      }
     });
     // 7531 应答是「本跑详情」的另一条落地通道（游戏面板与我们的 tick 都可能拉）：只取状态机快照，不重复驱动
     ctx.on.resp(REQ_HUNT_INFO, (ev) => this.#onHuntInfo(this.#ack(ev, ACK_HUNT_INFO)));
@@ -537,7 +463,9 @@ export class TeamEngine {
     this.#noArmyLoggedTeamId = '';
     this.#blockedLoggedReason = '';
     this.#lastInfoAt = 0;
+    this.#infoSentAt = 0;
     this.#teamSince = 0;
+    this.#marchRetryAt = 0;
     this.#lastJoinAt = 0;
     this.#joinCursor = 0;
     this.#joinIdleRounds = 0;
@@ -578,13 +506,16 @@ export class TeamEngine {
     var now = Date.now();
     if (!force && now - this.#lastInfoAt < INFO_REFRESH_MS) return;
     this.#lastInfoAt = now;
-    await this.#sendPB(REQ_INFO, {}, 'fetch-activity-overview');
+    var ret = await this.#sendPB(REQ_INFO, {}, 'fetch-activity-overview');
+    // 仅记录「真正发出」的时刻（在途去重/发送异常不算）：其应答才可能携带不早于此刻的队伍快照
+    if (ret && ret.code !== CODE_NOT_SENT) this.#infoSentAt = Date.now();
   }
 
   /**
    * 面板只读快照（供 fields 的 text.get 直接展示，不做任何 IO）。
-   *   session/mode 供状态行展示当前场次与有效模式（mode 与 #cfg() 同源：含按局锁存/满次强制叠加）。
-   * @returns {{count:number|null, team:object|null, ctrl:object|null, session:object|null, mode:string}}
+   *   session/mode 供状态行展示当前场次与有效模式（mode 与 #cfg() 同源：含按局锁存/自动转陪跑叠加）；
+   *   helperFallback=「自动转陪跑」当前是否生效（状态行据此加提示）。
+   * @returns {{count:number|null, team:object|null, ctrl:object|null, session:object|null, mode:string, helperFallback:boolean}}
    */
   snapshot() {
     return {
@@ -593,6 +524,7 @@ export class TeamEngine {
       ctrl: csHunt.readState(),
       session: sessionAt(this.#slots, csHunt.serverMs()),
       mode: this.#cfg().mode,
+      helperFallback: this.#helperForced,
     };
   }
 
@@ -647,6 +579,7 @@ export class TeamEngine {
       this.#noArmyLoggedTeamId = '';
       this.#appliedTeamId = ''; // 已入队，清找队申请记账
       this.#teamSince = Date.now(); // 凑人超时基准：从本端看到新队起算
+      this.#marchRetryAt = 0; // 换队：上一队 7519 的拒后还未到期的退避不再适用
       log.info('team %s ready (cfg=%d, members %d)', team.id, team.cfg, team.memberCount);
     }
     this.#team = team;
@@ -671,6 +604,7 @@ export class TeamEngine {
     this.#joinIdleRounds = 0; // 新一轮找队从首档 5s 重新起步（不沿用上局的 20s 封顶）
     this.#joinRoundMark = -1;
     this.#teamSince = 0;
+    this.#marchRetryAt = 0;
     this.#wake();
   }
 
@@ -685,10 +619,6 @@ export class TeamEngine {
     var t = this.#team;
     var deadId = String((t && (t.treasureId || t.id)) || '');
     if (deadId) this.#endedTreasureId = deadId;
-    // ⑤ 主跑每完成一局计一次（陪跑不耗次数、不计数）：去重闸下沉到模块级 dailyRuns.lastId（⑤#2），
-    //   既挡同实例内状态机 END / 21371 到家 / 7531 拒因多路收敛重计，也挡战斗演出 pause→resume→重建引擎后
-    //   对同一 treasureId 的跨实例重计（lastId 随快照持久化，跨页亦生效）。
-    if (deadId && this.#cfg().mode !== 'helper') bumpDailyRun(deadId);
     // 终局≠散队：飞船还在返程，到家才散（实证 END@+986s → 散队@+1063s）；窗口内 7521/7522 会被拒
     //   ava_team_tips_011=已加入其他队伍 → 置回城等待闸门，由 10019 到家推/21371 清空推/轮询+超时解除
     var waitMarchId = t && t.selfMarchId && t.selfMarchId !== '0' ? String(t.selfMarchId) : '';
@@ -758,6 +688,21 @@ export class TeamEngine {
     if (!payload) return;
     var teamId = bits.int64Str(payload.teamId);
     if (this.#team && teamId && this.#team.id !== teamId) return;
+    // type=2 移除的是本人（被踢/主动退队）：游戏客户端自己会清空 team，引擎必须同律收口——
+    //   否则对已散队继续发 7519 只会换来 update_0013=team not exist/not leader 的持续报错（实录事故根因）。
+    if (
+      Number(payload.type) === TEAM_MEMBER_OP.LEAVE &&
+      this.#team &&
+      payload.member &&
+      bits.int64Str(payload.member.uid) === gameData.myUidStr()
+    ) {
+      log.info(
+        'this player removed from team %s (kicked/left), clearing local team',
+        this.#team.id,
+      );
+      this.#onTeamChange({ team: null });
+      return;
+    }
     // 成员增减不再触发拉申请池（申请由 21374 推送主路处理 + 7528 节流兜底）；仅唤醒重算凑人/召集电平
     this.#wake();
   }
@@ -894,20 +839,6 @@ export class TeamEngine {
   async tick() {
     var env = this.#env;
     if (!env.alive()) return 0;
-    // ⑥ 自动转陪跑复位：已因「局数满」强制转陪跑，但当前已不达上限（跳日归零/调高上限）或关了该开关 → 复位回主跑
-    var rawCfg = env.cfg();
-    if (
-      this.#helperForced &&
-      (!isDailyLimitReached(rawCfg.dailyRuns) ||
-        !rawCfg.autoSwitchToHelper ||
-        resolveMode(rawCfg, this.#slots, csHunt.serverMs()) === 'helper')
-    ) {
-      this.#helperForced = false;
-      log.info(
-        'daily cs-hunt runs no longer in full-quota forced state, ending auto side-run mode, back to main run',
-      );
-    }
-    var cfg = this.#cfg();
 
     // 控制器不在场（子包未接管）时 readState 恒 null，队伍/开关态只能靠 7501 应答补齐：按兜底周期拉一次（漏推自愈）
     if (!csHunt.present()) await this.refreshInfo(false);
@@ -926,6 +857,7 @@ export class TeamEngine {
           this.#marchStartTeamId = '';
           this.#selfReadySeen = false;
           this.#teamSince = Date.now();
+          this.#marchRetryAt = 0; // 控制器回填换队：上一队 7519 的拒后退避不再适用
         }
         this.#team = st.team;
       }
@@ -934,16 +866,37 @@ export class TeamEngine {
       }
     }
 
+    // 自动转陪跑复位：次数已恢复（>0；#count 未知时借控制器快照）/信标可用于补次数/关了开关/本场模式本就是陪跑 → 复位回主跑
+    var rawCfg = env.cfg();
+    var curCnt = this.#count != null ? this.#count : st ? st.huntCount : null;
+    if (
+      this.#helperForced &&
+      (!rawCfg.autoSwitchToHelper ||
+        resolveMode(rawCfg, this.#slots, csHunt.serverMs()) === 'helper' ||
+        (curCnt != null && curCnt > 0) ||
+        (rawCfg.useBeaconWhenShort && gameData.itemAmount(ITEM_BEACON) > 0))
+    ) {
+      this.#helperForced = false;
+      log.info(
+        'cs-hunt count available or beacon can refill again, ending helper fallback mode, back to main run',
+      );
+    }
+
     if (!this.#team) {
       // 终局后回城散队闸门：飞船未到家前不建队/不入队（否则游戏 UI 持续提示「已加入其他队伍」）
       var waitSleep = await this.#homeWait();
       if (waitSleep > 0) return waitSleep;
       var gate = await this.#gateActivity(st);
       if (!gate.proceed) return gate.sleep;
-      return this.#noTeam(cfg, st);
+      // gate 含 await（7501 强拉/短睡判定期），期间 7501 resp 可能刚落 slots——放行后按最新电平重解析
+      //   （启动竞态：slots 未落时 #cfg 兜底 main，会把陪跑误判成主跑建队）。
+      return this.#noTeam(this.#cfg(), st);
     }
 
     var t = this.#team;
+    // 此处才解析 cfg：无队/有队都要等本地电平（7501 resp/21371/控制器回填）在 await 期间落地后再取，
+    //   且首见队伍时 #cfg 在此完成按局锁存（否则本拍 7520 表态会按陈旧模式选要奖励/陪跑）。
+    var cfg = this.#cfg();
     if (t.status >= TEAM_STATUS.MARCHING) {
       // 已开跑：把场景决策/事件执行/技能交流程引擎驱动（运行即全自动，内部含只读自愈）
       //   活动闸不拦已开跑的一局（服务端权威且一跑仅数分钟），让其跑完
@@ -995,13 +948,13 @@ export class TeamEngine {
       if (!sent) return ACTIVE_TICK_MS; // 本轮无兵/未发成，下一拍重试（info 已按队留痕一次）
     }
 
-    // 4) 召集出发（用户口径硬条件）：队长在「等待人数到齐」且「全员都已完成出兵」时主动发起 7527；
+    // 4) 召集出发（用户口径硬条件）：队长在「人数达到设置目标」且「全员都已完成出兵」时才主动发起 7527；
     //    任一角色收到 21372 召集（readyMember 含本人）后表态同意。
     //    闸门语义是「当前召集窗口内本人未表态」而非「本队终身一次」：窗口重开时 #onReadyChange 会重武装
     //    #marchStartTeamId；快照 readyUids/#selfReadySeen 已含本人则不重发（7527 若是切换语义会误取消准备）。
-    // 凑人超时（借鉴竞对 waitmin）：人数未达目标但已到位成员皆派兵成功，等满 waitMin 分钟也发车，
-    //    否则 targetMemberNum 调高（最大 5）而现场只来 2~3 人时会永久等待；仍守住 allMarched（服务器对未派兵者会拒
-    //    common_159995，拒后回滚闸门交下拍重试，故超时只放宽「人数」不放宽「出兵」）。
+    // 人数闸（用户口径）：memberCount 未达 targetMemberNum（含仅队长 1 人，服务器 min_ppl_num=2）绝不发起——
+    //    旧「凑人超时放宽人数」会让 1 人队发 7527 被拒（system_131840 误显「次数不足」）并逐拍重试；
+    //    waitMin 到点只打等待留痕。allMarched 仍须成立（未派兵者会被拒 common_159995）。
     var selfReady =
       this.#selfReadySeen ||
       (Array.isArray(t.readyUids) && t.readyUids.indexOf(gameData.myUidStr()) >= 0);
@@ -1017,17 +970,10 @@ export class TeamEngine {
         waitMin > 0 &&
         !!this.#teamSince &&
         Date.now() - this.#teamSince >= waitMin * 60000;
-      if (called || (full && allMarched) || (waitedOut && allMarched)) {
+      if (called || (full && allMarched)) {
         var wasCalled = this.#called;
         this.#marchStartTeamId = t.id;
         this.#called = false;
-        if (!full && waitedOut)
-          log.info(
-            'people-gathering timed out after %d min, members %d/%d, launching directly (all present members have dispatched)',
-            waitMin,
-            t.memberCount,
-            targetMembers(cfg),
-          );
         var ret = await this.#sendPB(REQ_MARCH_START, { op: 1 }, 'agree-depart');
         var code = ret ? ret.code : CODE_NOT_SENT;
         // 闸门只能在 7527 真正受理后提交：过早召集被拒（common_159995=有人 7519 尚未落地）或未真正发出时回滚，
@@ -1038,10 +984,14 @@ export class TeamEngine {
         }
       } else if (full || waitedOut) {
         // 召集闸未开的静默期留痕（对齐调度决策日志规范）：页外 21372 不可达时卡点只能靠本行事后归因。
-        //   full（人已达目标）或 waitedOut（凑人超时）时打——前者是「人齐了却不发车」的真卡点，后者是「差出兵」的超时卡点
+        //   full（人已达目标）是「差出兵」卡点；waitedOut 且未满员是「凑人未达标」卡点（只留痕，永不发起）
         log.info(
           'waiting for rally depart reason=%s; members=%d/%d; marched=%d; selfMarch=%s; waited=%ds (re-checked with 7501 polling roughly every %ds)',
-          t.marchedCount === 0 ? 'nobody dispatched' : 'some members failed to dispatch',
+          !full
+            ? 'not enough members for configured target (launch withheld)'
+            : t.marchedCount === 0
+              ? 'nobody dispatched'
+              : 'some members failed to dispatch',
           t.memberCount,
           targetMembers(cfg),
           t.marchedCount,
@@ -1146,31 +1096,33 @@ export class TeamEngine {
    * @returns {Promise<number>} 下一拍间隔
    */
   async #noTeam(cfg, st) {
-    // ⑤ 每日局数上限（借鉴竞对 setting.team.count）：仅主跑受闸——到上限当日停跑，跳日自动归零；0/未配=不限。
-    //   #1 不能放在 mode 分叉前共用：dailyRuns.runs 为模块级+持久化、跨实例共享，而字段 showIf:isMain（切陪跑只隐藏不清值），
-    //   若主跑跑满额度后切陪跑会整日被误挡（面板看不到该项、statusText 也不显示），与「陪跑不计数不受此限」契约相悖。
-    if (cfg.mode !== 'helper' && isDailyLimitReached(cfg.dailyRuns)) {
-      // ⑥ 面板开了「满次自动转陪跑」：置强制位（下拍起 #cfg() 把有效 mode 视为 helper），立即转找队链路
-      if (cfg.autoSwitchToHelper) {
-        if (!this.#helperForced) {
-          this.#helperForced = true;
-          log.info(
-            'daily cs-hunt runs reached cap (%d), auto switching to helper team-finding (panel switch; resets to main run on day roll / cap raise)',
-            cfg.dailyRuns,
-          );
-        }
-        return this.#joinTeam(cfg);
+    // 自动转陪跑（用户口径）：主跑次数耗尽且无法信标补次数 → 置强制位（下拍起 #cfg() 视为 helper）
+    //   并立即转找队链路；未置位时主跑仍走建队（#tryCreate 内含补信标/拦日志原逻辑）。
+    var cnt = this.#count != null ? this.#count : st ? st.huntCount : null;
+    if (cfg.mode !== 'helper' && this.#shouldHelperFallback(cfg, cnt)) {
+      if (!this.#helperForced) {
+        this.#helperForced = true;
+        log.info(
+          'cs-hunt count exhausted (0) and no beacon to refill, auto switching to helper team-finding (auto recovers when count returns / beacon available / switch off)',
+        );
       }
-      this.#blockOnce(
-        'daily',
-        'daily cs-hunt runs reached cap (' +
-          cfg.dailyRuns +
-          '), skip team build/join (auto recovers next day)',
-      );
-      return IDLE_TICK_MS;
+      return this.#joinTeam(this.#cfg());
     }
     if (cfg.mode === 'main') return this.#tryCreate(cfg, st);
     return this.#joinTeam(cfg);
+  }
+
+  /**
+   * 自动转陪跑判据（用户口径）：开关开 + 次数已明确耗尽（0；null=未知不切）
+   *   + 无法信标补次数（未勾 useBeaconWhenShort，或信标库存为 0）。
+   * @param {object} cfg 模块配置
+   * @param {number|null} cnt 剩余次数（推送/控制器回填，null=未知）
+   * @returns {boolean}
+   */
+  #shouldHelperFallback(cfg, cnt) {
+    if (!cfg.autoSwitchToHelper || cnt !== 0) return false;
+    if (cfg.useBeaconWhenShort && gameData.itemAmount(ITEM_BEACON) > 0) return false;
+    return true;
   }
 
   /**
@@ -1200,6 +1152,7 @@ export class TeamEngine {
       ret && !ret.ok && ret.payload && ret.payload.header ? String(ret.payload.header.d || '') : '';
     if (rsn === 'ava_team_tips_011' && !this.#waitHome) {
       this.#waitHome = { marchId: '', deadline: Date.now() + WAIT_HOME_MAX_MS };
+      this.#lastInfoAt = 0; // 下拍立即强拉 7501 校验：旧队若已散，resp 通道直接清队，不必等回城闸 5 分钟超时
       log.info(
         'team build rejected ava_team_tips_011=already in another team (old disband not landed), waiting for ship return-home before retry',
       );
@@ -1470,6 +1423,9 @@ export class TeamEngine {
       this.#marchedTeamId = t.id;
       return true;
     }
+    // 被拒退避：7519 业务拒后 ACTIVE_TICK_MS 内不再重发——21373 成员推送密集时每推都 wake，
+    //   上一发已被服务器秒拒、在途闸已释放，无退避就会同秒连发（实录 04:44:43 同秒 3 发刷屏）。
+    if (Date.now() < this.#marchRetryAt) return false;
     var cfg = this.#env.cfg();
     var plan = buildPlanFromPool(cfg.presetPool || []);
     if (!plan) {
@@ -1506,6 +1462,7 @@ export class TeamEngine {
     if (ret && ret.ok) {
       this.#marchedTeamId = t.id;
       this.#noArmyLoggedTeamId = '';
+      this.#marchRetryAt = 0;
       log.info(
         'full march ok (armyId=%d, squads %d, heroes %d)',
         plan.armyListNew[0].armyId,
@@ -1514,11 +1471,16 @@ export class TeamEngine {
       );
       return true;
     }
+    var rsn = rejectText(ret) || '';
+    this.#marchRetryAt = Date.now() + ACTIVE_TICK_MS;
     log.info(
-      'full march rejected code=%s;data=%s',
+      'full march rejected code=%s;data=%s (retry in %ds)',
       ret ? ret.code : CODE_NOT_SENT,
-      rejectText(ret) || '-',
+      rsn || '-',
+      ACTIVE_TICK_MS / 1000,
     );
+    // 拒因指向「本地队伍快照已失效」（僵尸队/已散未收）：下拍立即强拉 7501 校验，无 team 即由 resp 通道清队重建
+    if (TEAM_STALE_REASONS.has(rsn)) this.#lastInfoAt = 0;
     return false;
   }
 
@@ -1591,7 +1553,8 @@ export class TeamEngine {
 }
 
 /**
- * 凑够多少人就召集出发（≤ 主表 max_ppl_num=5；2 人也能开完整局，§9.3 实样，故下限交服务器判）。
+ * 凑够多少人才召集出发（≤ 主表 max_ppl_num=5）：人数未达此值绝不发起（含仅队长 1 人——
+ *   服务器 min_ppl_num=2 会拒，1 人发 7527 被回 system_131840 误显「次数不足」）。
  * @param {object} cfg 模块配置
  * @returns {number}
  */

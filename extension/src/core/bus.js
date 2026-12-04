@@ -35,6 +35,8 @@ export const EVT = Object.freeze({
   FARM_SKILL_RESTORE: 'farm.skill-restore',
   /** 升级通道状态快照变更（core/update-client.js 收 bridge 转发的后台广播后发；角标/面板横幅/系统 tab 共用） */
   UPDATE_STATE: 'update.state',
+  /** 请求收起设置面板（feat 行内「唤出」按钮开浮层后发，core/ui/index.js 唯一监听） */
+  PANEL_CLOSE: 'panel.close',
 });
 
 /** @type {Map<string, Set<Function>>} type -> Set<handler> */

@@ -2,8 +2,9 @@
  * 采集规则字段类型 module（type:'minerules'，次元矿洞）。
  *
  * T3（架构审查候选 1）：render 迁自 fields.js mineRulesInnerHTML，events 迁自 wire.js minerules 委托。
- * 每块单行「矿种▾ + 等级▾ + ★点选」，× 删除；各维度 0 = 不限。行存在即生效（无行级开关，停某条只能 × 删除）。
- * 矿种/等级下拉 change 即落盘（不重刷，选中态由原生 select 自持）；★点选/增删行是结构或视觉变化，整块重刷。
+ * 每块单行「矿种▾ + 等级▾ + 星级▾」，× 删除；各维度 0 = 不限。行存在即生效（无行级开关，停某条只能 × 删除）。
+ * 三个下拉 change 即落盘（不重刷，选中态由原生 select 自持）；增删行是结构变化，整块重刷。
+ * 星级用下拉而非★点选：窄卡里「标签 + maxStar 个星」占宽过大，下拉只占一个 select 位。
  * 加行默认取具体值（矿种=第一个真实矿种、等级=最高、星级=最高）并暂停总开关（新行未配好即生效会误采），
  * 关总开关走 ctx.box.closest('.pc-sec') + ctx.syncChecks（不取 panel 根，同 farmrules 口径）。
  *
@@ -12,7 +13,7 @@
 import { escAttr } from '../dom.js';
 
 /**
- * 内层 HTML：标题行（含右上＋）+ 若干规则块（矿种▾ + 等级▾ + 「星级」标签 + ★点选 + × 删除）。
+ * 内层 HTML：标题行（含右上＋）+ 若干规则块（矿种▾ + 等级▾ + 星级▾ + × 删除）。
  * @param {Array<{type:number,level:number,star:number}>} list 当前规则表
  * @param {object} fd 字段描述符（label / options / levelOptions / maxStar / hint）
  * @param {object} cfg 该功能当前配置（透传给 fd.options / levelOptions / maxStar 函数）
@@ -35,18 +36,17 @@ function mineRulesInnerHTML(list, fd, cfg) {
       const type = Number(r.type) || 0,
         lv = Number(r.level) || 0,
         star = Number(r.star) || 0;
-      let stars = '';
-      for (let s = 1; s <= maxStar; s++) {
-        const on = s <= star;
-        stars += `<button type="button" class="pc-mrstar${on ? ' on' : ''}" data-part="star" data-star="${s}" title="${s} 星；再点当前星=不限" aria-label="${s} 星" aria-pressed="${on}">${on ? '★' : '☆'}</button>`;
-      }
+      // 星级选项：0=不限（可回退到不限），其余为具体星数；上限由 fd.maxStar 给出。
+      // 存量值高于当前上限（表改小）时补一个同值选项，避免下拉回显成「不限」而实际仍在按高星过滤。
+      const starOpts = [{ value: 0, label: '不限' }];
+      for (let s = 1; s <= maxStar; s++) starOpts.push({ value: s, label: `${s}星` });
+      if (star > maxStar) starOpts.push({ value: star, label: `${star}星` });
       return (
         `<div class="pc-mrrow" data-idx="${i}">` +
         `<div class="pc-mrbox">` +
         `<select class="pc-mrsel pc-mrtype" data-part="type" title="矿种">${optsHTML(typeOpts, type)}</select>` +
         `<select class="pc-mrsel pc-mrlv" data-part="level" title="等级">${optsHTML(lvOpts, lv)}</select>` +
-        `<span>星级</span>` +
-        `<span class="pc-mrstars" title="星级；再点当前星=不限">${stars}</span>` +
+        `<select class="pc-mrsel pc-mrstarsel" data-part="star" title="星级">${optsHTML(starOpts, star)}</select>` +
         `</div>` +
         `<button class="pc-mrdel" type="button" title="删除此规则" aria-label="删除此规则">×</button>` +
         `</div>`
@@ -86,14 +86,14 @@ function resolveRow(ctx, el) {
   return { list, idx };
 }
 
-/** 采集规则类型（box 容器，change 改维度 + click ★点选/增删；interface 形状见 index.js 头注释） */
+/** 采集规则类型（box 容器，change 改维度 + click 增删；interface 形状见 index.js 头注释） */
 export const minerulesType = {
   type: 'minerules',
   kind: 'box',
   cls: 'pc-mrule',
   render: mineRulesInnerHTML,
   events: [
-    // 矿种/等级下拉：按 data-part 写入对应维度（0=不限），change 即落盘生效（选中态原生 select 自持，不重刷）
+    // 矿种/等级/星级下拉：按 data-part 写入对应维度（0=不限），change 即落盘生效（选中态原生 select 自持，不重刷）
     {
       on: 'change',
       sel: '.pc-mrsel',
@@ -101,28 +101,23 @@ export const minerulesType = {
         const el = e.target;
         const r = resolveRow(ctx, el);
         if (!r) return;
-        const part = el.dataset.part === 'level' ? 'level' : 'type';
+        const part =
+          el.dataset.part === 'level' || el.dataset.part === 'star' ? el.dataset.part : 'type';
         r.list[r.idx][part] = parseInt(el.value, 10) || 0;
         ctx.commit();
       },
     },
-    // 星级★点选（再点当前星=不限）/ 增删行：结构性或视觉变化后整块重刷
+    // 增删行：结构性变化后整块重刷（星级已改用下拉，选值走 change 不重刷）
     {
       on: 'click',
-      sel: '.pc-mrstar,.pc-mrdel,.pc-mradd',
+      sel: '.pc-mrdel,.pc-mradd',
       run(e, ctx) {
         const el = e.target;
-        const star = el.closest ? el.closest('.pc-mrstar') : null;
         const del = el.closest ? el.closest('.pc-mrdel') : null;
         const add = el.closest ? el.closest('.pc-mradd') : null;
-        if (!star && !del && !add) return;
+        if (!del && !add) return;
         const list = listOf(ctx);
-        if (star) {
-          const idx = rowIdx(star);
-          if (idx < 0 || idx >= list.length) return;
-          const s = +star.dataset.star || 0;
-          list[idx].star = list[idx].star === s ? 0 : s;
-        } else if (del) {
+        if (del) {
           const idx = rowIdx(del);
           if (idx >= 0 && idx < list.length) list.splice(idx, 1);
         } else {

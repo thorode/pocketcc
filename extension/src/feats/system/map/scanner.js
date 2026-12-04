@@ -11,15 +11,19 @@ import { createLog } from '../../../core/log.js';
 import { rejectText } from '../../../core/util.js';
 import { createDrain } from '../../../core/drain.js';
 import { worldMap } from '../../../core/game-api.js';
-import { CMD_GET_WORLD_INFO, SERVER } from '../../../core/map.js';
+import { CMD_GET_WORLD_INFO, SERVER, CITY_POINT_TYPE } from '../../../core/map.js';
 import { SCAN_GRID } from './map-meta.js';
 import { mapStore } from './store.js';
+import { TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=SCANNER） */
 const log = createLog('SCANNER');
 
 /** @type {number} 901 视口层级（高度）默认值：可被 cfg.viewLevel 覆盖（面板/工具栏 0~4 可调） */
 const VIEW_LEVEL = 1;
+
+/** @type {Set<number>} 地图面板服务的点类型（玩家城池 / 夺宝飞船）；野怪、资源等不显示也不落盘 */
+const KEEP_POINT_TYPES = new Set([CITY_POINT_TYPE, TREASURE_SHIP_POINT_TYPE]);
 
 /** @type {Array<object>} 待扫块队列（drain 逐条 shift） */
 var queue = [];
@@ -41,6 +45,12 @@ var ctxRef = null;
 var cfg = { dwellMs: 2200, jitterMs: 500, viewLevel: VIEW_LEVEL };
 /** @type {object} 生命周期钩子（onBlock/onProgress/onDone） */
 var hooks = {};
+/** @type {boolean} 当前块是否仍在处理（含 901 应答归并、块内清扫与进度钩子） */
+var blockActive = false;
+/** @type {object|null} 当前块发出的 901 请求体；供本端 req 事件按对象引用精确认领 */
+var activeRequestBody = null;
+/** @type {Array<function():void>} 等待当前块收手的定位请求 */
+var idleWaiters = [];
 
 /**
  * JSON.parse 兜底（901 应答 ret.data 可能是 JSON 字符串，也可能已是对象）
@@ -103,11 +113,49 @@ export function buildBlockQueue(startBlock) {
 }
 
 /**
- * 单块处理：发 901 → 解析入库 → 点亮钩子 → 周期落盘。永不 reject（异常吞掉，drain 继续下一块）。
+ * 归一并入 901 应答里的点位数组。完整扫描处理 pointList/addPoints/updatePoints；
+ * 游戏自行打开地图产生的 901 应答只处理增量两项，避免与扫描器重复刷新全量点。
+ * 只收玩家城池与夺宝飞船：其余类型（野怪/资源等）不入库，列表与地图都不显示。
+ * @param {object} data 901 ret.data
+ * @param {number} vk 驻留桶
+ * @param {number} [rnd] 扫描轮次
+ * @param {boolean} [includePointList]
+ * @returns {number} 实际写入条数
+ */
+export function ingestWorldInfo(data, vk, rnd, includePointList) {
+  if (typeof data === 'string') data = safeParse(data);
+  if (!data || typeof data !== 'object') return 0;
+  const lists = [];
+  if (includePointList !== false && Array.isArray(data.pointList)) lists.push(data.pointList);
+  if (Array.isArray(data.addPoints)) lists.push(data.addPoints);
+  if (Array.isArray(data.updatePoints)) lists.push(data.updatePoints);
+  let added = 0;
+  for (const list of lists)
+    for (const p of list)
+      if (KEEP_POINT_TYPES.has(Number(p && p.pointType)) && mapStore.upsertPoint(p, vk, rnd))
+        added++;
+  return added;
+}
+
+async function processBlock(b) {
+  blockActive = true;
+  try {
+    await processBlockInner(b);
+  } finally {
+    blockActive = false;
+    activeRequestBody = null;
+    const waiters = idleWaiters;
+    idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+}
+
+/**
+ * 单块处理主体：发 901 → 解析入库 → 点亮钩子 → 周期落盘。永不 reject（异常吞掉，drain 继续下一块）。
  * @param {object} b 块矩形
  * @returns {Promise<void>}
  */
-async function processBlock(b) {
+async function processBlockInner(b) {
   const net = ctxRef && ctxRef.net;
   if (!net) return;
   // 901 的 (x,y) 是「回点区中心」（实证：窗口以 (x,y) 为心、y 向 ±39.2 / x 向 ±58.4，y 向不随请求 height 放大）。
@@ -126,6 +174,7 @@ async function processBlock(b) {
     marchInfo: true,
     viewLevel: cfg.viewLevel | 0,
   };
+  activeRequestBody = body;
   let threw = false;
   let ret = await net.sendGuarded(CMD_GET_WORLD_INFO, body, {
     gate: false,
@@ -156,9 +205,7 @@ async function processBlock(b) {
       curRound = mapStore.beginRound(curK);
     }
   }
-  const list = Array.isArray(data.pointList) ? data.pointList : [];
-  let added = 0;
-  for (const p of list) if (mapStore.upsertPoint(p, curK, curRound)) added++;
+  let added = ingestWorldInfo(data, curK, curRound, true);
   // 行军仅存关键项（marchId 恒字符串，>2^53 禁 Number）
   const marches = Array.isArray(data.marchList) ? data.marchList : [];
   if (marches.length) {
@@ -186,15 +233,16 @@ async function processBlock(b) {
       hooks.onProgress(doneCount, totalCount);
     } catch (e) {}
   }
-  // 周期落盘：每 10 块一次（只序列化当前驻留桶，开销随桶长而非全图长）
-  if (doneCount % 10 === 0) Promise.resolve(mapStore.persist()).catch(() => {});
-  if (doneCount >= totalCount) finish();
+  // 扫描中不再每 10 块序列化整桶：桶增长后周期性快照会产生明显长任务。
+  // 停止/完成统一落盘；stop 与在飞块收手各补一笔非强制 persist，由脏标记合并重复快照。
+  if (!running) await mapStore.persist();
+  else if (doneCount >= totalCount) finish();
 }
 
 /** 收尾：标本桶 done、落盘、触发 onDone、复位开关 */
 function finish() {
   mapStore.markDone(curK);
-  Promise.resolve(mapStore.persist(true)).catch(() => {});
+  Promise.resolve(mapStore.persist()).catch(() => {});
   running = false;
   if (hooks.onDone) {
     try {
@@ -245,13 +293,36 @@ export function stop() {
   if (!running) return;
   running = false;
   queue = [];
-  Promise.resolve(mapStore.persist(true)).catch(() => {});
+  Promise.resolve(mapStore.persist()).catch(() => {});
   log.info('scan stopped. done=%d/%d', doneCount, totalCount);
 }
 
 /** @returns {boolean} 是否正在扫描 */
 export function isRunning() {
   return running;
+}
+
+/**
+ * 当前是否有块处理在飞（stop 后 running=false，但已发出的 901 仍可能未收手）。
+ * @returns {boolean}
+ */
+export function isBusy() {
+  return blockActive;
+}
+
+/** 当前 req 事件是否就是扫描器正在等待应答的那一条（net 保留调用方 data 引用）。 */
+export function isCurrentRequest(data) {
+  return blockActive && activeRequestBody === data;
+}
+
+/**
+ * 等待当前在飞块彻底收手。stop() 只停后续队列，已发出的 901 仍会完成；
+ * 地图定位必须等它归并/清扫完再跳转，避免旧扫描应答与新城池弹窗并发刷新 TileInfo。
+ * @returns {Promise<void>} 当前无在飞块时立即完成
+ */
+export function whenIdle() {
+  if (!blockActive) return Promise.resolve();
+  return new Promise((resolve) => idleWaiters.push(resolve));
 }
 
 /** @returns {{done:number, total:number, running:boolean}} 进度快照（overlay 轮询/事件用） */

@@ -868,8 +868,9 @@ reactor.register({
     'commonTools',
   ],
   places: ['base', 'world'],
-  // B 档：跨服战场图内仍需防御（城照样被打破），开盾这一条在 strategyShield 内按 kind/crossMap 降级
-  kinds: ['homeland', 'wushuang', 'kvk', 'adp_war'],
+  // B 档：跨服战场图内仍需防御（城照样被打破），开盾这一条在 strategyShield 内按 kind/crossMap 降级；
+  // 跨服天梯（CSB 服对服积分赛，登录包 crossFightZoneInfo 分配战斗区）与 KVK 三形态同属战场图，一并放行。
+  kinds: ['homeland', 'wushuang', 'kvk', 'adp_war', 'csb'],
   defaults: {
     enabled: false,
     strategies: ALL_SIDS.slice(),

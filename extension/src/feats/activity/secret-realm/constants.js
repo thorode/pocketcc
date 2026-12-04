@@ -863,6 +863,12 @@ export const REJ_FIGHT_ENDED = 'cab_ui_info_065';
  * @type {object}
  */
 export const tuning = {
+  /**
+   * 场景外长睡（毫秒）：七地图引擎在 `!realmActive()`（未进/已离开秘境图）时的统一兜底节奏。
+   *   场景外一拍只做复检、不发包；进图由 WORLD_CHANGE/场景推送（21520/21529 等）kick 即时唤醒，
+   *   不得再按 active 档（2~5s）空转——那是日志刷屏与无效 CPU 的主源。
+   */
+  realmOffMs: 60000,
   /** 拍宠物：不在拍（capturingPetPos 未置位 / 已收尾）时的长睡（毫秒） */
   feedIdleMs: 5000,
   /**
@@ -995,6 +1001,27 @@ export const tuning = {
    */
   paramBlacklistMs: 60000,
   /**
+   * BOSS 攻打：**秒回（战败即弹回平台）**的单轮耗时上限（毫秒）。
+   *   1128 大BOSS 实录：8521 发出后约 2.0s 就回到 176（marchState 2→1 间隔仅 41ms），连 27 轮；
+   *   正常一轮小BOSS 4.6~5.4s、大BOSS 8~11s。低于本值 = 本轮没有形成有效交战，记一次秒回。
+   * @type {number}
+   */
+  bossQuickReturnMs: 3500,
+  /**
+   * BOSS 攻打：连续秒回达到本值后进入温和退避（次）。
+   *   1128 是 27 连败，3 次起退避免把「偶发一次快轮」误判为连败（近距目标正常轮可能偏短）。
+   * @type {number}
+   */
+  bossQuickReturnStreak: 3,
+  /**
+   * BOSS 攻打：秒回退避起点（毫秒）。按 `起点 × 2^(连败-阈值)` 增长，上限 `bossQuickBackoffMaxMs`。
+   *   温和退避（不清目标、不拉黑）——1128 第 28 轮仍打死了 BOSS，退避只降低无效送兵频率。
+   * @type {number}
+   */
+  bossQuickBackoffBaseMs: 3000,
+  /** BOSS 攻打：秒回退避上限（毫秒）。取 10s：低于一轮小BOSS 的正常周期，不改变「打死为止」的终局 */
+  bossQuickBackoffMaxMs: 10000,
+  /**
    * BOSS 攻打：现场瓦片闸（boss.js #liveTileBlock）认 10018 快照的**最长可用年龄**（毫秒）。
    * 必要性：21535 在阶段切换那一刻不推（21→23 时下一条 21535 晚 39.2s；小BOSS 瓦片
    *   `pointType→0` 时它的 state28 晚 400s），而 10018 ≈3 条/秒的视口增量会先看到现场。
@@ -1107,6 +1134,34 @@ export const tuning = {
    *   才敢判误告忽略；超窗按证据不足保守置威胁。实录 62 条警告快照龄均 ≤1.2s，取 15s 留足余量。
    */
   warnVerifyAgeMs: 15000,
+  /**
+   * 攻击警告确真：本点 21523 的**回看窗**（毫秒）。
+   *   21523 只推给参战方（8 场 195 条 inBasePVP 全 mine=true），是「本点确实在打玩家战」的最硬证据；
+   *   BOSS 计数波 542 条中 0 条 21523。窗内命中即确真，不再被任何证伪/降噪层改写。
+   *   不区分 isEnd：BOSS 平台是 1 局定胜负，可能只推一条 isEnd=1 的 21523。
+   * @type {number}
+   */
+  warnPvpRecallMs: 10000,
+  /**
+   * 攻击警告降噪：21534 与 21529 到达推送的**同拍窗**（毫秒）。
+   *   1115 误告触发点 arrDt=0.0ms、1128 两处 13ms、1101 连续 9 条 0ms、1114 1ms；
+   *   1108 的 8.8s 不命中本窗 → 落 fail-safe 置威胁（保守方向）。
+   * @type {number}
+   */
+  warnEchoArriveMs: 500,
+  /**
+   * 攻击警告降噪：21534 与本端 8521 发出的**同拍窗**（毫秒）。
+   *   1128 13:39:26.357 的 num=1 与 8521 发出同毫秒——自身出发回声，不是别人打我。
+   *   boss.js 的攻打 8521 也流经 pilot.onOwnMarch，同样计入。
+   * @type {number}
+   */
+  warnEchoSelfMarchMs: 1000,
+  /**
+   * 攻击警告证伪：本体计数波的**最小 num**（次）。
+   *   1128 的 num 波起点 34、1115 为 4；num=1/2 在 177/178 上不证伪（单次受击代价小，漏判代价大）。
+   * @type {number}
+   */
+  warnBossCountMinNum: 3,
   // ── 自动驾驶（pilot.js）──
   /**
    * 驾驶：状态机空闲轮询兜底（毫秒）。kick 源是 21534/21529/21535/21521（10018 只写快照不 kick），

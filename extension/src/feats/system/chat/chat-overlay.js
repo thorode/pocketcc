@@ -11,7 +11,6 @@
  *
  * handlers 回调面：
  *   onSend(text, atList, quoteEntry) -> Promise<boolean>   回车/点发送；resolve true 才清输入框并起冷却
- *   onSharePos(x, y)                                        输入框为 "x,y" 时点分享坐标
  *   onRequestAtList()                                       点 @ 按钮（业务层准备候选后回调 openAtPicker）
  *   onChannelSelect(key)                                    点频道 chip / 更多菜单项
  *   onSideSelect(key)                                       点左侧会话列表项（私聊/跨服家族视图）
@@ -81,10 +80,17 @@ const CSS = `
   .pcw-side{flex:0 0 auto;width:170px;min-height:0;overflow-y:auto;overscroll-behavior:contain;
     padding:4px;display:none;scrollbar-width:thin;}
   .pcw-side.show{display:block;}
-  .pcw-sdrag{flex:0 0 5px;cursor:col-resize;touch-action:none;display:none;
-    background:rgba(255,255,255,.1);}
+  .pcw-sdrag{flex:0 0 7px;cursor:col-resize;touch-action:none;display:none;
+    position:relative;z-index:2;overflow:visible;background:rgba(255,255,255,.1);}
   .pcw-sdrag.show{display:block;}
   .pcw-sdrag:hover{background:rgba(120,170,255,.45);}
+  /* 分隔条中点：折叠/展开玩家列表（点击，不拖）；收起态侧栏不占位，按钮右移避免被窗口左缘裁掉 */
+  .pcw-sdfold{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+    width:16px;height:36px;padding:0;border:1px solid rgba(120,170,255,.35);border-radius:8px;
+    background:rgba(22,30,42,.92);color:#8fb6e8;font-size:11px;line-height:1;
+    display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none;}
+  .pcw-body.fold .pcw-sdfold{left:calc(50% + 5px);}
+  .pcw-sdfold:hover{background:rgba(120,170,255,.3);color:#fff;}
   .pcw-side::-webkit-scrollbar{width:5px;}
   .pcw-side::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:3px;}
   .pcw-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;position:relative;}
@@ -142,6 +148,7 @@ const CSS = `
   .pcw-tool{flex:0 0 auto;border:1px solid rgba(255,255,255,.18);border-radius:6px;background:rgba(255,255,255,.06);
     color:#cdd8e6;font:inherit;font-size:12px;padding:5px 8px;cursor:pointer;white-space:nowrap;}
   .pcw-tool:hover{background:rgba(255,255,255,.14);}
+  .pcw-tool[hidden]{display:none;}
   .pcw-tool[disabled]{opacity:.45;cursor:default;}
   .pcw-tool.send{background:rgba(70,140,255,.25);border-color:rgba(120,170,255,.45);color:#dbeaff;font-weight:600;font-variant-numeric:tabular-nums;}
   /* 浮层：@选人 / 更多菜单 / toast */
@@ -308,7 +315,12 @@ export class ChatOverlay {
   /** @type {HTMLElement|null} 「N 条新消息」浮标（他人新消息不自动滚，点击跳最新） */ #newMsgPill =
     null;
   /** @type {HTMLElement|null} 左侧会话列表（私聊/跨服家族视图） */ #side = null;
+  /** @type {HTMLElement|null} 输入行 @ 人按钮（私聊单手场景隐藏） */ #btnAt = null;
+  /** @type {boolean} 消息行是否展示时间戳（面板开关，默认关） */ #showTime = false;
   /** @type {HTMLElement|null} 侧栏宽度拖拽把手 */ #sdrag = null;
+  /** @type {HTMLElement|null} 分隔条中点的折叠按钮（点击收起/展开玩家列表） */ #sdfold = null;
+  /** @type {boolean} 侧栏是否有会话项（空列表整条收起，与用户折叠区分） */ #sideHas = false;
+  /** @type {boolean} 玩家列表是否被用户折叠（随几何存档持久） */ #sideFold = false;
   /** @type {number} 侧栏当前宽度（px，随几何存档持久） */ #sideW = 170;
   /** @type {HTMLElement|null} 标题栏文本 */ #titleEl = null;
   /** @type {HTMLElement|null} 频道 chip 行 */ #chips = null;
@@ -362,7 +374,7 @@ export class ChatOverlay {
       `<div class="pcw-chips"></div></div>` +
       `<div class="pcw-body">` +
       `<div class="pcw-side"></div>` +
-      `<div class="pcw-sdrag"></div>` +
+      `<div class="pcw-sdrag"><button class="pcw-sdfold" type="button" aria-label="收起玩家列表" aria-expanded="true">⟨</button></div>` +
       `<div class="pcw-main">` +
       `<div class="pcw-loadtip" hidden></div>` +
       `<div class="pcw-msgs"></div>` +
@@ -371,7 +383,6 @@ export class ChatOverlay {
       `<div class="pcw-inputrow">` +
       `<textarea class="pcw-input" rows="1" aria-label="消息输入" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>` +
       `<button class="pcw-tool btn-at" title="@人">@</button>` +
-      `<button class="pcw-tool btn-pos" title="输入 x,y 后分享地图坐标">坐标</button>` +
       `<button class="pcw-tool send">发送</button></div>` +
       `</div>` +
       `</div>` +
@@ -394,7 +405,9 @@ export class ChatOverlay {
     this.#win = win;
     this.#chips = win.querySelector('.pcw-chips');
     this.#side = win.querySelector('.pcw-side');
+    this.#btnAt = win.querySelector('.btn-at');
     this.#sdrag = win.querySelector('.pcw-sdrag');
+    this.#sdfold = win.querySelector('.pcw-sdfold');
     this.#titleEl = win.querySelector('.pcw-title');
     this.#msgs = win.querySelector('.pcw-msgs');
     this.#loadTip = win.querySelector('.pcw-loadtip');
@@ -542,8 +555,8 @@ export class ChatOverlay {
   setSideList(items, active) {
     if (!this.#side) return;
     if (!items || !items.length) {
-      this.#side.classList.remove('show');
-      if (this.#sdrag) this.#sdrag.classList.remove('show');
+      this.#sideHas = false;
+      this.#applySide();
       this.#side.innerHTML = '';
       return;
     }
@@ -577,8 +590,28 @@ export class ChatOverlay {
       });
     });
     this.#side.style.width = this.#sideW + 'px';
-    this.#side.classList.add('show');
-    if (this.#sdrag) this.#sdrag.classList.add('show');
+    this.#sideHas = true;
+    this.#applySide();
+  }
+
+  /**
+   * 按「有会话 + 是否折叠」刷新侧栏/分隔条显隐与折叠按钮箭头（折叠态随几何存档持久）
+   * @returns {void}
+   */
+  #applySide() {
+    const show = this.#sideHas;
+    if (this.#side) this.#side.classList.toggle('show', show && !this.#sideFold);
+    if (this.#sdrag) {
+      this.#sdrag.classList.toggle('show', show);
+      // 收起态侧栏不占位，按钮贴窗口左缘会被 overflow 裁掉一半：用 fold 类把它右移回窗口内
+      const body = /** @type {HTMLElement|null} */ (this.#sdrag.parentElement);
+      if (body) body.classList.toggle('fold', show && this.#sideFold);
+    }
+    if (this.#sdfold) {
+      this.#sdfold.textContent = this.#sideFold ? '⟩' : '⟨';
+      this.#sdfold.setAttribute('aria-label', this.#sideFold ? '展开玩家列表' : '收起玩家列表');
+      this.#sdfold.setAttribute('aria-expanded', String(!this.#sideFold));
+    }
   }
 
   /**
@@ -594,6 +627,7 @@ export class ChatOverlay {
     this.#activeKey = activeKey || '';
     this.#renderChips();
     this.#renderMorePop();
+    this.#syncTools();
   }
 
   /**
@@ -615,6 +649,23 @@ export class ChatOverlay {
   setActive(key) {
     this.#activeKey = key || '';
     this.#renderChips();
+    this.#syncTools();
+  }
+
+  /** 输入行工具按钮跟频道：私聊是单人对话，@ 按钮无意义 → 隐藏（坐标按钮已全局移除）。
+   * activeKey 传的是家族键（'pm'/'cross'/…，见 channels.js 的 familyOf），'pm:' 前缀兼容具体会话键 */
+  #syncTools() {
+    const k = String(this.#activeKey || '');
+    if (this.#btnAt) this.#btnAt.hidden = k === 'pm' || k.indexOf('pm:') === 0;
+  }
+
+  /**
+   * 消息行时间戳显隐（面板开关驱动；timeStr 内容本身由 showDate 决定）
+   * @param {boolean} on 是否展示
+   * @returns {void}
+   */
+  setShowTime(on) {
+    this.#showTime = !!on;
   }
 
   /**
@@ -823,10 +874,12 @@ export class ChatOverlay {
       row.appendChild(q);
     }
     const line = document.createElement('div');
-    const time = document.createElement('span');
-    time.className = 'pcw-time';
-    time.textContent = e.timeStr || '';
-    line.appendChild(time);
+    if (this.#showTime) {
+      const time = document.createElement('span');
+      time.className = 'pcw-time';
+      time.textContent = e.timeStr || '';
+      line.appendChild(time);
+    }
     const nameEl = document.createElement(e.self ? 'span' : 'button');
     nameEl.className = 'pcw-name' + (e.self ? ' self' : ' other');
     nameEl.textContent = (e.name || '') + (e.pmDir ? ' ' + e.pmDir : '') + ':';
@@ -1205,7 +1258,7 @@ export class ChatOverlay {
 
   /**
    * 应用几何（外部恢复存档时用，自动钳制）
-   * @param {{x?:number,y?:number,w?:number,h?:number}} g 几何
+   * @param {{x?:number,y?:number,w?:number,h?:number,sideW?:number,sideFold?:boolean}} g 几何
    * @returns {void}
    */
   setGeom(g) {
@@ -1216,14 +1269,16 @@ export class ChatOverlay {
       w: g.w != null ? g.w : this.#geom.w,
       h: g.h != null ? g.h : this.#geom.h,
     });
+    if (g.sideFold === true) this.#sideFold = true;
     if (g.sideW != null && g.sideW >= 100) this.#sideW = Math.min(g.sideW, 360);
     if (this.#side) this.#side.style.width = this.#sideW + 'px';
+    this.#applySide();
     this.#applyGeom();
   }
 
-  /** @returns {{x:number,y:number,w:number,h:number,sideW:number}} 当前几何（拷贝，含侧栏宽度） */
+  /** @returns {{x:number,y:number,w:number,h:number,sideW:number,sideFold:boolean}} 当前几何（拷贝，含侧栏宽度与折叠态） */
   getGeom() {
-    return Object.assign({}, this.#geom, { sideW: this.#sideW });
+    return Object.assign({}, this.#geom, { sideW: this.#sideW, sideFold: this.#sideFold });
   }
 
   /** 写样式落位 */
@@ -1237,9 +1292,11 @@ export class ChatOverlay {
     s.top = g.y + 'px';
     s.width = g.w + 'px';
     s.height = g.h + 'px';
-    if (this.#side)
-      this.#side.style.width =
-        Math.max(100, Math.min(this.#sideW, Math.max(100, g.w - 240))) + 'px';
+    if (this.#side) {
+      // 显示宽最多到 360 且给右侧聊天列留 140px（下限 150），与拖拽口径一致
+      const sideMax = Math.min(360, Math.max(150, g.w - 140));
+      this.#side.style.width = Math.max(100, Math.min(this.#sideW, sideMax)) + 'px';
+    }
   }
 
   /**
@@ -1311,7 +1368,7 @@ export class ChatOverlay {
     bar.addEventListener('pointercancel', end);
   }
 
-  /** 通用 pointer 拖拽收尾：释放捕获 + 通知几何变更（#wireHead / #wireSideDrag / #wireResizeHandle 共用） */
+  /** 通用 pointer 拖拽收尾：释放捕获 + 通知几何变更（#wireHead / #wireResizeHandle 共用） */
   #releaseAndNotify(hd, e) {
     try {
       hd.releasePointerCapture(e.pointerId);
@@ -1319,29 +1376,63 @@ export class ChatOverlay {
     this.#notify('onGeomChange', this.getGeom());
   }
 
-  /** 侧栏/消息区分隔条：拖拽调宽（100–360px，上限再受窗口宽约束），松手随几何存档持久 */
+  /** 侧栏/消息区分隔条：拖拽调宽（100–360px，上限再受窗口宽约束），点击中点按钮收起/展开玩家列表；均随几何存档持久 */
   #wireSideDrag() {
     const hd = this.#sdrag;
     if (!hd) return;
+    const btn = this.#sdfold;
+    if (btn) {
+      // 折叠按钮独立成「点击」通路：pointerdown 阻断冒泡（不进入分隔条拖拽捕获），
+      // pointerup 直接切换；触摸端必须靠自身 touch-action:none 避免被当成滚动而 pointercancel
+      btn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      btn.addEventListener('pointerup', (e) => {
+        e.stopPropagation();
+        this.#toggleSideFold();
+      });
+      // 键盘激活（Tab 聚焦 + Enter/Space）不产生 pointer 事件，走 click（detail===0）
+      btn.addEventListener('click', (e) => {
+        if (e.detail === 0) this.#toggleSideFold();
+      });
+    }
     let rs = null;
     hd.addEventListener('pointerdown', (e) => {
-      rs = { sx: e.clientX, ow: this.#sideW };
+      rs = { sx: e.clientX, ow: this.#sideW, moved: false };
       hd.setPointerCapture(e.pointerId);
       e.stopPropagation();
     });
     hd.addEventListener('pointermove', (e) => {
       if (!rs) return;
-      const maxW = Math.min(360, this.#geom.w - 240); // 右侧聊天列至少留 240px
-      this.#sideW = Math.max(100, Math.min(rs.ow + e.clientX - rs.sx, maxW));
+      const dx = e.clientX - rs.sx;
+      if (!rs.moved) {
+        if (Math.abs(dx) < 5) return; // 5px 内认作轻点（切换折叠），不起拖
+        rs.moved = true;
+      }
+      const maxW = Math.min(360, Math.max(150, this.#geom.w - 140)); // 右侧聊天列至少留 140px，窄窗口仍允许明显调宽
+      this.#sideW = Math.max(100, Math.min(rs.ow + dx, maxW));
       if (this.#side) this.#side.style.width = this.#sideW + 'px';
     });
-    const end = (e) => {
+    const end = (e, isCancel) => {
       if (!rs) return;
+      const tap = !rs.moved && !isCancel;
       rs = null;
-      this.#releaseAndNotify(hd, e);
+      try {
+        hd.releasePointerCapture(e.pointerId);
+      } catch (err) {}
+      if (tap) this.#toggleSideFold();
+      else this.#notify('onGeomChange', this.getGeom());
     };
-    hd.addEventListener('pointerup', end);
-    hd.addEventListener('pointercancel', end);
+    hd.addEventListener('pointerup', (e) => end(e, false));
+    hd.addEventListener('pointercancel', (e) => end(e, true));
+  }
+
+  /** 切换玩家列表收起/展开（指针 tap 与键盘激活共用，落盘进几何存档） */
+  #toggleSideFold() {
+    this.#sideFold = !this.#sideFold;
+    this.#applySide();
+    this.#notify('onGeomChange', this.getGeom());
   }
 
   /** 消息区：滚动钉底跟踪 + 滚到顶翻页 + 右键菜单 */
@@ -1408,13 +1499,6 @@ export class ChatOverlay {
     this.#win.querySelector('.btn-at').addEventListener('click', () => {
       // 选人数据由业务层供给：先请求（chat-window 监听后调 openAtPicker）
       this.#notify('onRequestAtList');
-    });
-    this.#win.querySelector('.btn-pos').addEventListener('click', () => {
-      const m = /^(\d+)\s*,\s*(\d+)$/.exec(this.#input.value.trim());
-      if (m) {
-        this.#notify('onSharePos', +m[1], +m[2]);
-        this.#input.value = '';
-      } else this.toast('先在输入框里填 711,97 这样的坐标');
     });
     this.#qbar.querySelector('.pcw-qx').addEventListener('click', () => this.setQuote(null));
     // 点窗口空白收起浮层菜单
@@ -1503,7 +1587,6 @@ export class ChatOverlay {
         this.#geom = clampGeom({ x, y, w, h });
         this.#applyGeom();
       });
-      // eslint-disable-next-line sonarjs/no-identical-functions -- 与 #wireSideDrag 的 end 形式相同但捕获不同闭包变量，抽象反而降低可读性
       const end = (e) => {
         if (!rs) return;
         rs = null;

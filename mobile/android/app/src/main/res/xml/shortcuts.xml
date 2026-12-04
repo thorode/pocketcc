@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 长按桌面图标 → 凭证导入导出。静态快捷方式不依赖登录态，换机/清缓存时也能用。 -->
+    <shortcut
+        android:shortcutId="credentials"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_save"
+        android:shortcutShortLabel="@string/shortcut_credentials_short"
+        android:shortcutLongLabel="@string/shortcut_credentials_long">
+        <intent
+            android:action="com.pocketcc.mobile.action.CREDENTIALS"
+            android:targetClass="com.pocketcc.mobile.MainActivity"
+            android:targetPackage="com.pocketcc.mobile" />
+    </shortcut>
+
+    <!-- 长按桌面图标 → 清除本机缓存的账号登录。 -->
+    <shortcut
+        android:shortcutId="clear_login"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_close_clear_cancel"
+        android:shortcutShortLabel="@string/shortcut_clear_login_short"
+        android:shortcutLongLabel="@string/shortcut_clear_login_long">
+        <intent
+            android:action="com.pocketcc.mobile.action.CLEAR_LOGIN"
+            android:targetClass="com.pocketcc.mobile.MainActivity"
+            android:targetPackage="com.pocketcc.mobile" />
+    </shortcut>
+
+    <!-- 长按桌面图标 → 导出 dashcam 录制/日志（排障用，不依赖游戏页）。 -->
+    <shortcut
+        android:shortcutId="export_dashcam"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_upload"
+        android:shortcutShortLabel="@string/shortcut_export_dashcam_short"
+        android:shortcutLongLabel="@string/shortcut_export_dashcam_long">
+        <intent
+            android:action="com.pocketcc.mobile.action.EXPORT_DASHCAM"
+            android:targetClass="com.pocketcc.mobile.MainActivity"
+            android:targetPackage="com.pocketcc.mobile" />
+    </shortcut>
+
+    <!-- 长按桌面图标 → 检查 APK 更新（snapshot/release 通道生效，dev 包会提示不启用）。 -->
+    <shortcut
+        android:shortcutId="check_update"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_rotate"
+        android:shortcutShortLabel="@string/shortcut_check_update_short"
+        android:shortcutLongLabel="@string/shortcut_check_update_long">
+        <intent
+            android:action="com.pocketcc.mobile.action.CHECK_UPDATE"
+            android:targetClass="com.pocketcc.mobile.MainActivity"
+            android:targetPackage="com.pocketcc.mobile" />
+    </shortcut>
+
+</shortcuts>

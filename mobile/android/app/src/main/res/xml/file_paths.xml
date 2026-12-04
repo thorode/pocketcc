@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自更新只暴露 cache/upd/ 子目录（安装包落 cache/upd/update.apk）；
+     不要改成 path="."，否则整个 cache 目录都可被安装器读取；
+     path 必须指向目录而非文件，否则 FileProvider 会因文件与根路径相同而 substring 越界崩溃。 -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="update_apk" path="upd" />
+</paths>

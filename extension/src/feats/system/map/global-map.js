@@ -19,18 +19,43 @@ import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { game } from '../../../core/game.js';
 import { worldMap, gameData } from '../../../core/game-api.js';
-import { SERVER, cellToGame } from '../../../core/map.js';
+import { bus, EVT } from '../../../core/bus.js';
+import {
+  SERVER,
+  cellToGame,
+  cellToIndex,
+  CMD_GET_WORLD_INFO,
+  CITY_POINT_TYPE,
+} from '../../../core/map.js';
 import { MapOverlay } from './map-overlay.js';
 import { mapStore } from './store.js';
 import { getTerrainBase } from './terrain.js';
 import * as scanner from './scanner.js';
-import { DEFAULTS, FILTER_TREE, SCAN_GRID, classifyPoint, playerPass } from './map-meta.js';
+import { DEFAULTS, FILTER_TREE, SCAN_GRID, normalizeSubs, isSoloEnemy } from './map-meta.js';
+import { MapIntel } from './map-intel.js';
+import {
+  TREASURE_SHIP_POINT_TYPE,
+  decodeShipStartMs,
+  pickShipEntries,
+  int64String,
+} from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=GLOBALMAP） */
 const log = createLog('GLOBALMAP');
 
 /** @type {string} 浮层几何存储键（UID 命名空间下） */
 const GEOM_KEY = 'pocketcc.map.geom';
+/** @type {string} 横竖屏列宽比例存储键（UID 命名空间下） */
+const COL_WIDTH_KEY = 'pocketcc.map.colWidths';
+
+/** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
+const SHIP_STALE_MS = 5 * 60 * 1000;
+
+/** 21380 进入账本保留时长：覆盖 t0→进入 max 442s + 往返余量。 */
+const SHIP_ENTRY_TTL_MS = 10 * 60 * 1000;
+
+/** 139 行军账本保留时长：覆盖单船全生命周期（实测 9~13 分钟）。 */
+const MARCH139_TTL_MS = 15 * 60 * 1000;
 
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
@@ -42,6 +67,10 @@ var installed = false;
 var cfg = Object.assign({}, DEFAULTS, { subs: DEFAULTS.subs.slice() });
 /** @type {number} 当前视角桶服号（0=未知） */
 var lastVk = 0;
+/** @type {Map<number, number[]>} 21380 进入账本：来源服 sid → 进入本区的接收时刻（ms，活动期内滚动）。 */
+var shipEntryLedger = new Map();
+/** @type {Map<string,{arriveMs:number,seenMs:number}>} 139 行军账本：marchId → 到达宝藏点时刻（与 133 飞船 marchId 同源）。 */
+var march139Ledger = new Map();
 /** @type {?number} 可见期视角轮询定时器（ctx 托管句柄；兜底：SERVER_VIEW_CHANGE 常量取不到/事件漏收） */
 var pollTimer = null;
 /** @type {?number} 护盾过滤激活期的实体重建定时器（ctx 托管句柄；每分钟重判跨档） */
@@ -50,17 +79,65 @@ var shieldTimer = null;
 var startBlock = null;
 /** @type {number} 列表刷新节流时戳 */
 var listThrottleT = 0;
+/** @type {?number} 扫描刷新尾批定时器：停止触发后仍补刷最终状态。 */
+var listRefreshTimer = null;
 /** @type {boolean} 是否已成功懒加载过至少一次（未成功前每次开浮层都重试，UID 未到等不算成功） */
 var dataBooted = false;
 /** @type {number} 换桶请求世代号（加载期间又切区时，只认最后一次的结果） */
 var loadSeq = 0;
+/** @type {number} 定位请求世代号（等待在飞 901 期间又点坐标时，只执行最后一次） */
+var locateSeq = 0;
+/** @type {MapIntel|null} 只读详情缓存（630/7571） */
+var intel = null;
+/** @type {?number} B 页是否为当前标签页 */
+var activeTab = 'player';
+/** @type {Array<{ts:number,scan:boolean}>} 本端 901 发包时刻；按应答 reqTime 取最近一条配对 */
+var scanReqLog = [];
+
+function isScanResponse(ev) {
+  if (!scanner.isBusy() || !ev || typeof ev.reqTime !== 'number') return false;
+  let index = -1;
+  for (let i = scanReqLog.length - 1; i >= 0; i--) {
+    if (scanReqLog[i].ts <= ev.reqTime) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return false;
+  const matched = scanReqLog.splice(index, 1)[0];
+  return matched.scan;
+}
+
+/** 当前本服 sid：外来船判定必须用本服号，不能拿视角服号代替。 */
+function selfSid() {
+  return (
+    (worldMap.serverId && worldMap.serverId()) ||
+    (worldMap.selfServerId && worldMap.selfServerId()) ||
+    0
+  );
+}
+
+/** 惰性创建详情补全器；ctxRef 在 install/run 就绪后才可用。 */
+function ensureIntel() {
+  if (intel) return intel;
+  intel = new MapIntel({
+    sendGuarded: (cmd, body, opts) =>
+      ctxRef && ctxRef.net ? ctxRef.net.sendGuarded(cmd, body, opts) : Promise.resolve(null),
+    onChange: () => refreshListThrottled(),
+    onShipGone: (id) => dropGoneShip(id),
+    log,
+  });
+  return intel;
+}
 
 /**
  * 当前视角桶：优先游戏实时视角号（盟决/观战/切区时为被看区），回退在飞扫描服号。
+ * 视角号只认正数：Home 下 getCurServerId 返回 -1（见 core/map.js 实证陷阱），0/-1 均视为未知。
  * @returns {number} 0=未知
  */
 function activeVk() {
-  return (worldMap.viewServerId && worldMap.viewServerId()) || scanner.currentK() || 0;
+  const v = worldMap.viewServerId ? worldMap.viewServerId() : 0;
+  return v > 0 ? v : scanner.currentK() || 0;
 }
 
 /**
@@ -68,7 +145,10 @@ function activeVk() {
  * @returns {number}
  */
 function targetVk() {
-  return activeVk() || (worldMap.serverId && worldMap.serverId()) || 0;
+  const v = activeVk();
+  if (v > 0) return v;
+  const sid = worldMap.serverId ? worldMap.serverId() : 0;
+  return sid > 0 ? sid : 0;
 }
 
 /**
@@ -85,14 +165,6 @@ function refreshBucket(vk) {
     { done: bm.done ? total || 0 : 0, total: total || 0, running },
     `已存 ${n} 点`,
   );
-  if (running) overlay.setStatus(`扫描中 · 已存 ${n} 点`);
-  else if (bm.ts)
-    overlay.setStatus(
-      `区 ${vk || '?'} 数据时间 ` +
-        new Date(bm.ts).toLocaleString() +
-        (mapStore.isFresh(vk || 0, cfg.ttlHours) ? '' : ' · 建议重扫'),
-    );
-  else overlay.setStatus(vk ? '本区尚无数据，点「开始扫描」' : '尚无数据，点「开始扫描」');
 }
 
 /**
@@ -114,14 +186,14 @@ function applyView(vk) {
 }
 
 /**
- * 视角切区：与当前桶不同才动作；在飞扫描先停（扫描目标已不是视角区）。
- * 切区即换桶：先切视图（徽标/状态立刻跟手），再把新区换入内存（旧桶落盘后丢弃）。
+ * 视角切区：与当前桶不同才动作；扫描目标是旧区时先停（串桶守卫会丢弃别桶写入）。
+ * 0/-1 是「视角未知」（Home 下 getCurServerId=-1）：维持当前已载入区，不停扫也不换桶。
  * @param {number} k 新区服号
  */
 function onViewChange(k) {
   const nk = Number(k) || 0;
-  if (nk === lastVk) return;
-  if (scanner.isRunning()) {
+  if (nk <= 0 || nk === lastVk) return;
+  if (scanner.isRunning() && scanner.currentK() !== nk) {
     scanner.stop();
     if (overlay) {
       overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(nk)} 点`);
@@ -129,9 +201,8 @@ function onViewChange(k) {
     }
   }
   applyView(nk);
-  if (overlay) overlay.toast(nk ? '视角切到 区 ' + nk : '视角服号未知，维持当前已载入区的数据');
-  // 服号未知（0）时不去读空桶：继续用已驻留的那片，避免画面突然打空
-  if (dataBooted && nk) ensureBucket(nk);
+  if (overlay) overlay.toast('视角切到 区 ' + nk);
+  if (dataBooted) ensureBucket(nk);
 }
 
 /** 可见期视角轮询（2s）：面板开着时才能看见地图，此刻才需跟随。ctx 托管：pause 自动清兜底 */
@@ -140,7 +211,7 @@ function startVkPoll() {
   pollTimer = ctxRef.setInterval(() => {
     try {
       const vk = activeVk();
-      if (vk && vk !== lastVk) onViewChange(vk);
+      if (vk > 0 && vk !== lastVk) onViewChange(vk);
     } catch (e) {}
   }, 2000);
 }
@@ -169,80 +240,352 @@ function stopShieldTimer() {
   }
 }
 
+/** @type {number} 列表缓存所属桶；切区时必须整桶重建 */
+var listCacheVk = -1;
+/** @type {Map<string,object>} 以 cellIndex 为键的玩家行缓存 */
+var listPlayers = new Map();
+/** @type {Map<string,object>} 以 cellIndex 为键的飞船行缓存 */
+var listShips = new Map();
+
+function listEnv() {
+  return {
+    vk: lastVk || 0,
+    sid: selfSid(),
+    now: Date.now(),
+    selfPid: gameData.myPid(),
+    selfAid: gameData.myAid(),
+    groupPos: gameData.myWorldPos(),
+  };
+}
+
+function playerRow(e, env) {
+  const g = cellToGame(e.cellX, e.cellY);
+  const relation =
+    e.oid && e.oid === env.selfPid
+      ? 'self'
+      : e.aid && env.selfAid && e.aid === env.selfAid
+        ? 'ally'
+        : e.oid
+          ? 'enemy'
+          : 'none';
+  const detail = e.oid ? ensureIntel().player(e.oid) : null;
+  return {
+    id: e.oid != null ? String(e.oid) : '',
+    name: e.oname || '未知玩家',
+    alliance:
+      detail && detail.allianceName
+        ? detail.allianceName
+        : e.atag || (e.aid ? '联盟 ' + e.aid : '无联盟'),
+    aid: e.aid == null ? null : e.aid,
+    level: e.level == null ? null : e.level,
+    basePower: e.power == null ? null : e.power,
+    baseTroops: e.army == null ? null : e.army,
+    shieldEnd: e.shield ? e.shield * 1000 : 0,
+    relation,
+    isWild: !!(e.oid && !e.aid),
+    solo: isSoloEnemy(e, { selfPid: env.selfPid, selfAid: env.selfAid }, env.groupPos),
+    groupDistance:
+      env.groupPos && Number.isFinite(g.x) && Number.isFinite(g.y)
+        ? Math.hypot(g.x - env.groupPos.x, g.y - env.groupPos.y)
+        : 0,
+    cx: e.cellX,
+    cy: e.cellY,
+    gx: g.x,
+    gy: g.y,
+    k: e.k != null ? e.k : env.vk,
+    ts: e.ts || 0,
+  };
+}
+
 /**
- * 刷新右侧坐标列表（仅列表展开时工作）：当前桶实体套用与渲染层同一套图例/归属过滤，
- * 按写入时间新→旧取前 500 条推给 overlay。
+ * 把 7571 名单与 7578 行军详情合并到缓存行：详情应答晚于行创建，扫描期间 publishList 只复用旧行，
+ * 每次发布前重新合并，否则人数/主玩家名/总兵力停在首次生成时的占位值。
+ */
+function applyShipDetail(row) {
+  const detail = ensureIntel().ship(row.id);
+  const ship = detail && detail.detail;
+  const marches = detail && Array.isArray(detail.marches) ? detail.marches : [];
+  if (!ship && !marches.length) return;
+  const byId = new Map();
+  for (const m of marches) if (m && m.id) byId.set(String(m.id), m);
+  const players = ship && Array.isArray(ship.players) ? ship.players : [];
+  const deployments = [];
+  const seen = new Set();
+  for (const p of players) {
+    if (!p || !p.id || seen.has(String(p.id))) continue;
+    seen.add(String(p.id));
+    deployments.push(shipDeployment(p.id, p.name, byId.get(String(p.id))));
+  }
+  for (const m of byId.values()) {
+    if (seen.has(String(m.id))) continue;
+    deployments.push(shipDeployment(m.id, m.name, m));
+  }
+  if (ship && ship.mainName) row.name = ship.mainName + '的飞船';
+  row.deployments = deployments;
+  // 队伍总兵力口径同游戏 PabTeamMarchItem：所有成员 maxArmyPower 之和。
+  row.troopsTotal = deployments.reduce((sum, p) => sum + (Number(p.troops) || 0), 0);
+  const members = Math.max(
+    Number(ship && ship.memberCount) || 0,
+    Number(ship && ship.marchSize) || 0,
+    players.length,
+    row.membersKnown ? row.members || 0 : 0,
+  );
+  if (members > 0) {
+    row.members = members;
+    row.membersKnown = true;
+  }
+}
+
+/** 成员行：7571 只省昵称，7578（type=1）补战力/兵力/等级。 */
+function shipDeployment(id, name, march) {
+  return {
+    id,
+    name: String(name || (march && march.name) || ''),
+    power: Number(march && march.power) || 0,
+    troops: Number(march && march.troops) || 0,
+    level: Number(march && march.level) || 0,
+  };
+}
+
+/**
+ * 把两个时间账本绑定到行：139 行军 marchId 与 133 飞船同源，但外来船仅约 1/3 有条目、其中约 1/9 带有效
+ * marchArrive（零值条目视为未下发，回退 21380）；21380 账本用雪花 t0 过滤出全部候选进入时刻
+ * （同 sid 15 分钟内可能有多艘，候选 >1 条由界面并列展示多个预估）。
+ * 每次发布前重算（推送晚于建行）。
+ * @param {object} row shipRow 产物（需已带 id/departAt/fSid）
+ */
+function applyShipEntry(row) {
+  const hit = row.id ? march139Ledger.get(String(row.id)) : null;
+  row.arriveTs = hit && Date.now() - hit.seenMs <= MARCH139_TTL_MS ? Number(hit.arriveMs) || 0 : 0;
+  const sid = Number(row.fSid) || 0;
+  const entries = sid ? shipEntryLedger.get(sid) : null;
+  row.entryTsList = pickShipEntries(entries, Number(row.departAt) || 0);
+}
+
+/**
+ * 从 901 应答收集 marchType=139 的到达时刻。marchId 与 133 飞船 extData.marchId 同源（本服船 42/43 带全量时间；
+ * 外来船实测 12/35 有条目、仅 4/35 带有效 marchArrive）——零值条目跳过，船只自动回退 21380 账本。
+ * 扫描小块的 marchList 可能为空，故只增不清，按 seenMs 老化。
+ * @param {*} data 901 应答业务体
+ */
+function ingestMarchList(data) {
+  const list = data && Array.isArray(data.marchList) ? data.marchList : null;
+  if (!list || !list.length) return;
+  const now = Date.now();
+  for (const m of list) {
+    if (!m || Number(m.marchType) !== 139) continue;
+    const id = int64String(m.marchId);
+    const arrive = Number(m.marchArrive) || 0;
+    if (!id || !arrive) continue;
+    march139Ledger.set(id, { arriveMs: arrive * 1000, seenMs: now });
+  }
+  for (const [id, v] of march139Ledger) {
+    if (now - v.seenMs > MARCH139_TTL_MS) march139Ledger.delete(id);
+  }
+}
+
+/**
+ * 记一条 21380 进入事件（同 sid 允许多条，滚动过期）；返回是否首次记录。
+ * @param {number} sid 来源服
+ * @param {number} ts 接收时刻（ms）
+ */
+function recordShipEntry(sid, ts) {
+  const key = Number(sid) || 0;
+  const at = Number(ts) || Date.now();
+  if (!key) return false;
+  let list = shipEntryLedger.get(key);
+  if (!list) {
+    list = [];
+    shipEntryLedger.set(key, list);
+  }
+  if (list.length && list[list.length - 1] === at) return false;
+  list.push(at);
+  const floor = at - SHIP_ENTRY_TTL_MS;
+  while (list.length && list[0] < floor) list.shift();
+  return true;
+}
+
+function shipRow(e, env) {
+  const ext = e.ext || {};
+  const fromSid = Number(ext.fSid) || 0;
+  const id = String(ext.marchId || '');
+  const startMs = decodeShipStartMs(id);
+  if (!env.sid || Number(e.k) !== env.sid || !fromSid || fromSid === env.sid || !id || !startMs)
+    return null;
+  // 服务器已权威宣告不存在的船：即便 901 快照里还有，也不再建行/查询。
+  if (ensureIntel().isGone(id)) return null;
+  // 901 已不再推送的船（活动结束/已消失）不进列表：详情查询只会拿到业务拒绝。
+  if (e.ts && env.now - e.ts > SHIP_STALE_MS) return null;
+  const g = cellToGame(e.cellX, e.cellY);
+  const extMarchSize = Number(ext.marchSize) || 0;
+  const row = {
+    id,
+    name: '飞船 ' + id.slice(-6),
+    members: extMarchSize,
+    membersKnown: extMarchSize > 0,
+    maxMembers: 5,
+    departAt: startMs,
+    entryTsList: [],
+    arriveTs: 0,
+    deployments: [],
+    troopsTotal: 0,
+    cx: e.cellX,
+    cy: e.cellY,
+    gx: g.x,
+    gy: g.y,
+    k: e.k != null ? e.k : env.vk,
+    fSid: fromSid,
+    hideEndMs: ext.hideEndTime ? ext.hideEndTime * 1000 : 0,
+    ts: e.ts || 0,
+  };
+  applyShipEntry(row);
+  applyShipDetail(row);
+  return row;
+}
+
+function cacheEntity(e, env) {
+  const key = String(e.cellIndex);
+  listPlayers.delete(key);
+  listShips.delete(key);
+  if (e.pointType === CITY_POINT_TYPE) {
+    listPlayers.set(key, playerRow(e, env));
+    return;
+  }
+  if (e.pointType !== TREASURE_SHIP_POINT_TYPE) return;
+  const row = shipRow(e, env);
+  if (row) listShips.set(key, row);
+}
+
+function ensureListCache(vk) {
+  if (listCacheVk === vk) return;
+  listCacheVk = vk;
+  listPlayers.clear();
+  listShips.clear();
+}
+
+/** 只发布缓存；扫描中不再逐块转换整桶实体。飞船隐身结束仍按当前时间轻量裁剪。 */
+function publishList(env) {
+  env = env || listEnv();
+  ensureListCache(env.vk);
+  const ships = [];
+  for (const [key, row] of listShips) {
+    // 缓存行不随扫描刷新：实时用实体最后更新时间判活，避免对已消失的船反复查详情。
+    const ev = mapStore.pointAt(Number(row.k) || env.vk, row.cx, row.cy);
+    if (!ev || (ev.ts && env.now - ev.ts > SHIP_STALE_MS)) {
+      listShips.delete(key);
+      continue;
+    }
+    // 7571 已判死但尚未从缓存删干净的残行（扫描/切区竞态）：不再展示也不再查询。
+    if (ensureIntel().isGone(row.id)) {
+      listShips.delete(key);
+      continue;
+    }
+    row.ts = ev.ts;
+    if (row.hideEndMs && row.hideEndMs < env.now - 30000) {
+      listShips.delete(key);
+      continue;
+    }
+    applyShipEntry(row);
+    applyShipDetail(row);
+    ships.push(row);
+  }
+  const players = Array.from(listPlayers.values());
+  const visible = overlay.renderTables(players, ships, {
+    playerTotal: players.length,
+    shipTotal: ships.length,
+    selfSid: env.sid,
+  });
+  ensureIntel().ensurePlayers(visible.players);
+  if (activeTab === 'ship') ensureIntel().ensureShips(visible.ships, env.sid);
+}
+
+/**
+ * 7571 权威判定飞船已不存在：即时从列表与本地桶收口，画布/表格不再展示幽灵点位。
+ * 本会话的停查由 MapIntel._gone 负责；这里只清本地视图与实体，不改游戏态。
+ * @param {string} id 飞船 marchId（雪花字符串）
+ */
+function dropGoneShip(id) {
+  const sid = String(id || '');
+  if (!sid) return;
+  let removed = 0;
+  for (const e of mapStore.entities.values()) {
+    if (e.pointType !== TREASURE_SHIP_POINT_TYPE) continue;
+    if (String((e.ext && e.ext.marchId) || '') !== sid) continue;
+    if (mapStore.removePoint(e.vk != null ? e.vk : lastVk || 0, e.cellX, e.cellY)) removed++;
+  }
+  for (const [key, row] of listShips) {
+    if (String(row.id) === sid) listShips.delete(key);
+  }
+  if (overlay && overlay.view) overlay.view.markEntitiesDirty();
+  Promise.resolve(mapStore.persist()).catch(() => {});
+  refreshListThrottled();
+  log.info('ship gone. id=%s removed=%d', sid, removed);
+}
+
+/**
+ * 刷新 A/B 两张表。地图图例筛选只影响画布，不侵入表格自己的搜索/筛选状态。
+ * A：玩家城池；B：外来本区 133 飞船（157 海上夺船不混入）。
+ * 夺宝数据只随主动扫描/游戏自身 901 应答更新，不做定时轮询。
  */
 function refreshList() {
   if (!overlay || !overlay.isListOpen() || !overlay.view) return;
-  const view = overlay.view;
-  const vk = lastVk || 0;
-  const subs = view.enabledSubs;
-  const cx1 = classifyCtx();
-  const ownerMode = view.ownerMode;
-  const shieldMode = view.shieldMode;
-  const shieldMs = view.shieldMs;
-  const levelMin = view.levelMin;
-  const now = Date.now();
-  const out = [];
-  let total = 0;
+  const env = listEnv();
+  ensureListCache(env.vk);
+  listPlayers.clear();
+  listShips.clear();
   for (const e of mapStore.entities.values()) {
     const evk = e.vk != null ? e.vk : e.k != null ? e.k : 0;
-    if (vk && evk !== vk) continue;
-    if (!playerPass(e, { shieldMode, shieldMs, levelMin }, now)) continue; // 玩家筛选：护盾有/无+剩余上限 & 等级≥（未开启全放）
-    const sub = classifyPoint(e, cx1);
-    let color, label;
-    if (sub) {
-      if (subs && !subs.has(sub.key)) continue;
-      color = sub.color;
-      label = sub.label;
-    } else {
-      if (!view.showOther) continue;
-      color = '#8a93a6';
-      label = '类型 ' + e.pointType;
-    }
-    if (ownerMode !== 'all') {
-      // 与 render._rebuildEntities 同一套归属判定
-      const owned = e.oid != null && e.oid !== 0;
-      let cls;
-      if (owned && e.oid === view.selfPid) cls = 'self';
-      else if (e.aid != null && view.selfAid && e.aid === view.selfAid) cls = 'ally';
-      else if (owned) cls = 'enemy';
-      else cls = 'none';
-      if (cls !== ownerMode) continue;
-    }
-    total++;
-    // 侧边栏坐标须与游戏内显示/跳转落点一致：store 存的是折叠 cell 号（cellX=gameX/2），
-    // 展示与检索换算回 game 号（nav.flyTo 口径），跳转仍按 cell 走 jumpToCell（内部再 cellToGame）。
-    const g = cellToGame(e.cellX, e.cellY);
-    out.push({
-      cx: e.cellX,
-      cy: e.cellY,
-      gx: g.x,
-      gy: g.y,
-      k: e.k != null ? e.k : vk,
-      color,
-      name: e.oname || label,
-      sub: label,
-      cross: !!(vk && e.k != null && e.k !== vk),
-      ts: e.ts || 0,
-      pt: e.pointType,
-      shield: e.shield || 0,
-      lv: e.level == null ? null : e.level,
-      power: e.power == null ? null : e.power,
-      army: e.army == null ? null : e.army,
-    });
+    if (env.vk && evk !== env.vk) continue;
+    // 类型过滤先于坐标换算：无关点不再逐点创建坐标对象。
+    if (e.pointType !== CITY_POINT_TYPE && e.pointType !== TREASURE_SHIP_POINT_TYPE) continue;
+    cacheEntity(e, env);
   }
-  out.sort((a, b) => b.ts - a.ts || a.cx - b.cx || a.cy - b.cy);
-  overlay.renderList(out.slice(0, 500), total);
+  publishList(env);
 }
 
-/** 扫描推进中的节流版（≥600ms 一次，避免逐块重建列表 DOM） */
+/** 扫描块收手后只替换该矩形内的行缓存，覆盖格约 4.5k，与整桶长度无关。 */
+function refreshListBlock(b) {
+  if (!overlay || !overlay.isListOpen() || !overlay.view) return;
+  const env = listEnv();
+  ensureListCache(env.vk);
+  const x0 = Math.max(0, Math.floor(b.cx0));
+  const x1 = Math.min(mapStore.meta.cols, Math.ceil(b.cx0 + b.cw));
+  const y0 = Math.max(0, Math.floor(b.cy0));
+  const y1 = Math.min(mapStore.meta.rows, Math.ceil(b.cy0 + b.ch));
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const key = String(cellToIndex(x, y, mapStore.meta.cols));
+      listPlayers.delete(key);
+      listShips.delete(key);
+    }
+  }
+  for (const e of mapStore.entitiesInRange(env.vk, b.cx0, b.cy0, b.cw, b.ch)) cacheEntity(e, env);
+  refreshListThrottled();
+}
+
+/** 扫描推进中的节流版：最快 750ms 一次，停止触发后补刷最后一批。 */
 function refreshListThrottled() {
+  const flush = () => (scanner.isRunning() ? publishList() : refreshList());
   const now = Date.now();
-  if (now - listThrottleT < 600) return;
+  const wait = 750 - (now - listThrottleT);
+  if (wait > 0) {
+    if (!listRefreshTimer)
+      listRefreshTimer = setTimeout(() => {
+        listRefreshTimer = null;
+        flush();
+      }, wait);
+    return;
+  }
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
   listThrottleT = now;
-  refreshList();
+  flush();
+}
+
+/** 取消尚未发出的列表尾批（完成/暂停已有同步刷新，避免重复重建）。 */
+function cancelListRefresh() {
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
 }
 
 /**
@@ -276,7 +619,6 @@ function buildTerrainBase() {
 function ensureBucket(vk) {
   const bvk = vk | 0;
   const seq = ++loadSeq;
-  if (overlay) overlay.setStatus(`正在载入 ${bvk ? '区 ' + bvk : '本区'} 数据…`);
   return mapStore
     .useBucket(bvk)
     .then(() => {
@@ -291,7 +633,7 @@ function ensureBucket(vk) {
     })
     .catch((err) => {
       log.warn('bucket load failed: %s', err && err.message);
-      if (seq === loadSeq && overlay) overlay.setStatus('数据载入失败（重开浮层可重试）');
+      if (seq === loadSeq && overlay) overlay.toast('数据载入失败，请重试');
     });
 }
 
@@ -303,6 +645,13 @@ function ensureBucket(vk) {
  */
 async function clearAllBuckets() {
   if (scanner.isRunning()) scanner.stop();
+  // 停扫只阻止下一块；等最后一块 901 完成归并/清扫，否则迟到应答会在清盘后重新写回。
+  await scanner.whenIdle();
+  if (listRefreshTimer) {
+    clearTimeout(listRefreshTimer);
+    listRefreshTimer = null;
+  }
+  scanReqLog.length = 0;
   const bk = mapStore.meta.buckets;
   const zones = Object.keys(bk).length;
   const total = Object.keys(bk).reduce((a, k) => a + (bk[k].count | 0), 0);
@@ -334,6 +683,7 @@ function startScan() {
     ensureBucket(vk);
     return;
   }
+  scanReqLog.length = 0;
   const started = scanner.start(
     ctxRef,
     Object.assign({}, cfg, { k: vk, startBlock: startBlock || undefined }),
@@ -345,8 +695,7 @@ function startScan() {
         // 注意：不在此处 markEntitiesDirty——数据已入库但由扫波前跨块边线时才释放显示（render 内部驱动），避免波还没扫到数据就现身
         if (view) view.setCurrentBlock(b.cx0, b.cy0, b.cw, b.ch, b.i, b.j);
         overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-        overlay.setStatus(`扫描中 · 已存 ${n} 点`);
-        refreshListThrottled();
+        refreshListBlock(b);
       },
       onProgress: () => {
         if (overlay)
@@ -354,9 +703,9 @@ function startScan() {
       },
       onDone: () => {
         if (!overlay) return;
+        cancelListRefresh();
         refreshBucket(scanner.currentK() || lastVk);
         overlay.toast('全图扫描完成');
-        if (overlay) overlay.setStatus('扫描完成 ' + new Date().toLocaleString());
         refreshList();
       },
     },
@@ -371,6 +720,39 @@ function startScan() {
   }
 }
 
+/**
+ * 定位：扫描中不停扫（只有用户点「停止扫描」才停），只等当前在飞块收手再跳，
+ * 避免跳转与 901 应答并发刷新 TileInfo；跳转后下一块到来前有 dwell 间隔，不耽误用户点开城堡。
+ * 保留原生 MOVE_TO（click:false）：仍只定位，由用户再点城堡，不改变既有交互。
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number|null} k
+ * @param {boolean} recenter 列表定位是否同步重置浮层地图中心
+ * @returns {Promise<void>}
+ */
+async function locateCell(cx, cy, k, recenter) {
+  const seq = ++locateSeq;
+  const view = overlay && overlay.view;
+  if (!view) return;
+  const wasScanning = scanner.isRunning();
+  const waited = wasScanning || scanner.isBusy();
+  if (waited) await scanner.whenIdle();
+  // 等待期间再次点坐标、离开世界态或浮层被销毁：放弃旧定位，避免迟到跳转。
+  if (seq !== locateSeq || !overlay || overlay.view !== view) return;
+  if (waited && (!ctxRef || !ctxRef.alive())) return;
+  const r = view.jumpToCell(cx, cy, k || null, null);
+  if (r.ok && recenter) view.recenter(cx, cy);
+  // 文案按落地时刻的真实扫描态：等待期间用户可能已手动停扫
+  const stillScanning = scanner.isRunning();
+  overlay.toast(
+    r.ok
+      ? `${stillScanning ? '已定位 · 扫描继续' : '已跳转'} (${cx},${cy})`
+      : r.err === 'unavailable'
+        ? '导航不可用（请先进入世界地图）'
+        : '跳转失败',
+  );
+}
+
 /** handlers 回调面（overlay → 业务动作） */
 function makeHandlers() {
   return {
@@ -380,7 +762,6 @@ function makeHandlers() {
       if (overlay) {
         const n = mapStore.size(scanner.currentK() || lastVk);
         overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-        overlay.setStatus(`已停 · 已存 ${n} 点`);
       }
     },
     onFilterChange: (f) => {
@@ -427,9 +808,7 @@ function makeHandlers() {
       const vk = lastVk || activeVk();
       const e = vk ? mapStore.pointAt(vk, cx, cy) : null;
       const k = (e && e.k) || vk || 0;
-      const r = overlay.view.jumpToCell(cx, cy, k || null, null);
-      if (!r.ok)
-        overlay.toast(r.err === 'unavailable' ? '导航不可用（请先进入世界地图）' : '跳转失败');
+      locateCell(cx, cy, k || null, false);
     },
     onCellContext: (i, j) => {
       // 再右键同一块 = 取消选择；选中只影响下一次 startScan（在飞队列不变）
@@ -449,16 +828,12 @@ function makeHandlers() {
         );
     },
     onListPick: (cx, cy, k) => {
-      if (!overlay || !overlay.view) return;
-      const r = overlay.view.jumpToCell(cx, cy, k || null, null);
-      overlay.view.recenter(cx, cy);
-      overlay.toast(
-        r.ok
-          ? `已跳转 (${cx},${cy})`
-          : r.err === 'unavailable'
-            ? '导航不可用（请先进入世界地图）'
-            : '跳转失败',
-      );
+      locateCell(cx, cy, k || null, true);
+    },
+    onTabChange: (tab) => {
+      activeTab = tab === 'ship' ? 'ship' : 'player';
+      if (scanner.isRunning()) publishList();
+      else refreshList();
     },
     onVisibleChange: (visible) => {
       if (visible) {
@@ -480,6 +855,11 @@ function makeHandlers() {
     onGeomChange: (geom) => {
       try {
         Promise.resolve(storage.set(GEOM_KEY, geom)).catch(() => {});
+      } catch (e) {}
+    },
+    onColWidthsChange: (ratios) => {
+      try {
+        Promise.resolve(storage.set(COL_WIDTH_KEY, ratios)).catch(() => {});
       } catch (e) {}
     },
   };
@@ -534,6 +914,13 @@ function install(ctx) {
       if (g && overlay) overlay.setGeom(g);
     })
     .catch(() => {});
+  // 列宽比例存档：横屏/竖屏各一套；读不到就用内置默认比例，不影响首开
+  storage
+    .get(COL_WIDTH_KEY)
+    .then((r) => {
+      if (r && overlay) overlay.setColWidths(r);
+    })
+    .catch(() => {});
   installed = true;
   log.info('global map installed (Ctrl+M).');
   return true;
@@ -554,7 +941,7 @@ function configure(partial) {
   // 块尺寸不再可配：网格为定标固定格（SCAN_GRID，按 901 回点窗标定）；viewLevel 锁 1，忽略面板传入
   if (typeof partial.showMarch === 'boolean') cfg.showMarch = partial.showMarch;
   if (typeof partial.showOther === 'boolean') cfg.showOther = partial.showOther;
-  if (Array.isArray(partial.subs)) cfg.subs = partial.subs.slice();
+  if (Array.isArray(partial.subs)) cfg.subs = normalizeSubs(partial.subs);
   if (Array.isArray(partial.subs) || typeof partial.showOther === 'boolean') {
     if (overlay) overlay.setSubs(cfg.subs);
     if (overlay && overlay.view) {
@@ -572,6 +959,37 @@ function configure(partial) {
 function run(ctx) {
   ctxRef = ctx;
   buildTerrainBase();
+  ctx.on.req(CMD_GET_WORLD_INFO, (ev) => {
+    if (!scanner.isBusy() || !ev || typeof ev.ts !== 'number') return;
+    scanReqLog.push({ ts: ev.ts, scan: scanner.isCurrentRequest(ev.data) });
+    if (scanReqLog.length > 64) scanReqLog.shift();
+  });
+  ctx.on.resp(CMD_GET_WORLD_INFO, (ev) => {
+    // 139 行军先入账：扫描块应答也要收（与 isScanResponse 归并路径互补），命中即秒级到达时刻。
+    ingestMarchList(ev && ev.data);
+    // 扫描请求由 scanner 的 sendGuarded 回调统一归并；此处再吃一次会重复解析/提取扩展并刷新整表。
+    if (isScanResponse(ev)) return;
+    const vk = lastVk || targetVk();
+    if (!vk) return;
+    // 游戏自发 901 只吃增量；扫描器已在应答路径入全量，避免双写。
+    if (scanner.ingestWorldInfo(ev && ev.data, vk, 0, false) && overlay && overlay.view)
+      overlay.view.markEntitiesDirty();
+    refreshListThrottled();
+  });
+  ctx.on.push(21380, (ev) => {
+    // 进入事件记入账本（轮次锚点）；推送只提示不自动发 901，用户点「开始扫描」再主动采集。
+    const sid =
+      Number(ev && ev.data && ev.data.crossTreasureCrossIn && ev.data.crossTreasureCrossIn.sid) ||
+      0;
+    const ts = Number(ev && ev.ts) || Date.now();
+    if (recordShipEntry(sid, ts)) {
+      for (const row of listShips.values()) applyShipEntry(row);
+      refreshListThrottled();
+    }
+    if (overlay && activeTab === 'ship') {
+      overlay.toast('检测到新的夺宝飞船汇入，请点击「开始扫描」更新');
+    }
+  });
 }
 
 /**
@@ -582,6 +1000,11 @@ function run(ctx) {
 function pause() {
   stopVkPoll();
   stopShieldTimer();
+  cancelListRefresh();
+  scanReqLog.length = 0;
+  shipEntryLedger = new Map();
+  march139Ledger = new Map();
+  if (intel) intel.reset();
 }
 
 reactor.register({
@@ -637,6 +1060,15 @@ reactor.register({
   },
   places: ['world'],
   install: install,
+  // 手机无快捷键：面板行内「唤出」按钮（core/ui 面板级委托调用）——开浮层并像点空白处一样收起面板
+  panelOpen: function () {
+    if (!overlay) {
+      log.debug('panelOpen skipped: overlay not installed (feature disabled?)');
+      return;
+    }
+    overlay.toggle();
+    bus.emit(EVT.PANEL_CLOSE);
+  },
   configure: configure,
   run: run,
   pause: pause,

@@ -207,7 +207,7 @@ reactor.register({
       label: '采集规则',
       type: 'minerules',
       section: '筛选',
-      hint: '每条精确匹配：矿种（必选）+ 等级 + 星级（等级/星级可选「不限」）；不添加规则=不采，每条需勾选后才生效',
+      hint: '每条精确匹配：矿种（必选）+ 等级 + 星级（等级/星级可选「不限」）；不添加规则=不采，行存在即生效',
       options: function () {
         var specs = gameData.mineSpecs();
         var list = [];

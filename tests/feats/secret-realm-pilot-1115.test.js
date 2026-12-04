@@ -218,6 +218,25 @@ test('E 判据边界：right 回退(换对手)不判输；回合回退复位连�
   assert.equal(lostLogs(c.logs).length, 0, '异点推送是新遭遇的首笔，不跨点判输');
 });
 
+test('E 同回合回填 0 不覆盖上一回合终值（1129 第三场）：1-1 是赢，不误判连输第 2 场', () => {
+  const { eng, logs } = mkEngine();
+  eng.onPvpInfo(pvpEv(355, 213, 1, 0, 0)); // 开场
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 1)); // 第 1 回合输：streak=1
+  assert.equal(lostLogs(logs).length, 0);
+  // 第 2 回合打到只剩 1 人时，同回合中间推送把胜场回填 0-0
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 0));
+  eng.onPvpInfo(pvpEv(355, 213, 2, 0, 0));
+  // 第 3 回合首推带第 2 回合终值 1-1：己方赢 → 清零，而不是「对手 0→1」的第二输
+  eng.onPvpInfo(pvpEv(355, 213, 3, 1, 1));
+  assert.equal(lostLogs(logs).length, 0, '回填 0 不得把 1-1 的赢局误判为连输第 2 场');
+  // 赢局后的同回合回填也不得把基准打回 0：真连输两场仍要触发
+  eng.onPvpInfo(pvpEv(355, 213, 3, 0, 0));
+  eng.onPvpInfo(pvpEv(355, 213, 4, 1, 2)); // 输 1
+  assert.equal(lostLogs(logs).length, 0);
+  eng.onPvpInfo(pvpEv(355, 213, 5, 1, 3)); // 输 2 → 逃
+  assert.equal(lostLogs(logs).length, 1);
+});
+
 test('E 本场只逃一次 + isEnd 复位：逃过后连输不再逃；isEnd 后新遭遇可再逃（平铺载荷兼容）', () => {
   const { eng, logs } = mkEngine();
   eng.onPvpInfo(pvpEv(92, 170, 1, 0, 0));
@@ -362,7 +381,7 @@ test('C1 低保系统默认闸契约：#tick 前置闸先于补货动作；停�
   assert.ok(src.includes('this.#floorGot = false'), '「买到」位按场复位在位');
 });
 
-test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删除，抓宠合并 drivePetLevel select + v2 migrate', () => {
+test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删除，抓宠合并 drivePetLevel select + v3 migrate', () => {
   const src = readFileSync(path.join(featDir, 'index.js'), 'utf8');
   // 低保是系统默认行为：面板/defaults/归一链不得再有任何开关痕迹
   assert.ok(!src.includes('driveBeastBoxFirst'), '面板/defaults/归一链不得再有低保开关');
@@ -403,8 +422,8 @@ test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删
   assert.ok(src.includes("label: '不抓宠'"), 'select 含不抓宠档');
   assert.ok(src.includes("label: '至少4星'"), 'select 含至少4星档');
   assert.ok(src.includes('drivePetLevel: 4'), 'defaults 抓宠等级缺省 4');
-  assert.ok(src.includes('version: 2'), '配置版本 v2');
-  assert.ok(src.includes('migrate: function (c, from)'), 'v2 migrate 在位（旧档保留抓宠意图）');
+  assert.ok(src.includes('version: 3'), '配置版本 v3');
+  assert.ok(src.includes('migrate: function (c, from)'), 'v3 migrate 在位（旧档保留抓宠意图）');
   // 拿满自动离场废弃：leave.js 删除；侦察改派生闸（drive.enabled && petLevel>0，无面板开关）
   assert.ok(!existsSync(path.join(featDir, 'leave.js')), 'leave.js 已删除（拿满自动离场废弃）');
   const scout = readFileSync(path.join(featDir, 'scout.js'), 'utf8');

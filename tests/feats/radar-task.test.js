@@ -55,26 +55,14 @@ const {
   RALLY_WAIT_TIME,
 } = mod;
 
-test('normalize：四开关缺省视为 true（旧存档缺键不误关），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界', () => {
-  const d = normalize({});
-  assert.equal(d.doDaily, true);
-  assert.equal(d.doEvents, true);
-  assert.equal(d.doMarch, true);
-  assert.equal(d.doDefend, true);
-  assert.equal(d.preset, 0);
+test('normalize：只产出 {preset, minStamina}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界', () => {
+  assert.deepEqual(normalize({}), { preset: 0, minStamina: 0 });
 
-  assert.deepEqual(normalize({ doDaily: false, doEvents: false, doMarch: false, preset: '5' }), {
-    doDaily: false,
-    doEvents: false,
-    doMarch: false,
-    doDefend: true,
-    preset: 5,
-    minStamina: 0,
-  });
-  // 雷达防御开关与其余三者同构：只有显式 false 才关（缺键/null/0 等一律视为开，旧存档不会误关）
-  assert.equal(normalize({ doDefend: false }).doDefend, false);
-  assert.equal(normalize({ doDefend: true }).doDefend, true);
-  assert.equal(normalize({ doDefend: null }).doDefend, true);
+  // 旧存档里的四个开关字段不再回传（UI 已无开关，残留值不参与决策）
+  assert.deepEqual(
+    normalize({ doDaily: false, doEvents: false, doMarch: false, doDefend: false, preset: '5' }),
+    { preset: 5, minStamina: 0 },
+  );
   // 越界/非数一律 0（防把非法值当预设号发给 Battle）
   assert.equal(normalize({ preset: 9 }).preset, 0);
   assert.equal(normalize({ preset: 0 }).preset, 0);
@@ -266,8 +254,8 @@ function task(o) {
   };
 }
 
-test('pickCandidate：状态/开关/类型三重筛选 + 闸门归因 + 单飞锁持有者跳过', () => {
-  const full = { doDaily: true, doEvents: true, doMarch: true, preset: 3 };
+test('pickCandidate：状态/类型二重筛选 + 闸门归因 + 单飞锁持有者跳过', () => {
+  const full = { preset: 3 };
   const resolve = (t) => ({ type: TASK_TYPES[t.taskId] || 0, quality: 0 });
   const all = [
     task({ id: 'fin', taskId: 10004, state: ST_FINISH }), // 已完成：不该再被执行
@@ -297,31 +285,13 @@ test('pickCandidate：状态/开关/类型三重筛选 + 闸门归因 + 单飞�
   assert.ok(seenIds.length > 0 && seenIds.every((x) => typeof x === 'string'));
   assert.deepEqual([...new Set(seenIds)].sort(), ['daily', 'ev'].sort());
 
-  // doDaily 关 → 跳过三连环，选普通任务（带兵单打）
-  dec = pickCandidate(all, { ...full, doDaily: false }, resolve, null);
-  assert.equal(dec.pick.task.id, 'ev');
-  assert.equal(dec.pick.type, 201);
-
-  // doEvents 关 → 只剩三连环
-  dec = pickCandidate(all, { ...full, doEvents: false }, resolve, null);
-  assert.equal(dec.pick.task.id, 'daily');
-
   // 单飞锁持有者跳过（一次只执行一个任务）
   dec = pickCandidate(all, full, resolve, 'daily');
   assert.equal(dec.pick.task.id, 'ev');
 
-  // doMarch 关：带兵型不做，零部队型仍做（state=0 的 start 不派兵，仍可选）
-  dec = pickCandidate(all, { ...full, doMarch: false }, resolve, null);
-  assert.equal(dec.pick.task.id, 'daily');
-
   // 派兵型只剩带兵任务且未配预设 → gated 归因（no-preset），不静默 idle
   const onlyMarch = [task({ id: 'ev', taskId: 10004, state: 1 })];
-  dec = pickCandidate(
-    onlyMarch,
-    { doDaily: true, doEvents: true, doMarch: true, preset: 0 },
-    resolve,
-    null,
-  );
+  dec = pickCandidate(onlyMarch, { preset: 0 }, resolve, null);
   assert.equal(dec.pick, null);
   assert.equal(dec.gated, true);
 
@@ -363,14 +333,10 @@ test('pickCandidate：状态/开关/类型三重筛选 + 闸门归因 + 单飞�
 test('pickCandidate：211 求援在 state=3 才可选（state=1 时等游戏推进），零部队不受 preset 闸门', () => {
   const resolve = (t) => ({ type: TASK_TYPES[t.taskId] || 0, quality: 0 });
   const help = [task({ id: 'h', taskId: 40001, state: 1 })];
-  assert.equal(
-    pickCandidate(help, { doDaily: true, doEvents: true, doMarch: true, preset: 0 }, resolve, null)
-      .pick,
-    null,
-  );
+  assert.equal(pickCandidate(help, { preset: 0 }, resolve, null).pick, null);
   const picked = pickCandidate(
     [task({ id: 'h', taskId: 40001, state: 3 })],
-    { doDaily: true, doEvents: true, doMarch: false, preset: 0 },
+    { preset: 0 },
     resolve,
     null,
   ).pick;
@@ -470,7 +436,7 @@ test('pickCandidate：当日拉黑的实例不再被选中，也不被归因成 
     endTime: 0,
   });
   const all = [mk('blacked', 5), mk('fresh', 4)];
-  const mcfg = { doDaily: true, doEvents: true, doMarch: false, preset: 0 };
+  const mcfg = { preset: 0 };
   const resolve = (t) => (t.taskId === 10003 ? { type: 205, quality: 0 } : { type: 0, quality: 0 });
 
   // 不传黑名单：day_group_id 降序应选中 'blacked'（复现当时它恒排最前卡住全局的形态）
@@ -507,19 +473,18 @@ test('normalizeDeBeginTime：秒级 epoch 不走 `|0`（超 Int32 不截断）�
   }
 });
 
-test('defenseGate：八分支逐条钉住（开关/触发/幂等/满格/拒阈/读数/战力）+ fail-closed 优先级', () => {
+test('defenseGate：七分支逐条钉住（触发/幂等/满格/拒阈/读数/战力）+ fail-closed 优先级', () => {
   assert.equal(CMD_DEFEND, 3515, '协议号锁死：RequestId.RadarDefend');
   assert.equal(SIGN_MAX, 5, '满格值锁死：radar_help_4017 击退即顶满');
 
   const g = (o) => defenseGate({ ...gateBase(), ...o });
 
-  // 基线：真人录制那一刻的态（开关开、有触发、sign=4 未满、幂等未记、战力达标）
+  // 基线：真人录制那一刻的态（有触发、sign=4 未满、幂等未记、战力达标）
   assert.deepEqual(g(), { fire: true, reason: 'fire' });
   // 与竞品 B 的口径差异：它另加 `radarSignNum <= 3` 是给 3517 免费增强留位；
   //   本 feat 不做 3517，sign=4 仍应放行（击退本身就把功率顶满，早做晚做都是净收益）
   assert.equal(g({ sign: 4 }).fire, true);
 
-  assert.deepEqual(g({ open: false }), { fire: false, reason: 'off' });
   assert.deepEqual(g({ deBeginTime: 0 }), { fire: false, reason: 'no-trigger' });
   assert.deepEqual(g({ deBeginTime: -1 }), { fire: false, reason: 'no-trigger' });
   assert.deepEqual(g({ deBeginTime: NaN }), { fire: false, reason: 'no-trigger' });
@@ -555,21 +520,19 @@ test('defenseGate：八分支逐条钉住（开关/触发/幂等/满格/拒阈/�
     '等于门槛即达标',
   );
 
-  // 短路次序：开关在一切之前；幂等先于满格/拒阈/读数（避开用无效读数抢占归因）
-  assert.equal(g({ open: false, deBeginTime: 0 }).reason, 'off');
+  // 短路次序：触发/幂等先于满格/拒阈/读数（避开用无效读数抢占归因）
   assert.equal(g({ deBeginTime: 0, sign: 9 }).reason, 'no-trigger');
   assert.equal(g({ handled: 1793896015, sign: 9 }).reason, 'handled');
   assert.equal(g({ sign: 9, power: null }).reason, 'full');
   assert.equal(g({ rejects: 2, power: null }).reason, 'reject-limit');
   // 快照字段缺失（调用侧漏传）不得抛穿 cycle
   assert.doesNotThrow(() => defenseGate({}));
-  assert.equal(defenseGate({}).reason, 'off');
+  assert.equal(defenseGate({}).reason, 'no-trigger');
 });
 
 /** 造防御闸快照（缺省即「可击退」基线，用例只覆写要验证的那一格） */
 function gateBase() {
   return {
-    open: true,
     deBeginTime: 1793896015,
     sign: 4,
     maxSign: SIGN_MAX,
@@ -651,7 +614,7 @@ test('pickCandidate：opts.stalls 注入降权键，刚解散的三连环位不�
     endTime: 0,
   });
   const all = [mk('3147', 10002, 19, 1), mk('1001', 10003, 0, 0)];
-  const mcfg = { doDaily: true, doEvents: true, doMarch: true, preset: 3 };
+  const mcfg = { preset: 3 };
   const resolve = (t) =>
     t.taskId === 10002
       ? { type: 202, quality: 4 }
@@ -694,7 +657,7 @@ test('pickCandidate：onlyStart（exec 在途档）只放行认领，占兵型�
         ? { type: 205, quality: 0 }
         : { type: 0, quality: 0 };
   // preset=0 的闸门形状（execKey 置为不在池里的持有者，避开与单飞锁自身的跳过混淆）
-  const noPreset = { doDaily: true, doEvents: true, doMarch: true, preset: 0 };
+  const noPreset = { preset: 0 };
   const base = pickCandidate(all, noPreset, resolve, 'x');
   assert.equal(base.gated, true, '不带 onlyStart 时占兵候选被 preset 闸挡住→gated');
   assert.equal(base.pick.id, 'b', 'a 被 preset 闸拦下后，选中同质里 id 最小的待认领项');

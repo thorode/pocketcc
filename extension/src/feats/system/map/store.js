@@ -20,6 +20,7 @@
 import { createLog } from '../../../core/log.js';
 import { storage } from '../../../core/storage.js';
 import { SERVER, cellToIndex } from '../../../core/map.js';
+import { int64String, shipExtData, TREASURE_SHIP_POINT_TYPE } from './ship-model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=MAPSTORE） */
 const log = createLog('MAPSTORE');
@@ -100,6 +101,27 @@ function extractOwner(p) {
 }
 
 /**
+ * 133 飞船扩展字段归一：marchId 恒字符串，其余只保留推算/展示需要的标量。
+ * @param {object} p
+ * @returns {object|null}
+ */
+function extractShipExt(p) {
+  if (!p || Number(p.pointType) !== TREASURE_SHIP_POINT_TYPE) return null;
+  const src = shipExtData(p);
+  const marchId = int64String(src.marchId != null ? src.marchId : p.id);
+  if (!marchId) return null;
+  return {
+    marchId,
+    fSid: numOrNull(src.fSid),
+    hideEndTime: numOrNull(src.hideEndTime),
+    attack: src.attack == null ? null : !!src.attack,
+    viewState: numOrNull(src.viewState),
+    marchSize: numOrNull(src.marchSize),
+    spId: numOrNull(src.spId),
+  };
+}
+
+/**
  * @typedef {object} TileEntity 单格实体（901 pointList 归一后的最小渲染集）
  * @property {number} cellIndex cellY·cols+cellX（桶内局部键，存键另加 vk 前缀）
  * @property {number} vk 视角桶：采集时视角所在区服号（驻留桶的唯一归属，恒等于 MapStore.loadedVk）
@@ -115,10 +137,12 @@ function extractOwner(p) {
  * @property {?number} power 归属战力（仅玩家城池等有部分）
  * @property {?number} army 玩家城池兵力/军团强度（从 p.armyPower 抽取；非城池为 null）
  * @property {?string} oname 归属玩家显示名
+ * @property {?string} atag 联盟标签（901 p.a_tag；联盟全名由 630 详情按需补全）
+ * @property {?object} ext 133 飞船扩展字段（marchId 字符串/fSid/hideEndTime/attack/viewState/marchSize/spId）
  * @property {number} v 数据版本号（同格重复扫到用于去重）
  * @property {number} [k] 点自身服号（归属判定/跳转 z 参用，跨区城飞过来时 ≠ vk）
  * @property {number} [rnd] 本轮扫描轮次号（仅运行时不落盘；块内清扫据此区分「本轮已重新确认」与陈数据）
- * @property {number} [ts] 最近一次写入时间戳 ms（仅运行时不落盘；列表排序/新点闪烁用）
+ * @property {number} [ts] 最近一次 901 确认时间戳 ms（133 飞船经 tt 列落盘，其余类型仅记录写入时刻；飞船列表按它做 5 分钟老化）
  * @property {*} [id] 实体唯一 id（多格建筑归并用，>2^53 可能已在 JSON.parse 丢精度，仅尽力保留）
  */
 
@@ -154,6 +178,8 @@ export class MapStore {
   constructor() {
     /** @type {Map<string, TileEntity>} "vk:cellIndex" -> 实体（仅驻留当前桶） */
     this.entities = new Map();
+    /** @type {Map<number, Map<number, string>>} 空间索引 cellY -> cellX -> entities 键，块内清扫只访问本块行。 */
+    this._rows = new Map();
     /** @type {Map<string, {marchId:string, cellX:number, cellY:number}>} marchId -> 行军关键项（v1 仅存跳转所需，随桶驱逐） */
     this.marches = new Map();
     /** @type {MapMeta} 索引（默认本服尺寸、未扫） */
@@ -394,6 +420,7 @@ export class MapStore {
     if (this.loadedVk != null) {
       await this.persist(); // 旧桶脏数据先落盘（无变化则内部跳过）
       this.entities.clear(); // 再丢弃内存：全图不常驻，驻留量恒为一个桶
+      this._rows.clear();
       this.marches.clear();
       this.loadedVk = null;
     }
@@ -437,7 +464,17 @@ export class MapStore {
     return this.loadedVk === (vk | 0);
   }
 
-  // ── 写入 ──────────────────────────────────────────────────────────
+  // ── 写入 ──────────────────────────────────────────────
+
+  /** 写入时维护行空间索引；同格替换不重复登记。 */
+  _indexEntity(cellX, cellY, key) {
+    let row = this._rows.get(cellY);
+    if (!row) {
+      row = new Map();
+      this._rows.set(cellY, row);
+    }
+    row.set(cellX, key);
+  }
 
   /**
    * upsert 一条 901 归一后的实体点（game 坐标入口，内部转 cell），落入驻留桶。
@@ -484,6 +521,22 @@ export class MapStore {
       }
     }
     const prev = this.entities.get(key);
+    const prevAtag = prev && prev.atag != null ? prev.atag : null;
+    const tagSrc = p && p.p && p.p.a_tag != null ? p.p.a_tag : p && p.a_tag;
+    const nextAtag = tagSrc != null && tagSrc !== '' ? String(tagSrc) : null;
+    const nextExt = extractShipExt(p);
+    const extChanged =
+      (prev && prev.ext) !== nextExt &&
+      (!prev ||
+        !prev.ext ||
+        !nextExt ||
+        prev.ext.marchId !== nextExt.marchId ||
+        prev.ext.fSid !== nextExt.fSid ||
+        prev.ext.hideEndTime !== nextExt.hideEndTime ||
+        prev.ext.attack !== nextExt.attack ||
+        prev.ext.viewState !== nextExt.viewState ||
+        prev.ext.marchSize !== nextExt.marchSize ||
+        prev.ext.spId !== nextExt.spId);
     if (
       prev &&
       prev.v === v &&
@@ -491,13 +544,24 @@ export class MapStore {
       prev.itemId === itemId &&
       prev.level === level &&
       prev.bid === bid &&
-      prev.shield === shield
+      prev.shield === shield &&
+      prevAtag === nextAtag &&
+      !extChanged
     ) {
       if (rnd != null) prev.rnd = rnd; // 同版本去重跳过，但仍算「本轮再确认」，不被块内清扫误删
+      // 飞船的 ts 语义是「最后一次 901 确认」：字段没变也要刷新，列表 5 分钟老化不能把活船误判为残留。
+      if (prev.pointType === TREASURE_SHIP_POINT_TYPE) {
+        prev.ts = Date.now();
+        this._dirtyBuckets.add(String(bucket));
+        this.dirty = true;
+      }
       return false;
     }
     const own = extractOwner(p);
+    const atag = nextAtag;
+    const ext = nextExt;
     const now = Date.now();
+    if (!prev) this._indexEntity(cellX, cellY, key);
     this.entities.set(key, {
       cellIndex: idx,
       vk: bucket,
@@ -513,6 +577,8 @@ export class MapStore {
       power: own.power,
       army: own.army,
       oname: own.name,
+      atag,
+      ext,
       v,
       k: p.k,
       rnd,
@@ -589,8 +655,8 @@ export class MapStore {
   /**
    * 块内清扫：删驻留桶中落在指定 cell 矩形内、且本轮未被重新确认（rnd !== keepRound）的实体。
    * 调用时机：该块新数据写入之后（块矩形并集=全图，逐块扫完即全桶更新完毕）。
-   * 邻块重叠带回的本轮新点 rnd 相同，不会被误删。
-   * 因内存只驻留一个桶，这里遍历的就是该桶本身——开销随桶大小而非全图增长。
+   * 邻块重叠带回的本轮新点 rnd 相同，不会被误删。实体按 cellIndex 唯一定位，
+   * 因此只检查矩形覆盖的格子，不再为每块扫描整桶（复杂度从 O(块数×桶长) 降为 O(覆盖格数)）。
    * @param {number} vk 视角桶服号
    * @param {number} cx0 块左上 cell x（含）
    * @param {number} cy0 块左上 cell y（含）
@@ -601,15 +667,29 @@ export class MapStore {
    */
   purgeRange(vk, cx0, cy0, cw, ch, keepRound) {
     if (this.loadedVk !== (vk | 0)) return 0; // 非驻留桶：内存里本就没有它的数据，无可清扫
-    const cx1 = cx0 + cw,
-      cy1 = cy0 + ch;
+    const cols = this.meta.cols;
+    const rows = this.meta.rows;
+    const x0 = Math.max(0, Math.floor(cx0));
+    const x1 = Math.min(cols, Math.ceil(cx0 + cw));
+    const y0 = Math.max(0, Math.floor(cy0));
+    const y1 = Math.min(rows, Math.ceil(cy0 + ch));
     let n = 0;
-    for (const [key, e] of this.entities) {
-      if (e.rnd === keepRound) continue; // 本轮已写/已再确认
-      if (e.cellX >= cx0 && e.cellX < cx1 && e.cellY >= cy0 && e.cellY < cy1) {
-        this.entities.delete(key); // 迭代中删 Map 条目安全
-        n++;
+    for (let y = y0; y < y1; y++) {
+      const row = this._rows.get(y);
+      if (!row) continue;
+      for (let x = x0; x < x1; x++) {
+        const key = row.get(x);
+        if (key == null) continue;
+        const e = this.entities.get(key);
+        if (!e || e.rnd === keepRound) continue;
+        // 理论矩形与空间索引已对齐；保留坐标复核，兼容旧档异常 x/y。
+        if (e.cellX >= cx0 && e.cellX < cx0 + cw && e.cellY >= cy0 && e.cellY < cy0 + ch) {
+          this.entities.delete(key);
+          row.delete(x);
+          n++;
+        }
       }
+      if (!row.size) this._rows.delete(y);
     }
     if (n) this.dirty = true;
     return n;
@@ -662,6 +742,58 @@ export class MapStore {
   }
 
   /**
+   * 删除驻留桶某格实体（服务器已权威宣告不存在的残留点收口；只动本地缓存，不改游戏态）。
+   * @param {number} vk 视角桶服号
+   * @param {number} cellX
+   * @param {number} cellY
+   * @returns {boolean} 是否删除
+   */
+  removePoint(vk, cellX, cellY) {
+    if (this.loadedVk !== (vk | 0)) return false;
+    const y = cellY | 0;
+    const x = cellX | 0;
+    const row = this._rows.get(y);
+    const key = row && row.get(x);
+    if (key == null) return false;
+    this.entities.delete(key);
+    row.delete(x);
+    if (!row.size) this._rows.delete(y);
+    this.dirty = true;
+    this._dirtyBuckets.add(String(vk));
+    return true;
+  }
+
+  /**
+   * 读取驻留桶矩形内的实体引用（只读，不复制实体）。供扫描块级列表更新与地图视口裁剪共用。
+   * 复杂度只随覆盖格数增长，不随整桶实体数增长。
+   * @param {number} vk 视角桶
+   * @param {number} cx0 左上 cell x（含）
+   * @param {number} cy0 左上 cell y（含）
+   * @param {number} cw 宽（右缘不含）
+   * @param {number} ch 高（下缘不含）
+   * @returns {object[]} 实体引用数组
+   */
+  entitiesInRange(vk, cx0, cy0, cw, ch) {
+    if (this.loadedVk !== (vk | 0)) return [];
+    const x0 = Math.max(0, Math.floor(cx0));
+    const x1 = Math.min(this.meta.cols, Math.ceil(cx0 + cw));
+    const y0 = Math.max(0, Math.floor(cy0));
+    const y1 = Math.min(this.meta.rows, Math.ceil(cy0 + ch));
+    const out = [];
+    for (let y = y0; y < y1; y++) {
+      const row = this._rows.get(y);
+      if (!row) continue;
+      for (let x = x0; x < x1; x++) {
+        const key = row.get(x);
+        if (key == null) continue;
+        const e = this.entities.get(key);
+        if (e) out.push(e);
+      }
+    }
+    return out;
+  }
+
+  /**
    * 某桶落盘数据是否新鲜（在 TTL 内）。判据来自索引，无需读实体。
    * @param {number} vk 视角桶服号
    * @param {number} ttlHours 有效期小时
@@ -677,7 +809,9 @@ export class MapStore {
 
   /**
    * 紧凑序列化当前驻留桶：实体拆 x/y/t/it/lv/bd/sd/k/oid/aid/pw/ap/ow/ver 等长数组（比逐对象小一个量级）。
-   * fmt:8 = 单桶档（不再存 vk 列，视角桶由存储键 map.world.ent.<vk> 承载）。
+   * fmt:8 = 单桶档（不再存 vk 列，视角桶由存储键 map.world.ent.<vk> 承载）；
+   * fmt:9 = 额外保存联盟标签 at 与飞船扩展 ex（marchId 字符串），旧 fmt8 缺列降级 null；
+   * fmt:10 = 飞船（133）额外保存 ts 到 tt 列：列表判活在重启后仍须有效，缺失列时读回按桶索引 ts 兜底。
    * @returns {object} 可 JSON 化的紧凑对象
    */
   serialize() {
@@ -694,7 +828,10 @@ export class MapStore {
       pw = [],
       ap = [],
       ow = [],
-      ver = [];
+      at = [],
+      ex = [],
+      ver = [],
+      tt = [];
     for (const e of this.entities.values()) {
       x.push(e.cellX);
       y.push(e.cellY);
@@ -710,9 +847,13 @@ export class MapStore {
       pw.push(e.power == null ? null : e.power);
       ap.push(e.army == null ? null : e.army);
       ow.push(e.oname == null ? null : e.oname);
+      at.push(e.atag == null ? null : e.atag);
+      ex.push(e.ext == null ? null : e.ext);
+      // 只有飞船点需要跨重启判活；普通城池/资源点不写时间，避免整桶体积翻倍。
+      tt.push(e.pointType === TREASURE_SHIP_POINT_TYPE ? e.ts || 0 : 0);
     }
     return {
-      fmt: 8,
+      fmt: 10,
       cols: this.meta.cols,
       rows: this.meta.rows,
       x,
@@ -728,7 +869,10 @@ export class MapStore {
       pw,
       ap,
       ow,
+      at,
+      ex,
       ver,
+      tt,
     };
   }
 
@@ -740,9 +884,13 @@ export class MapStore {
   deserialize(d, vk) {
     if (!d || !Array.isArray(d.x)) return;
     this.entities.clear();
+    this._rows.clear();
     const bucket = vk | 0;
     const cols = d.cols || this.meta.cols;
     const hasAttr = Array.isArray(d.it) || Array.isArray(d.lv);
+    const hasTt = Array.isArray(d.tt);
+    // 旧档缺 tt 列：飞船按桶索引的最后落盘时刻兜底，让 5 分钟老化在升级后立即生效。
+    const bucketTs = Number((this.meta.buckets[String(bucket)] || {}).ts) || 0;
     const hasOwner = Array.isArray(d.oid);
     const hasBid = Array.isArray(d.bd);
     const hasShield = Array.isArray(d.sd);
@@ -764,8 +912,14 @@ export class MapStore {
       const power = hasOwner ? (d.pw && d.pw[i] != null ? d.pw[i] : null) : null;
       const army = hasOwner && d.ap ? (d.ap[i] == null ? null : d.ap[i]) : null; // 旧档无 ap 列→兵力降级 null（重扫后补齐）
       const oname = hasOwner ? (d.ow && d.ow[i] != null ? d.ow[i] : null) : null;
+      const atag = Array.isArray(d.at) && d.at[i] != null ? String(d.at[i]) : null;
+      const ext = Array.isArray(d.ex) && d.ex[i] && typeof d.ex[i] === 'object' ? d.ex[i] : null;
       const idx = cellToIndex(cellX, cellY, cols);
-      this.entities.set(bucket + ':' + idx, {
+      const key = bucket + ':' + idx;
+      const ts =
+        hasTt && d.tt[i] ? Number(d.tt[i]) : pointType === TREASURE_SHIP_POINT_TYPE ? bucketTs : 0;
+      this._indexEntity(cellX, cellY, key);
+      this.entities.set(key, {
         cellIndex: idx,
         vk: bucket,
         cellX,
@@ -781,7 +935,10 @@ export class MapStore {
         power,
         army,
         oname,
+        atag,
+        ext,
         v,
+        ts,
       });
     }
   }
@@ -841,6 +998,7 @@ export class MapStore {
    */
   clear() {
     this.entities.clear();
+    this._rows.clear();
     this.marches.clear();
     this.meta.buckets = {};
     this.loadedVk = null;
@@ -861,6 +1019,7 @@ export class MapStore {
     if (this.loadedVk === b) {
       n = this.entities.size;
       this.entities.clear();
+      this._rows.clear();
       this.marches.clear();
     } else {
       n = m ? m.count | 0 : 0;

@@ -35,8 +35,8 @@
 import { netApi } from '../../core/net.js'; // 装配期已就绪；feat 一般经 ctx.net 取用
 
 netApi.install(); // boot 登录成功后调，挂入站/发送 hook
-netApi.send(cmd, data); // → Promise<Ret>，主通道
-netApi.sendPBV2(cmd, data); // → Promise<Ret>，PBV2（两条通道按 isPabBattleMap 分叉）
+netApi.send(cmd, data, { nativeTarget, nativeCallback }); // → Promise<Ret>，主通道
+netApi.sendPBV2(cmd, data, { nativeTarget, nativeCallback }); // → Promise<Ret>，PBV2
 netApi.isSending(cmd); // 在途查询（net.checkRequestIdNoRes）
 netApi.onReq(handler); // 本端发包 hook：req 仅在包真上线后派发
 netApi.secondaryStatus(); // 'pending' | 'ok' | 'missing' —— 次通道挂点探测态
@@ -51,6 +51,7 @@ netApi.collecting() / stream; // 采集环形缓冲 / 流式观测
 ## 4. 场景用法
 
 - **发写请求**：`const ret = await ctx.net.sendPBV2(cmd, data); if (!ret.ok) { /* 按 ret.code 归类，被拒走 info 不 warn */ }`。字段形态须与 dashcam 录制报文逐键一致。
+- **保持游戏状态同步**：领取、兑换、购买等会改变 `UserData` 的请求，优先由 feat 的 ACL 捕获游戏原生请求注册得到的 `target/callback/载荷/协议`，再经 `sendGuarded(cmd, data, { protocol, nativeTarget, nativeCallback })` 发送。net 在扩展解析应答前先 `callback.call(target, ret)`，让游戏自己写回本地模型与 MVC；原生回调抛错只记录 warn，不吞掉服务器成功应答。捕获不到原生请求时应拒绝发送，不能退回 `target=null` 的直发，否则会出现“服务器已成功、面板仍可领”。
 - **req↔resp 配对**：「请求带而应答不带」的字段只能从 req 侧取（实证：秘境 8532 req 带 `{x,y}`、应答不带）。配对用应答的 `Event.reqTime`（= 该应答那条请求的发出时刻），在 req 流里取 `ts <= reqTime` 中最大的一条，**不靠 FIFO + TTL 猜**。
 - **逻辑 cmd vs 线上 cmd**：req 事件名是逻辑 cmd、resp 是线上 cmd；主通道有 `msgIdReplaceMap`/`getOldCmd` 换号，换号时两者不同名（次通道无换号表）。
 - **次通道降级恢复**：`secondaryStatus()==='missing'` 时改版当天调 `reprobeSecondary()` 重探即可，不必刷页。
@@ -75,6 +76,7 @@ netApi.collecting() / stream; // 采集环形缓冲 / 流式观测
 - **req 只在真上线后派**：`return!1` 的静默拒绝不会产生 req 事件，据此可判断包是否上线。
 - **Int64 字段按字符串读**：64 位 ID 不做 Number 转换（精度陷阱），比较用字符串。
 - **raw 只读池化**：`Event.raw` 是复用缓冲，跨帧持有需自行拷贝。
+- **`nativeTarget` 不是 UI 刷新替代品**：它恢复的是游戏原生成功回调；游戏自己遗漏的 MVC（如悬赏 316）仍由 feat 补发。不要为了“界面刷新”在 feat 中直接调用游戏 `Update/Delete`。
 
 ## 7. 调试面
 
@@ -84,5 +86,7 @@ netApi.collecting() / stream; // 采集环形缓冲 / 流式观测
 
 ## 8. 变更记录
 
+- **2026-11-30（悬赏领取状态同步）**：悬赏 315/304/316 改为捕获 QuestController 原生请求的 `target/callback/载荷/协议` 后经 net 发送；游戏成功回调自行同步 UserData/MVC，316 遗漏的任务面板 MVC 由 feat 补发，捕获失败拒绝直发。
+- **2026-11-27（原生应答同步）**：`send/sendPB/sendPBV2` 支持 `nativeTarget/nativeCallback`，在归一化服务器应答前重放游戏自己的回调；回调异常隔离，避免原生 UI 故障拖成扩展超时。`sendGuarded` 原样透传，默认无原生回调时行为不变。
 - **2026-11-14（B5 观测面拆分）**：观测面（Event/名表/日志打印/collecting/stream/快照，约 660 行）verbatim 迁出至 `net-observe.js`，`createObserve(deps)` 工厂 seam 装配；net.js 1392→约 740 行，留 hook 装配 + 入站路由 + 发送 seam。api 面与热路径行为逐字节不变（双口径闸门 recording/active 区分长度与非 null 需求）；新增 tests/core/net-observe.test.js 24 项契约单测（假 deps 直驱，零浏览器桩）。
 - **2026-10-31（架构审视轮）**：新增具名导出 `export let netApi`（IIFE 内 api 构造完成后回赋值），供 reactor/feat 走 ESM import，替代 `window.pocketcc.net` 全局摸取；`window.pocketcc.net` 降为纯调试面。配合 ESLint `no-restricted-syntax` 禁 feats 摸 `window.pocketcc.*` 与 `.dependency-cruiser.cjs` core 分层规则，把影子总线腐蚀轴升级为可执行闸门。

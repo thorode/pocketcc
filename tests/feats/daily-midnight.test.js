@@ -72,20 +72,86 @@ function applyStubs() {
 }
 
 // ── 网络桩：记录发包、按脚本应答 ──────────────────────────────────────
-/** @type {Array<{cmd:number, data:*}>} 发包流水 */
+/** @type {Array<{cmd:number, data:*, opts:*}>} 发包流水 */
 const sent = [];
 /** @type {function(number):*} 应答脚本（缺省成功） */
 let respond = () => ({ ok: true, code: 0, data: {} });
+const nativeCalls = [];
+const dismissCalls = [];
+const timers = new Map();
+let timerNow = 0;
+let nextTimerId = 1;
+let nativeAvailable = true;
+const fakeNative = {
+  prepare() {
+    nativeCalls.push('prepare');
+    if (!nativeAvailable) return null;
+    return {
+      cmd: 825,
+      data: { isAll: 0 },
+      target: {},
+      callback() {},
+      protocol: 'send',
+    };
+  },
+  dismissReward() {
+    dismissCalls.push('dismiss');
+    return { ok: true };
+  },
+};
 const fakeNet = {
   install: () => true,
-  sendGuarded: async (cmd, data) => {
-    sent.push({ cmd, data });
-    return respond(cmd);
+  sendGuarded: async (cmd, data, opts) => {
+    sent.push({ cmd, data, opts });
+    const ret = await respond(cmd);
+    if (ret && ret.ok && opts && typeof opts.nativeCallback === 'function') {
+      opts.nativeCallback({
+        s: 0,
+        d: typeof ret.data === 'string' ? ret.data : JSON.stringify(ret.data),
+      });
+    }
+    return ret;
   },
 };
 // ctx.alive 恒 true：在飞流程正常走完；测试直接驱动 cycleRun/readyInfo 不经 exec，
 // 看门狗扫子 60s 才跑一轮，短测内不会介入（定时器已 unref）
-const fakeCtx = { alive: () => true, net: fakeNet, on: { push() {} } };
+const fakeCtx = {
+  alive: () => true,
+  signal: null,
+  net: fakeNet,
+  supplyNative: fakeNative,
+  on: { push() {} },
+  setTimeout(fn, ms) {
+    const id = nextTimerId++;
+    timers.set(id, { fn, due: timerNow + ms });
+    return id;
+  },
+  clearTimeout(id) {
+    timers.delete(id);
+  },
+};
+
+/** 推进确定性虚拟时钟并执行到期托管定时器。 */
+function advanceTimers(ms) {
+  const end = timerNow + ms;
+  while (true) {
+    let dueId = null;
+    let due = Infinity;
+    for (const [id, timer] of timers) {
+      if (timer.due <= end && timer.due < due) {
+        due = timer.due;
+        dueId = id;
+      }
+    }
+    if (dueId == null) break;
+    const timer = timers.get(dueId);
+    timers.delete(dueId);
+    timerNow = timer.due;
+    timer.fn();
+  }
+  timerNow = end;
+}
+
 supply.installForTest(fakeCtx);
 deal.installForTest(fakeCtx);
 
@@ -96,6 +162,11 @@ const NOW = DAY_START + 300;
 beforeEach(() => {
   applyStubs();
   sent.length = 0;
+  nativeCalls.length = 0;
+  dismissCalls.length = 0;
+  timers.clear();
+  timerNow = 0;
+  nativeAvailable = true;
   respond = () => ({ ok: true, code: 0, data: {} });
   stub.timeReward = null;
   stub.serverTime = NOW;
@@ -150,7 +221,7 @@ test('补给：wait 档按表间隔算剩余（第 2 行 60s，已过 10s → �
   assert.equal(info.waitMs, 50000);
 });
 
-test('补给：直发不回写 → 镜像兜底；权威 rewardTime 追平后镜像让位', async () => {
+test('补给：原生回调未执行时镜像兜底；权威 rewardTime 追平后镜像让位', async () => {
   stub.timeReward = { times: 0, rewardTime: DAY_START };
   stub.rows = { 1: { time: 0 }, 2: { time: 60 } };
   respond = () => ({
@@ -162,6 +233,9 @@ test('补给：直发不回写 → 镜像兜底；权威 rewardTime 追平后镜
   assert.equal(res.claimed, true);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].cmd, 825);
+  assert.deepEqual(sent[0].data, { isAll: 0 });
+  assert.equal(typeof sent[0].opts.nativeCallback, 'function');
+  assert.ok(sent[0].opts.nativeTarget);
   // 权威未回写（仍是 times=0）：镜像 times=1 生效 → 查第 2 行进入 wait
   const info = supply.readyInfo();
   assert.equal(info.state, 'wait');
@@ -206,6 +280,54 @@ test('补给：不跨日的中等 wait 不截断（保护原有择时曲线）',
   assert.equal(supply.delayFor({ state: 'wait', waitMs: 5000 }), 5000 + 10000);
   // idle 分支（≤30e3 不走截断）： IDLE 档 15min
   assert.equal(supply.delayFor({ state: 'idle' }), 15 * 60 * 1000);
+});
+
+test('补给：原生捕获失败时零发包，不回退 target=null 直发', async () => {
+  nativeAvailable = false;
+  const res = await supply.claimOnce(0);
+  assert.equal(res.claimed, false);
+  assert.equal(res.code, CODE_NOT_SENT);
+  assert.equal(sent.length, 0);
+  assert.equal(timers.size, 0);
+});
+
+test('补给：服务器拒绝不安排奖励弹窗关闭', async () => {
+  respond = () => ({ ok: false, code: 4, reason: 'not ready' });
+  const res = await supply.claimOnce(0);
+  assert.equal(res.claimed, false);
+  assert.equal(timers.size, 0);
+});
+
+test('补给：奖励展示 1200ms 后才自动关闭', async () => {
+  respond = () => ({
+    ok: true,
+    code: 0,
+    data: JSON.stringify({ reward: {}, timeReward: { times: 1, rewardTime: NOW } }),
+  });
+  await supply.claimOnce(0);
+  assert.equal(timers.size, 1);
+  advanceTimers(1199);
+  assert.deepEqual(dismissCalls, []);
+  advanceTimers(1);
+  assert.deepEqual(dismissCalls, ['dismiss']);
+});
+
+test('补给：pause 清关闭任务，陈旧回调不得关闭 resume 后的新奖励', async () => {
+  respond = () => ({
+    ok: true,
+    code: 0,
+    data: JSON.stringify({ reward: {}, timeReward: { times: 1, rewardTime: NOW } }),
+  });
+  await supply.claimOnce(0);
+  const stale = [...timers.values()][0].fn;
+  supply.pauseForTest();
+  assert.equal(timers.size, 0);
+
+  await supply.claimOnce(1);
+  stale();
+  assert.deepEqual(dismissCalls, []);
+  advanceTimers(1200);
+  assert.deepEqual(dismissCalls, ['dismiss']);
 });
 
 // ── 每日特惠 ─────────────────────────────────────────────────────────

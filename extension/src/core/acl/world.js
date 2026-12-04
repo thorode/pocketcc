@@ -83,15 +83,15 @@ export const worldMap = {
    * 视角所在服号（当前正在看的区）：读 window.NWorldMapController.getCurServerId()
    * （游戏把控制器实例直接挂 window；serverData.currentServerId 在 initMap 置本服号，
    * 跨区观战/盟决/切区时由 SERVER_VIEW_CHANGE 链路更新为被看区 TargetId）。
-   * 子包未载/方法缺失/返回 0 时回退本服 serverId()。
+   * 子包未载/方法缺失/返回 0 或 -1（Home 态实证）时回退本服 serverId()。
    * @returns {number}
    */
   viewServerId() {
     try {
       var c = window.NWorldMapController;
       if (c && typeof c.getCurServerId === 'function') {
-        var v = Number(c.getCurServerId()) || 0;
-        if (v) return v;
+        var v = Number(c.getCurServerId());
+        if (v > 0) return v; // 只认正数：Home 下该方法返回 -1，不能当视角区/901 服号
       }
     } catch (e) {}
     return this.serverId();
@@ -193,6 +193,19 @@ function serverStateEnum() {
 }
 
 /**
+ * 跨服天梯赛（CSB）模型单例（WorldMapCrossServerModel.getInstance）。
+ * 登录包 crossFightZoneInfo / PushCrossFightZoneInfo 落 SelfFightZone/DstFightZone；
+ * 登录包 crossServer 落双方积分与 UserData.FightServerId（WorldMapCrossServerModel.parse）。
+ * @returns {object|null} 单例；符号漂移/子包未载入返回 null
+ */
+function crossServerModel() {
+  return probe(SYM.modules.worldCrossServerModel + '.instance', () => {
+    var C = ns(game.get(SYM.modules.worldCrossServerModel));
+    return C && typeof C.getInstance === 'function' ? C.getInstance() : null;
+  });
+}
+
+/**
  * 数字枚举反向取名（TS 数字枚举双写：e[1]='world'）。取不到回 ''（调用方据此降级）。
  * @param {object|null} enumObj 枚举对象
  * @param {number} value 枚举数值
@@ -282,6 +295,55 @@ export const worldSignals = {
   serverStateName() {
     return enumNameOf(serverStateEnum(), this.serverState());
   },
+  /**
+   * 当前连接服号（UserData.ServerId = 登录包 currk）：换服重连型跨服（盟决 7631）后为目标服号。
+   * 与 worldMap.serverId() 的区别：后者是多候选字段兜底（给 901 请求体用），本函数只认权威字段。
+   * @returns {number} 取不到返回 0
+   */
+  serverId() {
+    try {
+      var u = userData();
+      return u && u.ServerId != null ? Number(u.ServerId) || 0 : 0;
+    } catch (e) {
+      return 0;
+    }
+  },
+  /**
+   * 原籍/注册服号（UserData.OriginServerId = 登录包 k）：跨服重连后仍钉原服。
+   * @returns {number} 取不到返回 0
+   */
+  originServerId() {
+    try {
+      var u = userData();
+      return u && u.OriginServerId != null ? Number(u.OriginServerId) || 0 : 0;
+    } catch (e) {
+      return 0;
+    }
+  },
+  /**
+   * 跨服登录态：当前连接服 ≠ 原籍服。盟决等「换服重连」型跨服在登录包把 currk 改为目标服，
+   * 但 CrossUtils.setMapTmxData 没有 crossType=7 分支，mapType 仍是本服图变体（真机实证 202），
+   * 场景归类无法从 mapType 看出跨服——本判据是这类形态的唯一可靠入口。
+   * @returns {boolean}
+   */
+  crossLogin() {
+    var sid = this.serverId();
+    var oid = this.originServerId();
+    return !!(sid && oid && sid !== oid);
+  },
+  /**
+   * 跨服形态号（CrossUtils.crossType，登录包 e.crossType 原值）：-1=非跨服登录；
+   * 7=盟决战场（真机实证 ServerId=4397/OriginServerId=4402/crossType=7）；
+   * 5/6/8/9 等为峡谷/大师/传奇/征服者形态（各有独立谓词，归类优先走谓词链）。
+   * @returns {number} 取不到返回 0
+   */
+  crossType() {
+    try {
+      return Number(crossUtils().crossType) || 0;
+    } catch (e) {
+      return 0;
+    }
+  },
   /** 战区形态位域原值（UserData.eightServerType，CrossUtils.judgeKVK 按 (1|n)-1 匹配赛事） */
   eightServerType() {
     try {
@@ -297,6 +359,47 @@ export const worldSignals = {
     } catch (e) {
       return 0;
     }
+  },
+  /**
+   * 跨服天梯赛（CSB）战斗区分配 {self,dst}（WorldMapCrossServerModel.SelfFightZone/DstFightZone）。
+   * 0/0=赛期外或本阶段未分配；真机战斗中：self=1/dst=4（敌区 4403，2026-11-28）、
+   * self=2/dst=4（敌区 4302，11-14）、self=3/dst=3（10-17）；奖励阶段回 0/0（11-15）。
+   * @returns {{self:number,dst:number}} 取不到回 {self:0,dst:0}
+   */
+  crossFightZone() {
+    var m = crossServerModel();
+    try {
+      return {
+        self: m ? Number(m.SelfFightZone) || 0 : 0,
+        dst: m ? Number(m.DstFightZone) || 0 : 0,
+      };
+    } catch (e) {
+      return { self: 0, dst: 0 };
+    }
+  },
+  /**
+   * 对手服号（UserData.FightServerId）：登录包 crossServer[0].k 或推送即时更新；0=本期未配对。
+   * 语义是「另一方服」：换服登录进敌区后它等于原籍服（真机敌区 4403 登录时为 4402）。
+   * @returns {number}
+   */
+  fightServerId() {
+    try {
+      var u = userData();
+      return u && u.FightServerId != null ? Number(u.FightServerId) || 0 : 0;
+    } catch (e) {
+      return 0;
+    }
+  },
+  /**
+   * 是否处于跨服天梯赛（CSB）战斗：战斗区已分配（self>0 && dst>0）。
+   * 退化兜底（模型模块漂移时）：换服登录 + 战斗阶段 + 已配对对手服。
+   * 与八国 KVK 的形态位口径不同——这里按「此刻有战斗区」判，奖励阶段回本服即失效。
+   * @returns {boolean}
+   */
+  crossBattle() {
+    var z = this.crossFightZone();
+    if (z.self > 0 && z.dst > 0) return true;
+    return !!(this.crossLogin() && this.serverStateName() === 'Fight' && this.fightServerId() > 0);
   },
   /** 当前 cc 场景节点名（与 scene.name() 同源，归一层的第二层「地图」判据） */
   sceneName() {

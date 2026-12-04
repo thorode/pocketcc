@@ -236,8 +236,10 @@ function filterHeroIds(heroIds) {
 
 /**
  * 校准：对整份 raw 完备集交游戏重算器实时算每格可派数（含可派兵池逐格消耗、英雄可派截断、补位容量）。
- * 预设 num 只是保存那一刻的上限快照，真实上限由 Buff 池+英雄统率+可派兵池逐格消耗动态决定，手写公式复现不出来。
- * 关键约束（详见 docs/core/battle.md §2.1/§6）：结果与预设 num 取小（重算器「发满」语义）、按 pos 升序喂入（兵池按数组序消耗）、只喂自建副本（重算器就地改写）。
+ * 预设 num 只是保存那一刻的容量快照，真实上限由 Buff 池+英雄统率+可派兵池逐格消耗动态决定，手写公式复现不出来。
+ * 关键约束（详见 docs/core/battle.md §2.1/§6）：每格直接采纳重算器实时值（与游戏出兵面板「发满」一致，
+ *   容量提升后出兵数随之上涨，不被预设快照封顶；超发防线在重算器内部：格容量∧持有数∧可派兵池逐只扣）、
+ *   按 pos 升序喂入（兵池按数组序消耗）、只喂自建副本（重算器就地改写）。
  * @param {object} d raw 完备集（{armyInfo(grid pos), heroIds, formationV2, extraRaw}）
  * @param {boolean} excludeMarched true=排除在途（普通）/ false=全量池（活动）
  * @returns {object|null} MarchData；重算能力不可用返回 null（调用方降级）
@@ -269,9 +271,7 @@ function recalcData(d, excludeMarched) {
   var armys = [];
   (entry.armyInfo || []).forEach(function (a) {
     var src = srcByPos[a.pos];
-    var live = a.num | 0;
-    // 发满语义 → 与预设取小；src 缺失（理论上不会）时直接采纳实时值
-    if (src && src.num != null) live = Math.min(live, src.num | 0);
+    var live = a.num | 0; // 发满语义：实时值直接采纳（可高于预设快照），src 只用于找回原条目带回 skinId/heroCap
     if (live <= 0) return;
     armys.push(
       toArmyEntry({
@@ -285,8 +285,7 @@ function recalcData(d, excludeMarched) {
   });
   var extraArmy = {};
   if (entry.extraArmy && entry.extraArmy.armyId) {
-    var liveExtra = entry.extraArmy.armyNum | 0; // 无补位容量时游戏已把 extraArmy 置 null
-    if ((extra.armyNum | 0) > 0) liveExtra = Math.min(liveExtra, extra.armyNum | 0);
+    var liveExtra = entry.extraArmy.armyNum | 0; // 无补位容量时游戏已把 extraArmy 置 null；有容量则直接发满
     if (liveExtra > 0) extraArmy = { armyId: entry.extraArmy.armyId, armyNum: liveExtra };
   }
   return {
@@ -299,6 +298,75 @@ function recalcData(d, excludeMarched) {
     // 非报文位（与 presetHasHeroes 同列）：预设原始英雄集，未经可派过滤，供调用方做行军身份比对
     presetHeroIds: d.heroIds.slice(),
   };
+}
+
+/**
+ * 多队列共享资源批量校准（秘境固定三槽）。与单条 recalcData 的差别只在资源口径：
+ * 三份自建 entry 一次交重算器，兵池/英雄/军阵按槽序共同消耗，不逐槽独立判可用。
+ * 任一槽无兵则不产出可发送队列；重算器不可用/抛错一律返回 null，调用方**宁可不发也不降级超发**。
+ * @param {object[]} list raw 完备集数组
+ * @returns {object[]|null} 每槽 MarchData（含 formation / formationV2）
+ */
+function recalcManyData(list) {
+  if (!battlePreset.ok() || !list.length) return null;
+  var entries = [];
+  var sources = [];
+  list.forEach(function (d, index) {
+    var srcByPos = {};
+    var armyInfo = [];
+    (d.armyInfo || []).forEach(function (it) {
+      srcByPos[it.pos] = it;
+      armyInfo.push({ armyId: it.armyId, num: it.num | 0, pos: it.pos, heroCap: it.heroCap || 0 });
+    });
+    armyInfo.sort(function (a, b) {
+      return a.pos - b.pos;
+    });
+    var extra = toExtraArmy(d.extraRaw);
+    entries.push({
+      index: index,
+      formation: d.formation | 0,
+      formationV2: d.formationV2 | 0,
+      heroIds: (d.heroIds || []).slice(),
+      armyInfo: armyInfo,
+      extraArmy: extra.armyId ? extra : null,
+    });
+    sources.push(srcByPos);
+  });
+  if (battlePreset.recalcMany(entries, false) === null) return null;
+  return entries.map(function (entry, index) {
+    var d = list[index];
+    var srcByPos = sources[index];
+    var armyListNew = [];
+    (entry.armyInfo || []).forEach(function (a) {
+      var src = srcByPos[a.pos];
+      var live = a.num | 0;
+      if (live <= 0) return;
+      armyListNew.push(
+        toArmyEntry({
+          ArmyId: a.armyId,
+          Pos: a.pos,
+          Num: live,
+          heroCap: src && src.heroCap,
+          skinId: src && src.skinId,
+        }),
+      );
+    });
+    var extraArmy = {};
+    if (entry.extraArmy && entry.extraArmy.armyId) {
+      var liveExtra = entry.extraArmy.armyNum | 0;
+      if (liveExtra > 0) extraArmy = { armyId: entry.extraArmy.armyId, armyNum: liveExtra };
+    }
+    return {
+      armyListNew: armyListNew,
+      heroList: toHeroList(entry.heroIds),
+      trapList: [],
+      formation: entry.formation | 0,
+      formationV2: entry.formationV2 | 0,
+      extraArmy: extraArmy,
+      presetHasHeroes: (d.heroIds || []).length > 0,
+      presetHeroIds: (d.heroIds || []).slice(),
+    };
+  });
 }
 
 /**
@@ -317,6 +385,7 @@ function readPreset(index, type) {
     rawArmys: preset.Armys || preset._Armys,
     rawHeroIds: preset.HeroIds || preset._HeroIds,
     rawExtra: preset.extraArmy || preset._extraArmy,
+    formation: (ctl.getFormationByIndex && ctl.getFormationByIndex(index, type)) || 0,
     formationV2: (ctl.getFormationV2ByIndex && ctl.getFormationV2ByIndex(index, type)) || 0,
   };
 }
@@ -348,6 +417,7 @@ function loadPreset(index, type) {
     source: 'preset',
     armyInfo: armyInfo,
     heroIds: (rp.rawHeroIds || []).slice(),
+    formation: rp.formation | 0,
     formationV2: rp.formationV2 | 0,
     extraRaw: rp.rawExtra,
   };
@@ -474,6 +544,8 @@ class MarchPlan {
   #data = null;
   /** @type {{excludeMarched:boolean}|null} 校准意图（adjust 设置、build 执行）；null=不校准 */
   #recalc = null;
+  /** @type {object[]|null} 多队列 raw 完备集；presets 与单队列来源互斥 */
+  #many = null;
 
   /**
    * 覆盖式装载预设队伍为完备集（来源选择，与 minimal 互斥）。
@@ -485,6 +557,20 @@ class MarchPlan {
     var idx = (index == null ? 1 : index | 0) - 1;
     var t = type == null ? PRESET_TYPE.BATTLE : type === true ? PRESET_TYPE.GATHER : type | 0;
     this.#data = loadPreset(idx, t);
+    this.#many = null;
+    return this;
+  }
+
+  /**
+   * 批量装载多个预设槽（秘境三槽）。保留顺序与重复项，不与 presetpool 一样跨行去重。
+   * @param {number[]} indexes 预设队伍号数组（1 起；0/非法项由调用方先剔除）
+   * @returns {MarchPlan} this
+   */
+  presets(indexes) {
+    this.#many = (Array.isArray(indexes) ? indexes : []).map(function (index) {
+      return loadPreset((index | 0) - 1, PRESET_TYPE.BATTLE);
+    });
+    this.#data = null;
     return this;
   }
 
@@ -494,6 +580,7 @@ class MarchPlan {
    */
   minimal() {
     this.#data = loadMinimal();
+    this.#many = null;
     return this;
   }
 
@@ -517,6 +604,7 @@ class MarchPlan {
    *   （与 `presetHasHeroes` 同列，不进请求；调用方若宁可不发也要能识别。预设本就无兵的派空不贴此标记）
    */
   build() {
+    if (this.#many) return emptyMarchData(); // 多队列必须走 buildMany，不能把第一槽当单队列误发
     var d = this.#data;
     if (!d) return emptyMarchData();
     if (d.source === 'minimal' || !this.#recalc) return projectRaw(d);
@@ -536,6 +624,30 @@ class MarchPlan {
     var fb = excl ? filterFallback(d) : projectRaw(d); // 符号不可用降级：普通→手写过滤，活动→满编
     if (degraded) fb.recalcDegraded = true;
     return fb;
+  }
+
+  /**
+   * 多队列共享资源投影。固定走活动口径 checkMarch=false；重算不可用返回空数组（fail closed），
+   * 绝不把三个“各自满编”的独立副本拼成超发请求。未调 presets 或任一预设读取失败同样回空。
+   * @returns {object[]} 与输入槽位等长的 MarchData 数组
+   */
+  buildMany() {
+    var list = this.#many;
+    if (
+      !Array.isArray(list) ||
+      !list.length ||
+      list.some(function (d) {
+        return !d;
+      })
+    )
+      return [];
+    var out = recalcManyData(list);
+    if (out) {
+      degradeWarned = false;
+      return out;
+    }
+    if (!battlePreset.ok()) noteDegrade(false);
+    return [];
   }
 }
 

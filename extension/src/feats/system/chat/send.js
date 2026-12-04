@@ -197,38 +197,5 @@ async function doSend(text, atList, quoteEntry) {
   }
 }
 
-/**
- * 分享地图坐标（输入框 "x,y" → 坐标按钮）
- * @param {number} x x
- * @param {number} y y
- * @returns {Promise<void>}
- */
-async function doSharePos(x, y) {
-  var chat = chatApi;
-  if (!chat) return;
-  var now = Date.now();
-  if (now - S.lastSendAt < COOLDOWN_MS) {
-    if (S.overlay) S.overlay.toast('发送太快，稍后再试');
-    return;
-  }
-  var target = S.fns.sendTarget(S.activeKey);
-  if (!target) return;
-  S.lastSendAt = now;
-  if (S.overlay) {
-    S.overlay.startCooldown(Math.ceil(COOLDOWN_MS / 1000));
-  }
-  try {
-    var ret = await chat.sharePos(x, y, Object.assign({}, target));
-    var payload = safeParse(ret && ret.data) || {}; // 同 doSend：Ret.data 是应答字符串原文
-    if (S.overlay)
-      S.overlay.toast(
-        ret && ret.ok && +payload.success === 1 ? '已分享坐标 ' + x + ',' + y : '分享失败',
-      );
-  } catch (e) {
-    log.warn('share pos failed: %s', e && e.message);
-    if (S.overlay) S.overlay.toast('分享异常');
-  }
-}
-
 // ─────────── 切片函数登记 ───────────
-Object.assign(S.fns, { doRevoke, sendTarget, encodeAt, doSend, doSharePos });
+Object.assign(S.fns, { doRevoke, sendTarget, encodeAt, doSend });

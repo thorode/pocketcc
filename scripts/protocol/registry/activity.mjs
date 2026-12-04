@@ -3,6 +3,21 @@
 // 条目键 = 协议号；名字是 feat 局部别名（同名异号是局部命名，非漂移）。src 为人工标注的出处说明，渐进补充。
 export default [
   {
+    cmd: 842,
+    dir: 'C2S',
+    note: '领取活动单个已完成任务（GET_ACTIVITY_REWARD，V1 send，{aid,tid}）',
+    src: '公开 H5 客户端 script.f8db6.js / subpack2.5c3c4.js RealActivityController.getActivityReward',
+    fields:
+      'req {aid,tid}（ID 保留快照原始数字/字符串类型） → resp 奖励与更新后的活动状态（是否领完须 3103 重查）',
+    usages: [
+      {
+        name: 'CMD_GET_ACTIVITY_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1055,
     dir: 'C2S',
     note: '占领发射井活动信息 + 4 井归属（JSON send，{}）',
@@ -45,6 +60,20 @@ export default [
     ],
   },
   {
+    cmd: 1777,
+    dir: 'C2S',
+    note: '超值活动积分档一键领取（ACTIVITY_GET_ALL_SCORE_REWARD，V1 send，{id}；无 adv 参数）',
+    src: '公开 H5 客户端 subpack.2b335.js / subpack2.5c3c4.js',
+    fields: 'req {id} → resp 奖励对象（是否领完须 3103 重查）',
+    usages: [
+      {
+        name: 'CMD_GET_ALL_SCORE_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 2503,
     dir: 'C2S',
     note: '领取某场假面舞会的基地宝箱（DANCE_GET_REWARD，sendPBV2）',
@@ -59,6 +88,64 @@ export default [
     ],
   },
   {
+    cmd: 2507,
+    dir: 'C2S',
+    note: '宝藏幸运机抽一台（摇摇机孪生号，与 9628 同形；resultId>0 即中，奖励直接到账无后续领奖）',
+    src: '',
+    fields: 'req {activityId,instanceIdStr} → resp {resultId,reward{items[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_EXCAVATE_TIGER_DRAW',
+        feat: 'aureole-slot',
+        file: 'feats/activity/aureole-slot/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 2509,
+    dir: 'C2S',
+    note: '宝藏幸运机世界页机器列表（摇摇机孪生号，与 9630 同形）',
+    src: '',
+    fields:
+      'req {activityId} → resp {worldList:[{instanceIdStr,expireTimeMilli:Int64(毫秒),triggerUser{uid,playerInfo,serverId,frameId},x,y}]}',
+    usages: [
+      {
+        name: 'CMD_EXCAVATE_WORLD_LIST',
+        feat: 'aureole-slot',
+        file: 'feats/activity/aureole-slot/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 3135,
+    dir: 'C2S',
+    note: '应急背包全部待领奖励（MAKESHIFTBAG_RECEIVE，V1 send，rewardAid:-1）',
+    src: '公开 H5 客户端 subpack.2b335.js ActivityMakeshiftBag.onReceiveAllClick',
+    fields: 'req {rewardCenterAid,rewardAid:-1} → resp serverReward（是否领完须 3103 重查）',
+    usages: [
+      {
+        name: 'CMD_MAKESHIFTBAG_RECEIVE_ALL',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 3140,
+    dir: 'C2S',
+    note: '联盟 BP 任务页一键领取（ACTIVITY_GET_ALL_TASK_REWARD，V1 send）',
+    src: '公开 H5 客户端 subpack.2b335.js ActivityAllianceBP.onAllRewardClick',
+    fields:
+      'req {activityId,targetIds:[已完成任务ID，保留原始类型]} → resp {targetArr:[{id,num,state}],aid}',
+    usages: [
+      {
+        name: 'CMD_GET_ALL_TASK_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 3756,
     dir: 'C2S',
     note: '查询当前可攻打世界 boss（海上夺宝，{activityId} → {bossInfos}）',
@@ -69,6 +156,21 @@ export default [
         name: 'CMD_QUERY_WORLD_BOSS',
         feat: 'sea-treasure',
         file: 'feats/activity/sea-treasure/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 4790,
+    dir: 'C2S',
+    note: '元旦弹珠循环积分奖励一键领取（PIN_BALL_ACTIVITY_GET_SCORE_REWARD，V1 PB，index:-1）',
+    src: '公开 H5 客户端 subpack.2b335.js / subpack2.5c3c4.js ActivityPinballGame_NY',
+    fields:
+      'req {header:{},pinBallActivityGetScoreReward:{activityId,index:-1}} → resp pbAck.pinBallActivityGetScoreReward.reward',
+    usages: [
+      {
+        name: 'CMD_PIN_BALL_GET_ALL_LOOP_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
       },
     ],
   },
@@ -440,6 +542,34 @@ export default [
     ],
   },
   {
+    cmd: 8768,
+    dir: 'C2S',
+    note: '大富翁联盟首领循环伤害奖励一键领取（V2 PB，index:-1；需在盟且 a_reward_num<act_paras.bullet_boss_reward_limit[2]）',
+    src: '公开 H5 客户端 subpack2.5c3c4.js adventure_richman_UI',
+    fields: 'req {activityId,index:-1} → resp {header:{s},rewardResult}',
+    usages: [
+      {
+        name: 'CMD_RICH_MAN_GET_ALL_LOOP_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 8795,
+    dir: 'C2S',
+    note: '联盟远征循环积分奖励一键领取（LKM_BP_GET_PROGRESS_REWARD，V2 PB，index:-1）',
+    src: '公开 H5 客户端 subpack2.5c3c4.js teamExpedition',
+    fields: 'req {activityId,index:-1} → resp {header:{s},rewardResult}',
+    usages: [
+      {
+        name: 'CMD_TEAM_EXPEDITION_GET_ALL_LOOP_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 8802,
     dir: 'C2S',
     note: '查询使徒列表（PINK_MECHA_MONSTER_LIST，{aid,type}）',
@@ -450,6 +580,20 @@ export default [
         name: 'CMD_MONSTER_LIST',
         feat: 'mecha-treasure',
         file: 'feats/activity/mecha-treasure/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 8833,
+    dir: 'C2S',
+    note: '新春舞狮循环火力奖励一键领取（LION_FIGHT_GET_FIRE_REWARD，V2 PB，index:-1）',
+    src: '公开 H5 客户端 subpack.2b335.js ActivityNewYear_WS',
+    fields: 'req {activityId,index:-1} → resp {header:{s},reward}',
+    usages: [
+      {
+        name: 'CMD_LION_FIGHT_GET_ALL_LOOP_REWARD',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
       },
     ],
   },
@@ -482,6 +626,64 @@ export default [
     ],
   },
   {
+    cmd: 9628,
+    dir: 'C2S',
+    note: '情报摇摇机抽一台（本 feat 唯一出网动作；实测 resultId=8 → 稀有技能宝箱 2540002 ×1）',
+    src: '',
+    fields: 'req {activityId,instanceIdStr} → resp {resultId,reward{items[{itemId,itemCount}]}}',
+    usages: [
+      {
+        name: 'CMD_AUREOLE_DRAW',
+        feat: 'aureole-slot',
+        file: 'feats/activity/aureole-slot/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 9630,
+    dir: 'C2S',
+    note: '情报摇摇机世界页机器列表（只下发同分组；孪生号 2509）',
+    src: '',
+    fields:
+      'req {activityId} → resp {worldList:[{instanceIdStr,expireTimeMilli:Int64(毫秒),triggerUser{uid,playerInfo,serverId,frameId},x,y}]}',
+    usages: [
+      {
+        name: 'CMD_AUREOLE_WORLD_LIST',
+        feat: 'aureole-slot',
+        file: 'feats/activity/aureole-slot/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 9657,
+    dir: 'C2S',
+    note: '城市庆典宝箱领取（sendPBV2，{activityId, targetUidStr}；钢铁对决/军事演习/势力检阅共用）',
+    src: 'dashcam-rec-20261127T235644（真人点击城市气泡）',
+    fields: 'req {activityId, targetUidStr} → resp {reward:{...}}',
+    usages: [
+      {
+        name: 'CMD_CITY_GET_REWARD',
+        feat: 'city-award',
+        file: 'feats/activity/city-award/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 9895,
+    dir: 'C2S',
+    note: '26FEB 用户红包查询/领取（REQ_26FEB_RECEIVE_PERSONAL_RED_BAG，sendPBV2，{uuidStr,type}；type=1 查询不耗额度，type=2 领取）',
+    src: '游戏源码 RedBagUser2026Pop.reqInfo / 竞品B server-js.js L26905 RedPacket2026 / dashcam 会话 14179309129759 QUERY 4 发',
+    fields:
+      'req {uuidStr:string,type:1|2} → resp {state,itemId,records[{uid,playerInfo,itemNum,createMs,headFrameId}],sendPlayerInfo,sendHeadFrameId,endMs(Int64 毫秒),reward?}（type=2 成功带 reward）',
+    usages: [
+      {
+        name: 'CMD_PERSONAL_RED_BAG',
+        feat: 'red-bag',
+        file: 'feats/activity/red-bag/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10029,
     dir: 'S2C',
     note: 'push 发射井个人积分/已领档位刷新',
@@ -492,44 +694,6 @@ export default [
         name: 'PUSH_GUN_FIGHT_REWARD_INFO',
         feat: 'launch-silo',
         file: 'feats/activity/launch-silo/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10904,
-    dir: 'S2C',
-    note: 'push 整条活动（PUSH_ONE_ACTIVITY，载荷含 type/extra/id）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY',
-        feat: 'titan-blessing',
-        file: 'feats/activity/titan-blessing/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10912,
-    dir: 'S2C',
-    note: 'push 活动 extra 更新（{aid,extra}；新矿脉诞生时推它）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'domain-treasure',
-        file: 'feats/activity/domain-treasure/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'mecha-treasure',
-        file: 'feats/activity/mecha-treasure/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'sea-treasure',
-        file: 'feats/activity/sea-treasure/constants.js',
       },
     ],
   },

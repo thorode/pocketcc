@@ -7,9 +7,10 @@
  * 这个 bug 要修两次、极易只修一处。收口到此单点后，两个 map feat 只保留各自的 innerHTML 与业务接线。
  *
  * 设计为模板方法：基类持有公共字段（_h/_geom/_host/_root/_win/_toast/_toastTimer/_resizeHandler/
- * _resizeTimer，字段名沿用两 feat 原有命名以免改写数十处 this._win/this._geom 引用），并暴露三个
+ * _resizeTimer，字段名沿用两 feat 原有命名以免改写数十处 this._win/this._geom 引用），并暴露四个
  * 空钩子供子类注入私货：_afterShow()（显示时、onVisibleChange 通知**之前**调用，如聚焦输入框 / 同步画布）、_afterGeom()（几何恢复后）、
- * _teardownExtras()（unmount 前收自建资源）。三钩子均经 _callHook 容错隔离（异常转 warn，绝不因单钩子抛错吞掉后续 notify/收尾）。零 core 依赖的 UI 叶子（logger 由调用方注入）。
+ * _syncMinSize()（视口变化后、重摆前重算尺寸下限，如移动端竖屏把 minW 收敛到视口内）、
+ * _teardownExtras()（unmount 前收自建资源）。四钩子均经 _callHook 容错隔离（异常转 warn，绝不因单钩子抛错吞掉后续 notify/收尾）。零 core 依赖的 UI 叶子（logger 由调用方注入）。
  */
 
 /**
@@ -87,6 +88,11 @@ export class OverlayShell {
   _afterShow() {}
   /** setGeom（读档恢复）应用后调用（如 map 重排画布）。 */
   _afterGeom() {}
+  /**
+   * 视口尺寸变化后、重摆钳制前调用（如移动端竖屏视口小于设计下限时，子类把 minW/minH 收敛到视口内，
+   * 否则旋转/分屏后仍按旧下限把窗口顶出屏幕）。默认无操作。
+   */
+  _syncMinSize() {}
   /** unmount 收公共资源前调用（释放子类自建的定时器/引擎/观察器）。 */
   _teardownExtras() {}
 
@@ -137,15 +143,22 @@ export class OverlayShell {
       this._resizeTimer = setTimeout(() => {
         this._resizeTimer = null;
         if (!this._win) return;
+        // 先让子类按新视口重算尺寸下限，再做钳制——移动端旋转/分屏后旧下限可能大于新视口
+        this._callHook('_syncMinSize');
         const nvw = window.innerWidth;
         const g = this._geom;
         const dispW = Math.min(g.w, lastVW);
         const rightGap = lastVW - (g.x + dispW);
-        this._geom = clampGeom(
+        const next = clampGeom(
           { x: nvw - rightGap - Math.min(g.w, nvw), y: g.y, w: g.w, h: g.h },
           this._minW,
           this._minH,
         );
+        // 旋转/分屏后尺寸下限可能变大（如移动端竖→横），而钳制只保证 60×40 可见；重摆语义是「贴边」，
+        // 越界时整体推回视口内，避免面板大头露在屏幕外。
+        next.x = Math.max(0, Math.min(next.x, nvw - next.w));
+        next.y = Math.max(0, Math.min(next.y, window.innerHeight - next.h));
+        this._geom = next;
         lastVW = nvw;
         this._applyGeom();
         this._notify('onGeomChange', this.getGeom());

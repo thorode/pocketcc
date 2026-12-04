@@ -23,9 +23,24 @@
 // 约束：必须保持零 import（document_start 时任何 core 模块都尚未就绪，IIFE 独立成包）；
 //   包装层常驻不摘（clear* 需按 id 路由回我们代管的条目，摘掉就会漏清），非驱动态一律直转原生。
 (() => {
+  // 世界自检（零 import，故就地判）：部分 Chromium 分支不认 manifest 的 world:"MAIN"，会把本脚本
+  // 放进隔离世界——在那里包装定时器/伪装可见性都只影响扩展自己的 window，对游戏毫无作用，
+  // 且白开一个 Worker。此时直接让位给 page-boot 的页面内注入（真页面上下文那份会正常跑）。
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime &&
+    typeof chrome.runtime.getURL === 'function'
+  ) {
+    return;
+  }
+
   // 幂等守卫：同 window.__pocketccBridgeInited 口径，防扩展重载后双份监听竞态
   if (window.__pocketccAntiThrottleInited) return;
   window.__pocketccAntiThrottleInited = true;
+
+  // 页面世界启动标记（DOM 属性跨世界可读）：page-boot 读到即让位，保证支持 world:"MAIN" 的浏览器上
+  // 仍由 manifest 注入的这份执行，兜底注入不插队。
+  document.documentElement.setAttribute('data-pcc-at', '1');
 
   /** @type {number} 帧率下限（Hz）：再低日常任务的帧驱动逻辑就明显迟滞 */
   const HZ_MIN = 5;

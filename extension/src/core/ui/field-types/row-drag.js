@@ -18,7 +18,8 @@ const DRAG_START_PX = 4;
 
 /**
  * 整行 pointer 拖拽换位的共用装配（sortlist 与 itemlist 两条面板清单同源，逻辑一字不差）。
- * `opt.handleSel` 非空时只有落点命中该选择器才起拖——itemlist 行内有数字输入框，整行起拖会抢输入与选字。
+ * `opt.handleSel` 非空时只有落点命中该选择器才起拖——两条清单都传手柄选择器：itemlist 行内有输入框，
+ * sortlist/itemlist 的整行起拖会抢走面板纵向拖动；行体本身须不设 touch-action:none，否则触摸滚动被 CSS 直接卡死。
  * @param {object} opt 配置
  * @param {HTMLElement} opt.box 清单容器（拖拽标志宿主）
  * @param {string} opt.rowSel 行选择器（相对 box，如 '.pc-srows .pc-srow'）

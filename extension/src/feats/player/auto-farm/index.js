@@ -1736,16 +1736,18 @@ function pause(_ctx) {
 }
 
 /**
- * 田位规则字段选项（farmrules 控件的下拉数据源）：family 顺序按用户列举（金/粮/油/雷神）；
+ * 田位规则字段选项（farmrules 控件的下拉数据源）：family 顺序按用户列举（金/油/田/雷神）；
  * preset 1~16（1~8 战斗预设 / 9~16 采集预设，调 API 时拆回 index+type）。
+ * family 的 label 是面板摘要用的单字缩略语（田=粮食）；preset 用全称（战斗5/采集5）——预设下拉定宽，不会因全称撑宽，
+ * 反而缩成「战5」还要让人猜；展开后的列表、日志与账本都以 value 为准，不依赖 label 文案。
  * @type {object}
  */
 var RULE_OPTS = {
-  // 展示序（金/粮/油/雷神）与取田同分次键（priority.FAMILY_RANK：雷神 > 石油 = 粮食 > 金矿）互不牵连
+  // 展示序（金/油/田/雷神）与取田同分次键（priority.FAMILY_RANK：雷神 > 石油 = 粮食 > 金矿）互不牵连
   familyOptions: [
     { value: 7, label: '金矿', short: '金' },
-    { value: 5, label: '粮食', short: '粮' },
     { value: 1, label: '石油', short: '油' },
+    { value: 5, label: '粮食', short: '田' },
     { value: 16, label: '雷神', short: '雷' },
   ],
   presetOptions: (function () {

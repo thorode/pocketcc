@@ -47,7 +47,7 @@ export const KIND_ORDER = [KIND.RELIC, KIND.TOWER, KIND.NORMAL];
 const KIND_RANK = { relic: 3, tower: 2, normal: 1 };
 /**
  * @type {Object<string, number>} 家族优先级（雷神 > 石油 = 粮食 > 金矿）：雷神矿稀缺，用户定稿它压过资源等级。
- * 面板 familyOptions 的展示序（金/粮/油/雷）与本表无关，两处各自独立，改展示顺序不会偷偷改掉取田优先级。
+ * 面板 familyOptions 的展示序（金/油/田/雷）与本表无关，两处各自独立，改展示顺序不会偷偷改掉取田优先级。
  */
 export const FAMILY_RANK = { 16: 3, 1: 2, 5: 2, 7: 1 };
 /**

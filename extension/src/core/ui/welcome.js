@@ -1,11 +1,19 @@
 // 署名欢迎浮层（welcome）：主城就绪后展示的独立告知弹窗。
 // 独立 Shadow DOM host（与面板同款双向样式隔离，防游戏 CSS 污染/CSS 类名碰撞），极高 z-index 盖过游戏。
 // 非模态：不拦游戏交互、不做启动闸门——功能与面板由 boot.js 照常拉起，点不点「进入使用」都不影响使用。
+// 「不再显示」勾选即落盘（raw 全局键，不随 UID 隔离：告知面向使用者本人，换号不重复弹）；下次进入先读该标记，
+// 命中则整页不挂载。读盘失败按「未标记」处理——宁可再弹一次，也不因存储异常静默吞掉声明。
 // 页脚摆版本号（快照通道另挂正文摘要前 8 位与通道名）；确有待生效版本时再追加一句「新版已就绪，刷新即生效」。
 import { identityOf, pendingNote, revision } from '../update.js';
 import { CHANNEL_NAME } from '../constants.js';
 import { updateSnapshot } from '../update-client.js';
+import { storage } from '../storage.js';
+import { createLog } from '../log.js';
 import { escAttr } from './dom.js';
+import { WELCOME_KEY } from './consts.js';
+
+/** @type {ReturnType<createLog>} 模块日志器（tag=WELCOME） */
+const log = createLog('WELCOME');
 
 /**
  * 浮层样式（自成一体，不依赖 PANEL_CSS）。
@@ -24,10 +32,13 @@ const CSS = `
 .pcw-card {
   pointer-events: auto; position: relative;
   width: 420px; max-width: 92vw; box-sizing: border-box;
+  max-height: calc(100vh - 24px); overflow-y: auto;
   padding: 26px 28px 18px; border-radius: 12px;
   background: linear-gradient(160deg, #1c2433, #12161f);
   border: 1px solid #3a4a63; box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
   color: #d7dee9; text-align: center;
+  /* 深色表单控件（未勾选 checkbox / 溢出时滚动条）跟随卡片配色，避免白底方块跳脱 */
+  color-scheme: dark;
 }
 .pcw-close {
   position: absolute; top: 6px; right: 8px; width: 24px; height: 24px;
@@ -50,6 +61,14 @@ const CSS = `
   background: linear-gradient(180deg, #8fd7ff, #5eb3e8);
 }
 @media (hover:hover){.pcw-btn:hover { filter: brightness(1.08); }}
+/* 「不再显示」：勾选状态即落盘，放在主按钮上方（读完声明 → 勾选 → 进入使用）；
+   整行可点，pad 到 24px 命中高度（WCAG 2.5.8） */
+.pcw-remember {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin-top: 8px; padding: 4px 0; font-size: 12px; color: #b4c0d1;
+  cursor: pointer; user-select: none;
+}
+.pcw-remember input { width: 13px; height: 13px; margin: 0; accent-color: #5eb3e8; cursor: pointer; }
 .pcw-foot { margin-top: 12px; font-size: 11px; color: #b4c0d1; }
 `;
 
@@ -63,7 +82,6 @@ function readyNote(snap) {
   return pendingNote({
     state: snap.state,
     pendingId: snap.pendingId,
-    locked: snap.locked,
     dismissedId: snap.dismissedId,
   });
 }
@@ -91,6 +109,7 @@ export function welcomeCardHTML(snap) {
     '请勿用于商业用途，或据此向任何人付费售卖。<br>' +
     '自动化操作存在被游戏运营方限制的风险，请自行权衡后使用。' +
     '</div>' +
+    '<label class="pcw-remember"><input type="checkbox" class="pcw-remember-box"> 不再显示</label>' +
     '<button class="pcw-btn" type="button">进入使用</button>' +
     `<div class="pcw-foot">${foot}</div>` +
     '</div>'
@@ -98,10 +117,42 @@ export function welcomeCardHTML(snap) {
 }
 
 /**
- * 弹出署名欢迎浮层（纯告知：不拦截游戏交互，也不参与启动编排）。
- * @returns {void} 已在场则跳过（幂等）
+ * 读「不再显示」标记：只有明确 true 才跳过。
+ * 读盘失败（bridge 异常 / 扩展上下文失效 / 命名空间类错误）按「未标记」处理——
+ * 告知页宁可在存储不可用时多弹一次，也不静默吞掉声明。
+ * @returns {Promise<boolean>} 是否跳过展示
  */
-export function showWelcome() {
+async function readHidden() {
+  try {
+    return (await storage.getRaw(WELCOME_KEY)) === true;
+  } catch (err) {
+    log.warn('read welcome hidden flag failed: %s', err && err.message);
+    return false;
+  }
+}
+
+/**
+ * 落盘「不再显示」：勾选写入、取消即删键（保持存储干净）。
+ * 勾选当下立即写而不是等关闭：「进入使用」与 × 两个出口都算数；写失败只降级为「下次再弹」。
+ * @param {boolean} hidden 是否隐藏
+ * @returns {void}
+ */
+function writeHidden(hidden) {
+  (hidden ? storage.setRaw(WELCOME_KEY, true) : storage.removeRaw(WELCOME_KEY)).catch((err) =>
+    log.warn('write welcome hidden flag failed: %s', err && err.message),
+  );
+}
+
+/** @type {boolean} 本实例是否已作出决定（已挂载或已跳过）：异步读盘期间重复调用直接忽略 */
+let decided = false;
+
+/**
+ * 挂载浮层（读盘决定展示后才调；纯 DOM，不再碰存储）。
+ * 两个出口都是「关掉弹窗」这一件事：主按钮给读完告知的人，右上角 × 给想直接干活的人。
+ * 不做焦点抢占、不做背景 inert——弹窗浮在游戏之上，但游戏始终可玩。
+ * @returns {void}
+ */
+function mount() {
   if (document.getElementById('pocketcc-welcome-host')) return;
   const host = document.createElement('div');
   host.id = 'pocketcc-welcome-host';
@@ -118,9 +169,26 @@ export function showWelcome() {
   root.appendChild(pop);
   document.body.appendChild(host);
 
-  // 两个出口都是「关掉弹窗」这一件事：主按钮给读完告知的人，右上角 × 给想直接干活的人。
-  // 不做焦点抢占、不做背景 inert——弹窗浮在游戏之上，但游戏始终可玩。
   const close = () => host.remove();
   pop.querySelector('.pcw-btn').addEventListener('click', close);
   pop.querySelector('.pcw-close').addEventListener('click', close);
+  const box = pop.querySelector('.pcw-remember-box');
+  box.addEventListener('change', () => writeHidden(box.checked));
+}
+
+/**
+ * 弹出署名欢迎浮层（纯告知：不拦截游戏交互，也不参与启动编排）。
+ * 先异步读「不再显示」标记再决定挂不挂载；调用方不 await，启动链不等待这次读盘。
+ * @returns {void} 已作过决定或已挂载则跳过（幂等）
+ */
+export function showWelcome() {
+  if (decided) return;
+  decided = true;
+  readHidden().then((hidden) => {
+    if (hidden) {
+      log.info('welcome skipped: hidden flag set');
+      return;
+    }
+    mount();
+  });
 }

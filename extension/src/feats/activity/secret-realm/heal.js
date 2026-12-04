@@ -157,7 +157,7 @@ export class HealEngine {
     const env = this.#env;
     const g = this.#gates;
     if (!env.alive()) return 0;
-    if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.healScanMs;
+    if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.realmOffMs;
 
     this.#idleWhy = '';
     if (
@@ -453,6 +453,7 @@ export class HealEngine {
     }
     this.#cycle = createCycle({
       log: env.log,
+      label: 'heal',
       alive: function () {
         return self.#active && env.alive();
       },

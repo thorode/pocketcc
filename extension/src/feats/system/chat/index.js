@@ -3,7 +3,7 @@
  * 数据全部走 pocketcc.chat（只读+发包，不触碰游戏任何状态与 UI）：
  *   接收：聊天 socket 的 chatpush/chatpushpm/chatdel/chatupdate（经 ctx.on.chat 订阅，pause 自动摘）→ 入环形缓冲；
  *   历史：进入频道全量拉取、滚动到顶翻页、私聊/动态房历史；
- *   发送：chat.send（@编码/引用）/chat.sharePos；本地 5s 冷却；发送即插乐观条目，真回声原位合并；
+ *   发送：chat.send（@编码/引用）；本地 5s 冷却；发送即插乐观条目，真回声原位合并；
  *   快捷键：Ctrl+K 开关浮层（window 捕获阶段监听）。
  *
  * 目录化拆分（依赖方向红线：切片→context，兄弟切片互不 import）：
@@ -11,7 +11,7 @@
  *   normalize.js 纯函数（报文归一/格式化）
  *   channels.js 频道/会话/侧栏/成员/玩家信息
  *   history.js  历史拉取/翻页/定位/摘要
- *   send.js     发送/@编码/分享坐标/撤回
+ *   send.js     发送/@编码/撤回
  *   jump.js     战报/坐标跳转（叶子）
  * 切片间互相调用统一走 S.fns（各切片求值期登记）；本装配层只持有生命周期（install/run/configure/onKeydown）
  * 与 reactor.register，并以副作用 import 触发三个业务切片的登记。
@@ -21,6 +21,7 @@ import { storage } from '../../../core/storage.js';
 import { reactor } from '../../../core/reactor.js';
 import { chatApi } from '../../../core/chat.js';
 import { netApi } from '../../../core/net.js';
+import { bus, EVT } from '../../../core/bus.js';
 import { ChatOverlay } from './chat-overlay.js';
 import { S, log, bufOf, syncRoomIds, GEOM_KEY } from './context.js';
 import { CMD_ADD_FRIEND, CMD_PLAYER_INFO, CMD_CHAT_INFO_LIST } from './constants.js';
@@ -33,12 +34,12 @@ import './send.js';
 
 // ─────────────────────── 生命周期 ───────────────────────
 
-/** Ctrl+K window 捕获监听（install 时装，全场景生效） */
-function onKeydown(e) {
-  if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.key !== 'k' && e.code !== 'KeyK') return;
-  e.preventDefault();
-  if (!S.ctxRef || !S.ctxRef.alive()) return; // 功能未激活时热键静默
+/**
+ * 开关聊天浮层（Ctrl+K 与面板行内「唤出」按钮共用）：打开时补渲染会话/历史/频道并聚焦输入。
+ * @returns {boolean} 切换后是否可见（浮层未安装时 false）
+ */
+function toggleOverlay() {
+  if (!S.overlay) return false;
   var vis = S.overlay.toggle();
   if (vis) {
     S.fns.renderActive();
@@ -46,6 +47,16 @@ function onKeydown(e) {
     S.fns.syncChannels();
     S.overlay.focusInput();
   }
+  return vis;
+}
+
+/** Ctrl+K window 捕获监听（install 时装，全场景生效） */
+function onKeydown(e) {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.key !== 'k' && e.code !== 'KeyK') return;
+  e.preventDefault();
+  if (!S.ctxRef || !S.ctxRef.alive()) return; // 功能未激活时热键静默
+  toggleOverlay();
 }
 
 /**
@@ -55,9 +66,6 @@ function onKeydown(e) {
 function makeHandlers() {
   return {
     onSend: (text, atList, quote) => S.fns.doSend(text, atList, quote),
-    onSharePos: (x, y) => {
-      S.fns.doSharePos(x, y);
-    },
     onJump: (action) => {
       jumpTo(action);
     },
@@ -180,6 +188,7 @@ function install(ctx) {
   S.overlay = new ChatOverlay(makeHandlers());
   S.overlay.mount();
   S.overlay.setOpacity(S.cfg.opacity);
+  S.overlay.setShowTime(S.cfg.showTime);
   syncRoomIds();
   S.fns.syncChannels();
   window.addEventListener('keydown', onKeydown, true);
@@ -212,7 +221,7 @@ function retimeAll() {
 }
 
 /**
- * 配置推入：快捷栏/透明度/日期展示热更。
+ * 配置推入：快捷栏/透明度/日期与时间戳展示热更。
  * @param {object} c toModuleCfg 产物
  * @returns {void}
  */
@@ -222,11 +231,14 @@ function configure(c) {
   if (c.opacity != null) S.cfg.opacity = c.opacity;
   var dateToggled = c.showDate != null && !!c.showDate !== S.cfg.showDate;
   if (c.showDate != null) S.cfg.showDate = !!c.showDate;
+  var timeToggled = c.showTime != null && !!c.showTime !== S.cfg.showTime;
+  if (c.showTime != null) S.cfg.showTime = !!c.showTime;
   if (S.overlay) {
     S.overlay.setOpacity(S.cfg.opacity);
+    S.overlay.setShowTime(S.cfg.showTime);
     S.fns.syncChannels();
   }
-  if (dateToggled) retimeAll();
+  if (dateToggled || timeToggled) retimeAll();
 }
 
 /**
@@ -264,6 +276,7 @@ reactor.register({
     quickPm: true,
     quickCross: true,
     quickGroup: false,
+    showTime: false,
     showDate: true,
     opacity: 75,
   },
@@ -273,7 +286,14 @@ reactor.register({
     { key: 'quickPm', label: '私聊', type: 'checkbox', section: '快捷切换栏' },
     { key: 'quickCross', label: '跨服', type: 'checkbox', section: '快捷切换栏' },
     { key: 'quickGroup', label: '群聊', type: 'checkbox', section: '快捷切换栏' },
-    { key: 'showDate', label: '时间含年月日', type: 'checkbox', section: '消息显示' },
+    { key: 'showTime', label: '显示消息时间戳', type: 'checkbox', section: '消息显示' },
+    {
+      key: 'showDate',
+      label: '时间含年月日',
+      type: 'checkbox',
+      section: '消息显示',
+      hint: '仅在开启时间戳时生效',
+    },
     { key: 'opacity', label: '不透明度(%)', min: 30, step: 5 },
   ],
   toModuleCfg: function (c) {
@@ -285,12 +305,22 @@ reactor.register({
         cross: !!c.quickCross,
         group: !!c.quickGroup,
       },
+      showTime: !!c.showTime,
       showDate: !!c.showDate,
       opacity: c.opacity,
     };
   },
   install: function (ctx) {
     return install(ctx);
+  },
+  // 手机无快捷键：面板行内「唤出」按钮（core/ui 面板级委托调用）——开浮层并像点空白处一样收起面板
+  panelOpen: function () {
+    if (!S.overlay) {
+      log.debug('panelOpen skipped: overlay not installed (feature disabled?)');
+      return;
+    }
+    toggleOverlay();
+    bus.emit(EVT.PANEL_CLOSE);
   },
   configure: configure,
   run: run,

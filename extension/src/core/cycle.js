@@ -23,13 +23,17 @@
  *   在飞时自动合并；pending 为只读属性，供 run() 判断「本轮在飞期间是否有新触发」；
  *   wakeAt/inFlight 为只读诊断面（下次唤醒的 Date.now() 时刻 / 是否轮在飞），供探针读排程活性。
  *
- * 可观测性：每轮真正排下次（delay>0）时，驱动器统一打印一行 `next check at [yyyy-MM-dd HH:mm:ss] (after N sec)`，
- *   让「长静默期」自证仍在排程而非假死；调用方无需各自再打择时日志（delay<=0 立即补扫不打印）。
+ * 可观测性：每轮真正排下次（delay>0）时，驱动器统一打印一行 `next check at [yyyy-MM-dd HH:mm:ss] (after N sec)`（
+ *   调用方可传 label 标注来源），让「长静默期」自证仍在排程而非假死；短睡（<5min）走 debug、长睡走 info，
+ *   避免 2s/4s 拍刷屏。delay<=0 立即补扫不打印。
  */
 import { createLog } from './log.js';
 
 /** @type {number} 单拍排程硬顶（毫秒）：纯防御 setTimeout 溢出（>~24.8 天即 2^31ms 回绕）与异常超长值；正常 feat 已各自封顶，命中即等价 */
 var MAX_ARM_MS = 24 * 3600 * 1000;
+
+/** @type {number} 长睡/短睡日志分界（毫秒）：≥5min 视为静默期，info 级自证；否则 debug 级降噪 */
+var QUIET_LOG_MS = 5 * 60 * 1000;
 
 /** @type {number} 看门狗扫子间隔（毫秒）：只诊断与兜孤儿，不参与正常择时，粗粒度即可 */
 var SWEEP_MS = 60 * 1000;
@@ -93,7 +97,7 @@ function fmtAt(ms) {
 
 /**
  * 创建一个调和循环驱动器。
- * @param {{run: () => Promise<number>, alive: () => boolean, fallback: number, log?: object}} o
+ * @param {{run: () => Promise<number>, alive: () => boolean, fallback: number, log?: object, label?: string}} o
  * @returns {{kick: () => void, dispose: () => void, readonly pending: boolean, readonly wakeAt: number, readonly inFlight: boolean}}
  */
 export function createCycle(o) {
@@ -101,6 +105,7 @@ export function createCycle(o) {
   const run = o.run;
   const alive = o.alive;
   const fallback = o.fallback;
+  const label = o.label ? '[' + o.label + '] ' : '';
   let running = false;
   let pending = false;
   let timer = null;
@@ -165,7 +170,10 @@ export function createCycle(o) {
       return;
     }
     if (delay > MAX_ARM_MS) delay = MAX_ARM_MS;
-    log.info('next check at [%s] (after %d sec).', fmtAt(delay), Math.round(delay / 1000));
+    // 短睡（每拍级）降为 debug，避免刷屏；长睡保留 info 证明静默期仍在排程
+    var line = label + 'next check at [%s] (after %d sec).';
+    if (delay >= QUIET_LOG_MS) log.info(line, fmtAt(delay), Math.round(delay / 1000));
+    else log.debug(line, fmtAt(delay), Math.round(delay / 1000));
     arm(delay);
   }
 
@@ -179,7 +187,7 @@ export function createCycle(o) {
       if (!stuckWarned && execSince && Date.now() - execSince > STUCK_WARN_MS) {
         stuckWarned = true;
         log.warn(
-          'round in flight %ds, run() may be hanging (no intervention).',
+          label + 'round in flight %ds, run() may be hanging (no intervention).',
           Math.round((Date.now() - execSince) / 1000),
         );
       }
@@ -188,7 +196,7 @@ export function createCycle(o) {
     if (timer) {
       if (wakeAt && Date.now() > wakeAt + WAKE_GRACE_MS) {
         log.warn(
-          'scheduled wake missed (was %s), self-heal kick.',
+          label + 'scheduled wake missed (was %s), self-heal kick.',
           new Date(wakeAt).toLocaleString(),
         );
         clearTimer();
@@ -197,7 +205,7 @@ export function createCycle(o) {
       return;
     }
     // alive、不在飞、也没排程：链条成孤儿（真机：pause/return 0 交错后标志与链脱节），补扫一轮自证判据
-    log.warn('cycle orphaned while alive, self-heal kick.');
+    log.warn(label + 'cycle orphaned while alive, self-heal kick.');
     exec();
   };
   sentinels.add(sentinel);

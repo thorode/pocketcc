@@ -204,6 +204,15 @@ const CASES = [
     },
   },
   {
+    // 队列技能：只锁收起骨架（render 不调 fd.get，展开 body 由 assemble 懒渲染，非纯函数不进快照）
+    name: 'queueskills',
+    fid: 'snap-queueskills',
+    f: {
+      fields: [{ key: '_skillInfo', type: 'queueskills', label: '队列技能', hint: '出发瞬间快照' }],
+    },
+    cfg: {},
+  },
+  {
     name: 'timeranges',
     fid: 'snap-timeranges',
     f: { fields: [{ key: 'times', type: 'timeranges', label: '下田时段' }] },
@@ -388,6 +397,24 @@ const CASES = [
       ],
     },
     cfg: { rgDelay: 5, rgLimit: 0, rgOn: true, rgDelay2: 0, rgLimit2: 10, rgOn2: true },
+  },
+  {
+    // 矩阵下拉（快速修理）：3 列 × 2 行，窄屏表宽是紧约束，纳入布局审计
+    name: 'matrixselect',
+    fid: 'snap-matrixselect',
+    f: {
+      fields: [
+        {
+          key: 'matrix',
+          type: 'matrixselect',
+          label: '维修矩阵',
+          codes: [11, 12, 13, 21, 22, 23],
+          matrix: { cols: ['陆军', '海军', '空军'], rows: ['普通', '雷神'] },
+          hint: '每格选择维修档位',
+        },
+      ],
+    },
+    cfg: { matrix: { 11: 1, 12: 0, 13: 2, 21: 0, 22: 3, 23: 1 } },
   },
   // ── 数字兜底（type 未命中任一注册表 → renderNumber） ──
   {
@@ -578,7 +605,7 @@ CASES.push({
 
 // ───────────── 升级通道展示层（render 钩子，不走 descriptor）─────────────
 // 合成快照写死时间/摘要串，使夹具不随环境变化；面板上这些展示的唯一数据源就是后台快照，
-// 所以拿快照的几种典型形态（就绪 / 锁定 / 已停用 / 验签未过 / 熔断）逐一摆平即可覆盖全部门面文案分支。
+// 所以拿快照的几种典型形态（就绪 / 已停用 / 验签未过 / 熔断）逐一摆平即可覆盖全部门面文案分支。
 const UPD_TS = Date.UTC(2026, 3, 18, 9, 30); // 固定到分钟：面板「最近检查」行当场可核
 const UPD_SHA = '9f2c1b7ad4e80635f1cc07e2b83a4d6e5f70a9c1b2d3e4f506172839a0b1c2d3';
 const UPD_BASE_SHA = '11aa22bb33cc44dd55ee66ff77aa88bb99cc00dd11ee22ff33aa44bb55cc66dd';
@@ -598,7 +625,6 @@ const UPD_READY = {
   notes: '',
   shellVer: '1.3.0',
   autoCheck: true,
-  locked: false,
   dismissedId: '',
   blockedId: '',
   fuseTripped: false,
@@ -611,11 +637,6 @@ CASES.push(
   {
     name: 'upd-banner-ready',
     render: () => buildUpdateBanner(UPD_READY),
-  },
-  {
-    // 锁定此版本后不应再有任何横幅（空文件本身就是断言）
-    name: 'upd-banner-locked',
-    render: () => buildUpdateBanner(Object.assign({}, UPD_READY, { locked: true })),
   },
   {
     name: 'upd-banner-revoked',

@@ -70,6 +70,7 @@ export const S = {
   cfg: {
     quick: { world: true, alliance: true, pm: true, cross: true, group: false },
     opacity: 75,
+    showTime: false,
     showDate: true,
   },
   /** @type {import('./chat-overlay.js').ChatOverlay|null} 浮层视图实例（index.js 在 install 时置入） */

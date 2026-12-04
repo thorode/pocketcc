@@ -1,9 +1,10 @@
 /**
- * 世界态归一层（纯只读）：把游戏四路正交信号——cc 场景名、NWorldMapCoreBiz.mapType、
- * CrossUtils 跨服形态谓词、WatchingBattleType 观战态——归一成三个正交维度：
+ * 世界态归一层（纯只读）：把游戏多路正交信号——cc 场景名、NWorldMapCoreBiz.mapType、
+ * CrossUtils 跨服形态谓词、WatchingBattleType 观战态、跨服登录态（ServerId vs OriginServerId）
+ * ——归一成三个正交维度：
  *
  *   Kind  「你在哪一种场景」：homeland / wushuang(无双峡谷) / kvk_c4(四国) / kvk_c8(八国) /
- *         kvk_c8s2 / pab(异能秘境) / cnc / cnc25 / adp_war(盟决) / unknown —— 互斥单值。
+ *         kvk_c8s2 / csb(跨服天梯) / pab(异能秘境) / cnc / cnc25 / adp_war(盟决) / unknown —— 互斥单值。
  *   Place 「这个场景下的哪张地图」：base(家) / world(大地图) / battle / sphere / transition / …
  *   Phase 「这个场景进行到哪个阶段」：normal / donate / ready / fight / reward / matching
  *         （跨战区天梯赛的四阶段是 ServerState 阶段机，不是场景，故不进 Kind）
@@ -51,8 +52,8 @@ const PLACE_OF_SCENE = {
  * mapType 语义名 → Kind（谓词链落空时的反查表，也是 adp_war 目前唯一可辨识的入口）。
  * 注意 kvk(2) 对应八国、c4(4) 对应四国、kvk_s2(5) 对应八国第二季（源码 setMapTmxData 实证）。
  * 下面五个 homeland 变体必须全列：地图 setter 会把任何「写 world」就地折算成
- * `world / world_withBoder / world_NTerrain / world_NTerrain_border / sq_2026` 之一
- * （按新地形与边界图两个功能开关；sq_2026=15 是 2026 赛季新地图变体，部分玩家启用），
+ * `world / world_withBoder / world_NTerrain / world_NTerrain_border / sq_2026 / sq_nomal` 之一
+ * （按新地形与边界图两个功能开关；sq_2026=15 / sq_nomal=16 是 2026 赛季新地图的两个变体），
  * 少列任一个都会让常态落 unknown 、把整批玩法饿死（游戏自己同源：WorldUtils.worldMapArr）。
  */
 const KIND_OF_MAPTYPE = {
@@ -61,6 +62,7 @@ const KIND_OF_MAPTYPE = {
   world_NTerrain: KIND.homeland,
   world_NTerrain_border: KIND.homeland,
   sq_2026: KIND.homeland, // 15：新版本服常态地图（2026 赛季起部分玩家启用），与旧 202 互斥
+  sq_nomal: KIND.homeland, // 16：同上的 normal 变体（游戏枚举拼写如此），与 sq_2026 互斥
   pab: KIND.pab,
   cab: KIND.wushuang,
   new_cab: KIND.wushuang,
@@ -72,6 +74,8 @@ const KIND_OF_MAPTYPE = {
   cnc_high: KIND.cnc,
   cnc_25: KIND.cnc25,
   cnc_high_25: KIND.cnc25,
+  cnc_26: KIND.cnc25, // 17：CQ26 征服者图（游戏 isInCq25PabMap 与 cnc_25 同族）
+  cnc_high_26: KIND.cnc25, // 18：同上高难档
   adp_war: KIND.adp_war,
 };
 
@@ -95,7 +99,8 @@ function genOfCanyon(sig) {
 
 /**
  * 场景归类：谓词链优先（服务器形态位是「你的城在哪一族战场」的权威），
- * 落空才用 mapType 反查（它只说明「此刻渲染的是哪张图」，但 adp_war 只有这一路可辨）。
+ * 落空才看跨服登录态（换服重连型跨服，如盟决：mapType 不标记），最后反查 mapType
+ * （它只说明「此刻渲染的是哪张图」）。
  * @param {object} sig worldSignals
  * @returns {{kind:string, gen:string, reason:string}} 归一结果与落档依据
  */
@@ -114,11 +119,25 @@ function kindOf(sig) {
   if (sig.cross.c4()) return { kind: KIND.kvk_c4, gen: GEN.none, reason: 'cross-c4' };
   if (sig.cross.c8()) return { kind: KIND.kvk_c8, gen: GEN.none, reason: 'cross-c8' };
   if (sig.cross.c8s2()) return { kind: KIND.kvk_c8s2, gen: GEN.none, reason: 'cross-c8s2' };
+  // ④.5 跨服天梯（CSB，服对服积分赛）：登录包 crossFightZoneInfo 分配战斗区（self/dst>0），
+  //     mapType 仍折回本服图变体（202）、crossType=0、eightServerType=2，前面各门全 miss。
+  //     按「此刻有战斗区」判（Reward 阶段回 0/0 回本服即失效），不按整季形态位一刀切。
+  if (sig.crossBattle()) return { kind: KIND.csb, gen: GEN.none, reason: 'cross-battle' };
   // ⑤ 单项谓词都拿不到（子包门面未接管抛错），但游戏自建的峡谷总闸说「是」
   if (sig.cross.cabMap()) {
     return { kind: KIND.wushuang, gen: genOfCanyon(sig), reason: 'cross-cabmap' };
   }
-  // ⑥ 反查 mapType
+  // ⑥ 跨服登录态（换服重连）：盟决 7631 在登录包把 ServerId 改成目标服，但
+  //    CrossUtils.setMapTmxData 没有 crossType=7 分支，mapType 仍是本服图变体（真机实证 202），
+  //    地图反查永远看不出跨服——只能靠连接服号。crossType=7=盟决；其余未知形态落 unknown
+  //    （保守档：homeland-only feat 自动 pause，不让未知形态冒充本服全放行）。
+  if (sig.crossLogin()) {
+    if (sig.crossType() === 7) {
+      return { kind: KIND.adp_war, gen: GEN.none, reason: 'cross-login-adp' };
+    }
+    return { kind: KIND.unknown, gen: GEN.none, reason: 'cross-login-type-' + sig.crossType() };
+  }
+  // ⑦ 反查 mapType
   var mt = sig.mapTypeName();
   if (KIND_OF_MAPTYPE[mt]) {
     return {
@@ -127,7 +146,7 @@ function kindOf(sig) {
       reason: 'maptype-' + mt,
     };
   }
-  // ⑦ 信号就绪却认不出来：本服常态之外的一切新形态（版本漂移首遇，值得响一次）
+  // ⑧ 信号就绪却认不出来：本服常态之外的一切新形态（版本漂移首遇，值得响一次）
   if (mt) return { kind: KIND.unknown, gen: GEN.none, reason: 'maptype-' + mt };
   return { kind: KIND.unknown, gen: GEN.none, reason: 'no-signal' };
 }
@@ -163,8 +182,14 @@ function collect() {
     watchingTypeName: sig.watchingTypeName(),
     serverState: sig.serverState(),
     serverStateName: sig.serverStateName(),
+    serverId: sig.serverId(),
+    originServerId: sig.originServerId(),
+    crossLogin: sig.crossLogin(),
+    crossType: sig.crossType(),
     tmServerType: sig.tmServerType(),
     eightServerType: sig.eightServerType(),
+    crossFightZone: sig.crossFightZone(),
+    fightServerId: sig.fightServerId(),
     cross: {
       anyServer: sig.cross.anyServer(),
       cabMap: sig.cross.cabMap(),
@@ -199,6 +224,8 @@ function collect() {
   // crossMap：mapType 反查出来的档不是本服图——即「你的视角此刻真在跨服战场图上」。
   // kind 用的是形态位（跨服赛季整季为真），两者相差一个「赛季中回了原战区」的时间窗，
   // 需要严判「此刻真在战场图」的 feat（如破坏性动作）读 crossMap，不要读 kind。
+  // 跨服登录态（换服重连）必须兜底为 true：此时 mapType 仍是本服图变体（盟决实证 202），
+  // 只看 mapType 会把敌对战服误判成本服图。
   var mapKind = KIND_OF_MAPTYPE[raw.mapTypeName];
   // 谓词链与 mapType 反查不一致时不打 warn（两者本就可不同时为真：赛季中你在家，
   // 形态位为真而 mapType 仍是本服图），原始两侧值都在 raw 里，dump() 供诊断对照。
@@ -208,7 +235,7 @@ function collect() {
     phase: phaseOf(sig),
     gen: k.gen,
     watching: watching,
-    crossMap: !!(mapKind && mapKind !== KIND.homeland),
+    crossMap: !!sig.crossLogin() || !!(mapKind && mapKind !== KIND.homeland),
     ready: true,
     reason: k.reason,
     raw: raw,

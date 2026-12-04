@@ -36,7 +36,8 @@ function rallyGridInnerHTML(val, fd, cfg, fid) {
     cols
       .map(
         (c, i) =>
-          `<span class="pc-rgcell pc-rgc-${i}"${c ? '' : ' aria-hidden="true"'}>${c ? escAttr(c) : '&nbsp;'}</span>`,
+          // 表头也带 title：窄屏（≤430）允许两行后仍可能有极端省略，悬停可看全文；空占位保持 aria-hidden
+          `<span class="pc-rgcell pc-rgc-${i}"${c ? ` title="${escAttr(c)}"` : ' aria-hidden="true"'}>${c ? escAttr(c) : '&nbsp;'}</span>`,
       )
       .join('') +
     `</div>`;

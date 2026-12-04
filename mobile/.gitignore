@@ -1,0 +1,27 @@
+# 依赖
+node_modules/
+
+# 远程升级 HMAC 密钥（本地私钥文件，绝不入库）
+.update-key
+
+# 注入资产：由 npm run build 从 extension/dist 同步 + shim 打包生成
+android/app/src/main/assets/pcc/*.js
+android/app/src/main/assets/pcc/*.json
+
+# Android 构建产物
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.kotlin/
+.idea/
+*.iml
+*.apk
+*.aab
+
+# 正式签名材料（本机私有，绝不入库；见 scripts/init-release-key.mjs）
+android/keystore/
+android/keystore.properties
+
+# 分发出口（命令行构建的 APK 副本）
+out/

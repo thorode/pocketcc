@@ -1,8 +1,8 @@
 // 浮动图标的坐标原语：默认位/钳制/宽松兜底 + 读盘（含旧全局键一次性认领）。
-// 只依赖尺寸常量与存储层，被 index（拖拽/resize）复用。
+// 只依赖图标直径（按视口收敛，iconSize）与存储层，被 index（拖拽/resize）复用。
 import { createLog } from '../log.js';
 import { storage } from '../storage.js';
-import { ICON_SIZE, POS_KEY } from './consts.js';
+import { iconSize, POS_KEY } from './consts.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=CORE，与原 ui.js 一致） */
 const logCore = createLog('CORE');
@@ -12,7 +12,8 @@ const logCore = createLog('CORE');
  * @returns {{x:number, y:number}}
  */
 export function defaultPos() {
-  return { x: window.innerWidth - ICON_SIZE - 24, y: window.innerHeight - ICON_SIZE - 24 };
+  const size = iconSize();
+  return { x: window.innerWidth - size - 24, y: window.innerHeight - size - 24 };
 }
 
 /**
@@ -21,9 +22,10 @@ export function defaultPos() {
  * @returns {{x:number, y:number}}
  */
 export function clampPos(pos) {
+  const size = iconSize();
   return {
-    x: Math.max(0, Math.min(pos.x, window.innerWidth - ICON_SIZE)),
-    y: Math.max(0, Math.min(pos.y, window.innerHeight - ICON_SIZE)),
+    x: Math.max(0, Math.min(pos.x, window.innerWidth - size)),
+    y: Math.max(0, Math.min(pos.y, window.innerHeight - size)),
   };
 }
 

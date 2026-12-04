@@ -1,8 +1,9 @@
 /**
  * 异能秘境 feat（reactor id:'secretRealm'，活动设置分组）装配层。
  *
- * 门控：reactor kinds:['pab'] + places:['world']；真正闸门 realmActive()
- *   = scene.name()==='NWorldMap' && secretRealm.isPabBattleMap()；各引擎每拍/每事件复检，非秘境即长睡。
+ * 门控：reactor 放行秘境图与家园大厅；七地图引擎的闸门仍是 realmActive()，组队另用 teamActive()
+ *   = !realmActive()（家园/世界地图组队，进战场即停）；各引擎每拍/每事件复检，非对应场景即长睡。
+ *   面板可用性另按活动阶段置灰（不在秘境图且活动未开启/实例未接管时整卡置灰，仅观感，不影响配置与启用）。
  * 总闸：feat enabled。拾取/增益井/拍宠物/BOSS 攻打+投喂+石头/商店低保/编队治疗默认生效、无独立开关；
  *   自动驾驶（含攻击警告应对）有面板开关（默关）；侦察囤情报无开关——选抓宠（drivePetLevel>0）且自动驾驶开启即默认生效。
  *
@@ -33,7 +34,8 @@
  *     （表商店锚点 + 服务器权威 BOSS 坐标 + 901 主动拉视口）；受击逃帐→回攻→BOSS 档（21 开打 / 22 读秒窗上平台）
  *     →商店档→资源巡航→探索；到点 161 驻留买货、173/163 拿空即走、176/177 交给 boss.js。攻击警告应对
  *     （21534 验真后撤离/硬刚）已并入本引擎威胁块，仅队长自动驾驶生效；开启时 boss.js 让出非 BOSS 点的攻打行军；仅队长可发 8521。
- *     不抓宠（drivePetLevel=0）时若已停在 172 野宠点立即撤出（beast-off-leave 档：不攻打、不拍、不当落脚）。
+ *     自动驾驶档不抓宠（drivePetLevel=0）时若已停在 172 野宠点立即撤出（beast-off-leave 档：不攻打、不拍、不当落脚）；
+ *     手动档（drive 关）不接管拍宠节奏——capture 对任何星级都照常自动拍。
  *   • scout.js 侦察囤情报（无面板开关，派生闸＝自动驾驶开启且抓宠等级>0）：对 10018 快照里的就近野生点（172）先
  *     8536 BEAST_INFO 免费预检（应答带 beastId 即「已侦察」，直接囤、不花道具），无 beastId 且道具/冷却允许才
  *     8537 BEAST_SCOUT（扣 1 个 41001）；品质取 `enigma_beast[beastId].quality` 攒进内存缓存喂抓宠品质闸。
@@ -46,7 +48,7 @@
  *   - **秘境隔离**：core/scene-watcher.js 的 world 门对 kind===pab 收口——秘境图内除显式声明 kinds:['pab'] 的
  *     本 feat 外一律 pause，故本 feat 无需声明 offInCombat，日常/战斗类 feat 也不用逐个声明。
  *
- * 分层：index.js 装配 + 七引擎（capture/pickup/heal/boss/shop/pilot/scout）+ constants.js 协议字典；
+ * 分层：index.js 装配 + 七地图引擎（capture/pickup/heal/boss/shop/pilot/scout）+ 组队引擎 + constants.js 协议字典；
  *   feats 间不互 import。
  */
 import { reactor } from '../../../core/reactor.js';
@@ -62,6 +64,7 @@ import { ShopEngine, shopItemIdSet, shopType3ItemIds } from './shop.js';
 import { PilotEngine } from './pilot.js';
 import { PLANS, planIds } from './plans.js';
 import { ScoutEngine } from './scout.js';
+import { TeamEngine, sanitizeTeamUids, sanitizeTeamPresets } from './team.js';
 import {
   CMD_MARCH_MOVE,
   TABLE_ITEM,
@@ -83,10 +86,10 @@ const log = createLog('SECRETM');
 /** @type {object|null} reactor 上下文（install/run 时置入） */
 var ctxRef = null;
 /**
- * 当前激活的七个引擎实例（run 建、pause 停）。必须持有引用，否则引擎的 `stop()` 在全仓无调用方：
+ * 当前激活的引擎实例（run 建、pause 停）。必须持有引用，否则引擎的 `stop()` 在全仓无调用方：
  *   reactor pause 只摘 ctx.on.* 登记的触发器，管不到引擎自建的 #timer / 在飞 await 循环，
  *   不存引用就会让「暂停前的陈旧快照」在 resume 后被旧引擎继续发成写请求。
- * @type {{pickup:object|null, capture:object|null, heal:object|null, boss:object|null, shop:object|null, drive:object|null, scout:object|null}}
+ * @type {{pickup:object|null, capture:object|null, heal:object|null, boss:object|null, shop:object|null, drive:object|null, scout:object|null, team:object|null}}
  */
 var engines = {
   pickup: null,
@@ -96,6 +99,7 @@ var engines = {
   shop: null,
   drive: null,
   scout: null,
+  team: null,
 };
 /**
  * 终局闩（大BOSS 死局→奖励弹窗 hold→最后一趟商店→本场收场）的**模块级**快照：
@@ -106,6 +110,12 @@ var engines = {
  * @type {{fb:number, phase:string, until:number}|null}
  */
 var matchOver = null;
+/**
+ * WORLD_CHANGE 总线退订句柄（run 订阅、pause 退订）：世界态翻转（进图/切图）直接影响
+ *   teamActive()=!realmActive()，须立即唤醒组队引擎复检，不等它从长睡里自然醒。
+ * @type {function():void|null}
+ */
+var offWorld = null;
 /**
  * 面板模块配置（configure 推入，引擎惰性读）：物品拾取/增益井/拍宠物三大能力默认生效、无独立开关，这里只剩可配置的子项——
  *   pickItems=itemlist 状态对象 `{ [idStr]: {on:0|1, shop?:0|1, max:number} }`，idStr 前缀 `item:`（道具维度，含资源点产出）/`pet:`；
@@ -151,6 +161,7 @@ var modCfg = {
   },
   leave: { enabled: false },
   scout: { enabled: false },
+  team: { mode: 'leader', uids: [], autoMarch: false, presets: [1, 0, 0] },
 };
 
 /**
@@ -159,6 +170,11 @@ var modCfg = {
  */
 function realmActive() {
   return scene.name() === 'NWorldMap' && secretRealm.isPabBattleMap();
+}
+
+/** 组队只在非秘境战场执行：家园/世界地图建队、审批、派兵；进战场后队伍已定型、派兵已完成，引擎空转长睡。 */
+function teamActive() {
+  return !realmActive();
 }
 
 /**
@@ -401,6 +417,8 @@ function buildEnv() {
       return !!(ctxRef && ctxRef.alive());
     },
     realmActive: realmActive,
+    teamActive: teamActive,
+    net: ctxRef && ctxRef.net,
     cfg: function () {
       return modCfg;
     },
@@ -696,10 +714,11 @@ function sanitizeDrive(raw) {
  * @returns {{pickItems:object, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:object}}
  */
 function buildModuleCfg(c) {
-  const order = sanitizePickOrder(c && c.pickOrder);
+  const raw = c || {};
+  const order = sanitizePickOrder(raw.pickOrder);
   const rank = {};
   for (let i = 0; i < order.length; i++) if (rank[order[i]] == null) rank[order[i]] = i;
-  const pickItems = sanitizePickItems(c && c.pickItems);
+  const pickItems = sanitizePickItems(raw.pickItems);
   return {
     pickItems: pickItems,
     pickOrder: order,
@@ -708,7 +727,17 @@ function buildModuleCfg(c) {
     boss: BOSS_AUTO,
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
-    drive: sanitizeDrive(pickDriveRaw(c)),
+    drive: sanitizeDrive(pickDriveRaw(raw)),
+    team: {
+      mode: raw.teamMode === 'member' ? 'member' : 'leader',
+      uids: sanitizeTeamUids(raw.teamUids),
+      autoMarch: raw.teamAutoMarch === true,
+      presets: sanitizeTeamPresets([
+        raw.teamMarchPreset1,
+        raw.teamMarchPreset2,
+        raw.teamMarchPreset3,
+      ]),
+    },
   };
 }
 
@@ -725,11 +754,11 @@ function configure(c) {
 }
 
 /**
- * 收掉七个引擎（幂等）：只清各自的定时器与待发队列，事件退订仍由 reactor 统一摘除。
+ * 收掉所有引擎（幂等）：只清各自的定时器与待发队列，事件退订仍由 reactor 统一摘除。
  * 停用异常不阻断（下一个引擎照收），且引用一律置 null，免得脏实例被当成还活着。
  */
 function stopEngines() {
-  for (const k of ['pickup', 'capture', 'heal', 'boss', 'shop', 'drive', 'scout']) {
+  for (const k of ['pickup', 'capture', 'heal', 'boss', 'shop', 'drive', 'scout', 'team']) {
     const e = engines[k];
     if (!e) continue;
     engines[k] = null;
@@ -748,11 +777,16 @@ function stopEngines() {
  */
 function pause() {
   stopEngines();
+  if (offWorld) {
+    offWorld();
+    offWorld = null;
+  }
 }
 
 /**
- * 运行（激活）：起七引擎。拾取靠事件订阅（退订由 reactor 托管），拍宠物/治疗/BOSS/商店/自动驾驶靠 createCycle 电平循环；
- *   二者内部各自复检 realmActive()/alive()，非秘境或未激活即空转长睡。resume 重跑 run 时引擎 start 幂等。
+ * 运行（激活）：起七地图引擎与组队引擎。拾取靠事件订阅（退订由 reactor 托管），其余靠 createCycle 电平循环；
+ *   各引擎内部复检 realmActive()/teamActive()/alive()：不在对应场景或未激活时睡长拍（组队 60s/地图 60s，
+ *   活动期外组队 10min，阶段边界睡到 currStageEndTimeMs），由推送/切图 kick 早醒；resume 重跑 run 时 start 幂等。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
@@ -792,6 +826,28 @@ function run(ctx) {
   //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（172 不在巡航档）；订阅 10018 需 ctx，仅本人背包动作不要求队长，见 scout.js 文件头
   engines.scout = new ScoutEngine(env);
   engines.scout.start(ctx);
+  // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
+  engines.team = new TeamEngine(env);
+  engines.team.start(ctx);
+  // 活动信息推送 21538（全量 info）：落快照并唤醒组队引擎——开赛/换挡/关赛即时生效，
+  //   不依赖长睡到点（9470 只在边界补拉，平日靠这条推送与 WORLD_CHANGE 唤醒）。
+  const tp = secretRealm.teamProtocols();
+  if (tp.pushInfo > 0) {
+    ctx.on.push(tp.pushInfo, (ev) => {
+      const body = ev && ev.data ? ev.data.info || ev.data : null;
+      if (body) secretRealm.noteActivityInfo(body);
+      const t = engines.team;
+      if (t && typeof t.kick === 'function') t.kick();
+    });
+  }
+  // 进/出秘境或切图：teamActive() 翻面，立即 kick 一拍让组队引擎按新场景重判
+  //   （否则 60s 场景外长睡要等整个休眠周期）。bus 不经 ctx.on，故 pause 时手动退订。
+  if (!offWorld) {
+    offWorld = bus.on(EVT.WORLD_CHANGE, () => {
+      const t = engines.team;
+      if (t && typeof t.kick === 'function') t.kick();
+    });
+  }
   log.info(
     'started (item overrides=%d, buff classes=%d, boss=%s/%s, stone=%s, shop=%s, drive=%s/stand=%s/petLevel=%d).',
     Object.keys(modCfg.pickItems).length,
@@ -819,10 +875,18 @@ reactor.register({
   label: '异能秘境',
   storageKey: 'pocketcc.feat.secretRealm',
   symbols: ['pabController', 'watchNet', 'mapNewBiz', 'dataCenter'],
-  // 秘境隔离（P3 第 4 刀，原 core/pab-watcher.js 并入 world-state）：kind===pab 时 world 门只放行 kinds 显式含 'pab' 的 feat，
-  // 故本 feat 声明 kinds:['pab']——非秘境即 pause，进秘境自动 resume（引擎内 realmActive() 再复检一次，双保险）。
-  kinds: ['pab'],
-  places: ['world'], // 秘境共用主世界场景名 NWorldMap
+  // 秘境隔离（P3 第 4 刀，原 core/pab-watcher.js 并入 world-state）：kind===pab 时 world 门只放行 kinds 显式含 'pab' 的 feat。
+  // 家园大厅允许运行组队引擎，其余地图动作仍由 realmActive() 二次收紧。
+  kinds: ['pab', 'homeland'],
+  places: ['world', 'base'], // 世界/大厅组队建队、审批、派兵；进战场即由 teamActive() 停，七地图引擎仍由 realmActive() 收紧
+  // 面板可用性：秘境图内常亮；大厅里只有活动在期（阶段 1~4）才亮，未开启/实例未接管整卡置灰。
+  // 纯观感：置灰不禁止勾选与改参数，活动开启后自动恢复。
+  available: function () {
+    if (realmActive()) return true;
+    var state = secretRealm.activityState();
+    if (state == null) return { ok: false, reason: '异能秘境活动未开启' };
+    return state >= 1 && state <= 4 ? true : { ok: false, reason: '异能秘境活动未开启' };
+  },
   // 不声明 offInCombat：本 feat 是停靠态拾取/拍宠物，无战斗语义；秘境地图内其它 feat 由 world 门的 kind===pab 隔离统一规避
   defaults: {
     enabled: false,
@@ -836,12 +900,17 @@ reactor.register({
     drivePetLevel: 4,
     drivePlaneLeadSec: 60,
     drivePlan: 'default',
+    teamMode: 'leader',
+    teamUids: [],
+    teamAutoMarch: false,
+    teamMarchPreset1: 1,
+    teamMarchPreset2: 0,
+    teamMarchPreset3: 0,
   },
-  // 配置版本 v2：抓宠两字段（driveBeast/driveBeastQuality）合并为 drivePetLevel select；
-  //   拿满离场链废弃（leave.js 删除）、侦察改派生闸（scoutEnabled 删除）。migrate 保留旧抓宠意图。
-  version: 2,
+  // 配置版本 v3：组队模式/UID/三槽派兵字段；v2 的抓宠与侦察迁移仍保留。
+  version: 3,
   /**
-   * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)。
+   * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)；v3 增加组队字段。
    * 不替用户猜新意愿：原来关打野→不抓宠(0)；原来开→旧星级夹 [1,4]（旧 5 星夹到 4，select 上限）。
    * 四个旧键迁移后删除（返回新对象：registry 会先清 c 再 assign 产物，同引用返回会丢配置）。
    * @param {object} c 存量配置（已与 defaults 合并）
@@ -849,8 +918,15 @@ reactor.register({
    * @returns {object} 迁移后配置
    */
   migrate: function (c, from) {
-    if (from >= 2) return c;
+    if (from >= 3) return c;
     const out = Object.assign({}, c);
+    out.teamMode = out.teamMode === 'member' ? 'member' : 'leader';
+    out.teamUids = sanitizeTeamUids(out.teamUids);
+    out.teamAutoMarch = out.teamAutoMarch === true;
+    out.teamMarchPreset1 = sanitizeTeamPresets([out.teamMarchPreset1])[0];
+    out.teamMarchPreset2 = sanitizeTeamPresets([out.teamMarchPreset2])[0];
+    out.teamMarchPreset3 = sanitizeTeamPresets([out.teamMarchPreset3])[0];
+    if (from >= 2) return out;
     const q = Number(out.driveBeastQuality);
     let lv = Number.isFinite(q) ? Math.round(q) : 4;
     if (lv < 1) lv = 1;
@@ -860,10 +936,61 @@ reactor.register({
     delete out.driveBeastQuality;
     delete out.autoLeaveEnabled;
     delete out.scoutEnabled;
-    log.info('config migrated to v2 (from v%d): drivePetLevel=%d.', from | 0, out.drivePetLevel);
+    log.info('config migrated to v3 (from v%d): drivePetLevel=%d.', from | 0, out.drivePetLevel);
     return out;
   },
   fields: [
+    {
+      key: 'teamMode',
+      type: 'select',
+      label: '组队模式',
+      section: '自动组队',
+      options: [
+        { value: 'leader', label: '队长模式' },
+        { value: 'member', label: '队员模式' },
+      ],
+      hint: '队长模式=没队伍时自动建队，并只给清单中勾选的队员审批；队员模式=只申请清单中勾选队长创建的队伍。',
+    },
+    {
+      key: 'teamUids',
+      type: 'uidlist',
+      label: '组队 UID 清单',
+      section: '自动组队',
+      itemCheck: true,
+      itemLabel: '玩家',
+      max: 10,
+      hint: '同一份清单随模式切换含义：队长模式只审批勾选队员；队员模式只申请勾选队长的队伍。未勾选不会审批或申请。',
+    },
+    {
+      key: 'teamAutoMarch',
+      type: 'checkbox',
+      label: '入队后自动派兵',
+      section: '自动组队',
+      hint: '默认关。仅给本人尚未派兵的队伍派出下面三槽预设；不自动准备、不开始战斗、不退出队伍。三槽共享兵力/英雄/军阵额度。',
+    },
+    ...[1, 2, 3].map(function (slot) {
+      return {
+        key: 'teamMarchPreset' + slot,
+        type: 'select',
+        label: '派兵队列 ' + slot,
+        section: '自动组队',
+        options: [
+          { value: 0, label: '空槽' },
+          { value: 1, label: '战斗预设 1' },
+          { value: 2, label: '战斗预设 2' },
+          { value: 3, label: '战斗预设 3' },
+          { value: 4, label: '战斗预设 4' },
+          { value: 5, label: '战斗预设 5' },
+          { value: 6, label: '战斗预设 6' },
+          { value: 7, label: '战斗预设 7' },
+          { value: 8, label: '战斗预设 8' },
+        ],
+        showIf: function (cfg) {
+          return !!(cfg && cfg.teamAutoMarch);
+        },
+        hint: '三槽按顺序派出，可选同一预设；0=空槽。派兵前一次性重算三槽共享额度。',
+      };
+    }),
     {
       key: 'pickItems',
       type: 'itemlist',
@@ -884,7 +1011,7 @@ reactor.register({
         },
       },
       topHint:
-        '可拖拽排序，越靠前越先拾；拾取/商店=两个渠道勾选，数字=目标持有量（0=补/拾到携带上限）',
+        '可拖拽排序，越靠前越先拾；拾取/商店=两个渠道勾选，数字=目标持有量（0=补/拾到携带上限，超出自动修正）',
       items: buildPickPool,
       hint: '拾取=自动捡掉落箱/资源点；商店=停店时自动补货，两者共用目标持有量（谁先到谁停）。置灰=该渠道不可用。',
     },

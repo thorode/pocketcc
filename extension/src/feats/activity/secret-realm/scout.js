@@ -162,7 +162,7 @@ export class ScoutEngine {
     const env = this.#env;
     const g = this.#gates;
     if (!env.alive()) return 0;
-    if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.scoutScanMs;
+    if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.realmOffMs;
     // 派生闸（二轮收口，无面板开关）：选抓宠（petLevel>0）且自动驾驶开启才侦察——
     //   遇野宠先免费预检确认星级喂品质闸；不抓宠/drive 关时情报无消费者且省勘察车。
     const dv = env.cfg().drive || {};
@@ -433,6 +433,7 @@ export class ScoutEngine {
     }
     createCycle({
       log: env.log,
+      label: 'scout',
       alive: function () {
         return self.#active && env.alive();
       },

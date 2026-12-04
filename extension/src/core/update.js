@@ -8,13 +8,16 @@
 // 构建期 define 符号在 eslint.config.js 扩展段统一登记；此处一律用 typeof 兜底，便于 node 测试环境直接 import。
 
 import { CHAN_SUFFIX, CHANNEL_NAME } from './constants.js';
+import { UPDATE_PUBKEY_SPKI, UPDATE_SIG_ALG } from './update-keys.js';
 
 /** @type {string} 构建版本号 */
 const VERSION = typeof __PCC_VERSION__ === 'string' ? __PCC_VERSION__ : 'dev';
 /** @type {string} 远程更新基址（含结尾斜杠；空串 = 通道未配置，dev 包即此态） */
 const OSS_BASE = typeof __OSS_BASE__ === 'string' ? __OSS_BASE__ : '';
-/** @type {string} 完整性 HMAC 密钥（构建期内联；空串 = 无法验签，等同通道关闭） */
-const UPDATE_KEY = typeof __UPDATE_KEY__ === 'string' ? __UPDATE_KEY__ : '';
+/**
+ * 客户端不再内置任何签名密钥：非对称方案下只需公钥（update-keys.js，公开常量、可入库）。
+ * 清单仍带 hmac 字段是为了兼容已分发的旧壳（它们只认 hmac），新壳不再参与 HMAC 运算。
+ */
 /**
  * @type {boolean} 本通道的发布身份是否带摘要：正式通道只看版本号，快照通道看「版本号@摘要前 8 位」。
  * 快照通道刻意把版本号钉在同一个号上、靠摘要推动更新，故摘要必须是与版本号正交的一维——
@@ -26,7 +29,7 @@ const DIGEST_IDENTITY = CHANNEL_NAME !== 'release';
 export const CACHE_KEY = `pccupd${CHAN_SUFFIX}:bundle`;
 /** @type {string} 通道运行快照的持久键（检查时刻/失败计数/服务来源等，冷启动 SW 也要能读出可展示的事实） */
 export const STATE_KEY = `pccupd${CHAN_SUFFIX}:state`;
-/** @type {string} 升级偏好（自动检查开关/锁定版本/被吊销版本）的持久键 */
+/** @type {string} 升级偏好（自动检查开关/被隔离版本）的持久键 */
 export const PREF_KEY = `pccupd${CHAN_SUFFIX}:pref`;
 /** @type {string} 包内主程序路径（相对扩展根，声明在 manifest.content_scripts；远程只发 JSON，不执行 JS） */
 export const MAIN_URL = 'dist/remote.js';
@@ -46,6 +49,10 @@ export const ASK_TIMEOUT_MS = 4000;
 export const WAKE_MIN_INTERVAL_MS = 60000;
 /** @type {string} latest.json 相对路径 */
 export const LATEST_FILE = 'latest.json';
+/** @type {string} shell.json 相对路径（壳更新提醒清单，与远程体清单各管一份产物、互不引用） */
+export const SHELL_FILE = 'shell.json';
+/** @type {number} 壳清单检查的最小间隔（毫秒）：壳是季度级产物，12 小时足够新鲜；手动检查不受此闸限制 */
+export const SHELL_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 /** @type {number} 清单 versions 保留条数 */
 export const KEEP_VERSIONS = 5;
 
@@ -76,11 +83,12 @@ export function ossBase() {
 }
 
 /**
- * 通道是否可用：基址与密钥齐备才允许出网。
+ * 通道是否可用：基址与验签公钥齐备才允许出网。
+ * 公钥是公开常量（随壳分发），客户端不含任何签名密钥——这正是非对称方案的意义。
  * @returns {boolean}
  */
 export function configured() {
-  return !!OSS_BASE && !!UPDATE_KEY;
+  return !!OSS_BASE && !!UPDATE_PUBKEY_SPKI;
 }
 
 /**
@@ -172,7 +180,7 @@ export function pendingIdentity({
  * 解析更新清单：文本或对象都吃，字段缺失/类型不符时归零，不可用时回 null（绝不抛）。
  * 清单是唯一可被远端改写的面，因此只认相对 file，不接受它指定 host。
  * @param {string|object|null|undefined} raw 清单原文或已解析对象
- * @returns {{latest:string,file:string,min:string,shellMin:string,sha256:string,hmac:string,size:number,notes:string,versions:Array<{ver:string,file:string,notes:string,sha256:string,hmac:string}>}|null}
+ * @returns {{latest:string,file:string,min:string,shellMin:string,sha256:string,hmac:string,sig:string,sigAlg:string,size:number,notes:string,versions:Array<{ver:string,file:string,notes:string,sha256:string,hmac:string,sig:string}>}|null}
  */
 export function parseLatest(raw) {
   let obj = raw;
@@ -190,7 +198,7 @@ export function parseLatest(raw) {
   const versions = (Array.isArray(obj.versions) ? obj.versions : [])
     .map((v) =>
       typeof v === 'string'
-        ? { ver: v, file: '', notes: '', sha256: '', hmac: '' }
+        ? { ver: v, file: '', notes: '', sha256: '', hmac: '', sig: '' }
         : v && typeof v === 'object'
           ? {
               ver: str(v.ver),
@@ -198,6 +206,8 @@ export function parseLatest(raw) {
               notes: str(v.notes),
               sha256: lower(v.sha256),
               hmac: lower(v.hmac),
+              // 签名是 base64，大小写敏感：只 trim，绝不能 lower
+              sig: str(v.sig),
             }
           : null,
     )
@@ -209,9 +219,42 @@ export function parseLatest(raw) {
     shellMin: str(obj.shellMin),
     sha256: lower(obj.sha256),
     hmac: lower(obj.hmac),
+    sig: str(obj.sig),
+    sigAlg: str(obj.sigAlg),
     size: Number(obj.size) || 0,
     notes: str(obj.notes),
     versions: versions,
+  };
+}
+
+/**
+ * 解析壳清单：壳只有「当前最新」一个值，字段缺失即回 null（绝不抛）。
+ * 与 parseLatest 同一纪律：只要求 file 非空，相对路径的合法性由 assertUrl 在拼地址时把关；
+ * 壳清单损坏绝不影响远程体通道——调用方按「没有壳更新信息」静默处理。
+ * @param {string|object|null|undefined} raw 清单原文或已解析对象
+ * @returns {{latest:string,id:string,file:string,sha256:string,size:number,notes:string,publishedAt:string}|null}
+ */
+export function parseShell(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const latest = str(obj.latest);
+  const file = str(obj.file);
+  if (!latest || !file) return null;
+  return {
+    latest: latest,
+    id: lower(obj.id),
+    file: file,
+    sha256: lower(obj.sha256),
+    size: Number(obj.size) || 0,
+    notes: str(obj.notes),
+    publishedAt: str(obj.publishedAt),
   };
 }
 
@@ -230,6 +273,18 @@ export function assertUrl(file, base) {
   if (f.charAt(0) === '/' || /[\\?#]/.test(f) || f.indexOf('..') !== -1) return '';
   if (/[\s\x00-\x1f]/.test(f)) return '';
   return b.charAt(b.length - 1) === '/' ? b + f : b + '/' + f;
+}
+
+/**
+ * 更新文件白名单：配置固定文件名，或发布端生成的版本/摘要文件名；不接受任意扩展内路径。
+ * @param {string} file 清单给的相对文件名
+ * @returns {boolean} 是否允许按更新配置下载
+ */
+export function isRemoteConfigFile(file) {
+  return (
+    file === REMOTE_CONFIG_FILE ||
+    /^pocketcc-remote-config-\d+(?:\.\d+)*(?:-[0-9a-f]{8})?\.json$/.test(file)
+  );
 }
 
 /**
@@ -260,17 +315,38 @@ export function assertDashcamUrl(url, kind) {
 }
 
 /**
- * 清单地址：基址永远取自壳内常量，只加一个防缓存查询串（OSS 侧对 latest.json 也配了 no-cache，双重保险）。
+ * 清单地址：基址永远取自壳内常量，只加一个防缓存查询串（OSS 侧对清单也配了 no-cache，双重保险）。
  * ts 由调用方给，本函数因此不取时钟、可离线单测。
+ * @param {string} file 清单相对路径
+ * @param {number|string} [ts] 防缓存时间戳
+ * @param {string} [base] 基址（缺省用构建期内联值）
+ * @returns {string} 未配置基址则空串
+ */
+function stampedUrl(file, ts, base) {
+  const u = assertUrl(file, base === undefined ? OSS_BASE : base);
+  if (!u) return '';
+  const q = ts === undefined || ts === '' ? String(Date.now()) : String(ts);
+  return `${u}?_t=${q}`;
+}
+
+/**
+ * 远程体清单地址（latest.json）。
  * @param {number|string} [ts] 防缓存时间戳
  * @param {string} [base] 基址（缺省用构建期内联值）
  * @returns {string} 未配置基址则空串
  */
 export function latestUrl(ts, base) {
-  const u = assertUrl(LATEST_FILE, base === undefined ? OSS_BASE : base);
-  if (!u) return '';
-  const q = ts === undefined || ts === '' ? String(Date.now()) : String(ts);
-  return `${u}?_t=${q}`;
+  return stampedUrl(LATEST_FILE, ts, base);
+}
+
+/**
+ * 壳清单地址（shell.json）：与 latest.json 同一套基址与防缓存纪律。
+ * @param {number|string} [ts] 防缓存时间戳
+ * @param {string} [base] 基址（缺省用构建期内联值）
+ * @returns {string} 未配置基址则空串
+ */
+export function shellUrl(ts, base) {
+  return stampedUrl(SHELL_FILE, ts, base);
 }
 
 /** @returns {string} 远程配置文件 URL（未配置基址则空串） */
@@ -285,29 +361,31 @@ export function remoteConfigUrl() {
  * @param {ReturnType<parseLatest>|null} latest 已解析清单
  * @param {string} ver 目标版本
  * @param {string} [file] 目标正文的相对路径（快照通道按它区分同号多份）
- * @returns {{sha256:string,hmac:string}}
+ * @returns {{sha256:string,hmac:string,sig:string}}
  */
 export function tagsFor(latest, ver, file) {
-  if (!latest) return { sha256: '', hmac: '' };
+  if (!latest) return { sha256: '', hmac: '', sig: '' };
   const f = str(file);
   if (f) {
-    if (f === latest.file) return { sha256: latest.sha256, hmac: latest.hmac };
+    if (f === latest.file) return { sha256: latest.sha256, hmac: latest.hmac, sig: latest.sig };
     const byFile = latest.versions.find((v) => v.file && v.file === f);
-    if (byFile) return { sha256: byFile.sha256, hmac: byFile.hmac };
+    if (byFile) return { sha256: byFile.sha256, hmac: byFile.hmac, sig: byFile.sig };
   }
-  if (ver === latest.latest) return { sha256: latest.sha256, hmac: latest.hmac };
+  if (ver === latest.latest) return { sha256: latest.sha256, hmac: latest.hmac, sig: latest.sig };
   const hit = latest.versions.find((v) => v.ver === ver);
-  return hit ? { sha256: hit.sha256, hmac: hit.hmac } : { sha256: '', hmac: '' };
+  return hit
+    ? { sha256: hit.sha256, hmac: hit.hmac, sig: hit.sig }
+    : { sha256: '', hmac: '', sig: '' };
 }
 
 /**
  * 归并清单 versions：新条目优先，同一发布身份以新为准，按版本号降序只留最近几条（旧 js 不删，仅供回滚索引）。
  * 供发布脚本生成 latest.json 使用，同时也可被客户端拿来做快照校验。
  * 去重键随通道而变：正式通道一号一份（同号以新为准），快照通道同号码的不同摘要是两份不同的发布物，都得留着。
- * @param {Array<{ver:string,file:string,notes?:string,sha256?:string,hmac?:string}>|null|undefined} prev 旧列表
- * @param {Array<{ver:string,file:string,notes?:string,sha256?:string,hmac?:string}>|null|undefined} added 新条目
+ * @param {Array<{ver:string,file:string,notes?:string,sha256?:string,hmac?:string,sig?:string}>|null|undefined} prev 旧列表
+ * @param {Array<{ver:string,file:string,notes?:string,sha256?:string,hmac?:string,sig?:string}>|null|undefined} added 新条目
  * @param {number} [keep] 保留条数
- * @returns {Array<{ver:string,file:string,notes:string,sha256:string,hmac:string}>}
+ * @returns {Array<{ver:string,file:string,notes:string,sha256:string,hmac:string,sig:string}>}
  */
 export function mergeVersions(prev, added, keep = KEEP_VERSIONS) {
   const out = [];
@@ -322,6 +400,7 @@ export function mergeVersions(prev, added, keep = KEEP_VERSIONS) {
       notes: str(v.notes),
       sha256: lower(v.sha256),
       hmac: lower(v.hmac),
+      sig: str(v.sig),
     });
   }
   // 降序只按版本号：同号的多份快照保持入列顺序（added 在前 = 刚发的排前），不拿发布时刻排序
@@ -334,7 +413,7 @@ export function mergeVersions(prev, added, keep = KEEP_VERSIONS) {
  * 少写或写错任一键名，客户端都会把该版本判成「无可用目标」而静默不升级，故由单测把 build↔parse 往返回路钉住。
  * 消费方是 scripts/publish-oss.mjs（构建期）；客户端不引用它，打包时被 tree-shake 掉。
  * publishedAt 只给人看，parseLatest 刻意不认它（客户端不看发布时刻，只看版本高低）。
- * @param {{latest?:string, file?:string, sha256?:string, hmac?:string, size?:number, notes?:string, min?:string, shellMin?:string, prev?:{versions?:Array<object>|null}|null, added?:Array<{ver:string, file:string, notes?:string, sha256?:string, hmac?:string}>, publishedAt?:string, keep?:number}} p 本次发布的正文与人工吊销位
+ * @param {{latest?:string, file?:string, sha256?:string, hmac?:string, sig?:string, sigAlg?:string, size?:number, notes?:string, min?:string, shellMin?:string, prev?:{versions?:Array<object>|null}|null, added?:Array<{ver:string, file:string, notes?:string, sha256?:string, hmac?:string, sig?:string}>, publishedAt?:string, keep?:number}} p 本次发布的正文与人工吊销位
  * @returns {object} 可直接 JSON.stringify 上 OSS 的清单
  */
 export function makeLatest({
@@ -342,6 +421,8 @@ export function makeLatest({
   file = '',
   sha256 = '',
   hmac = '',
+  sig = '',
+  sigAlg = UPDATE_SIG_ALG,
   size = 0,
   notes = '',
   min = '',
@@ -358,11 +439,85 @@ export function makeLatest({
     file: str(file),
     sha256: lower(sha256),
     hmac: lower(hmac),
+    sig: str(sig),
+    sigAlg: str(sigAlg),
     size: Number(size) || 0,
     notes: str(notes),
     publishedAt: str(publishedAt),
     versions: mergeVersions(prev && prev.versions, added, keep),
   };
+}
+
+/**
+ * 生成 shell.json：parseShell 的生产侧对偶，两者同住本模块以守住「清单字段名单一真相」。
+ * 消费方是 scripts/publish-oss.mjs（构建期，带 --shell 时）；客户端不引用它，打包时被 tree-shake 掉。
+ * @param {{latest?:string, id?:string, file?:string, sha256?:string, size?:number, notes?:string, publishedAt?:string}} [p] 本次壳发布的产物信息
+ * @returns {object} 可直接 JSON.stringify 上 OSS 的清单
+ */
+export function makeShell({
+  latest = '',
+  id = '',
+  file = '',
+  sha256 = '',
+  size = 0,
+  notes = '',
+  publishedAt = '',
+} = {}) {
+  return {
+    latest: str(latest),
+    id: lower(id),
+    file: str(file),
+    sha256: lower(sha256),
+    size: Number(size) || 0,
+    notes: str(notes),
+    publishedAt: str(publishedAt),
+  };
+}
+
+/**
+ * 壳更新判据：出场口径与远程体同一套发布身份策略——正式通道只看版本号，
+ * 快照通道看「版本号@壳内容摘要前 8 位」：同版本号换了安装包也算新发布（版本号不必为每次快照递增）。
+ * 本机壳身份来自分发包里的 dist/shell-id.json（运行中的壳自读）；旧壳没有该文件时 id 为空，
+ * 判据退化为只比版本号——宁可不提示，也不猜。
+ * 只回答「有没有新壳」这个事实，下载地址由调用方在点击时 assertUrl(file) 拼——
+ * 渲染层不依赖基址能否解析（dev 包无基址也能显示这条提示，点下去才按无目标处理）。
+ * @param {{shellVer?:string, shellId?:string, shellLatest?:string, shellLatestId?:string, shellFile?:string, shellNotes?:string}} [p] 本机壳事实与壳清单快照
+ * @returns {{ver:string, file:string, notes:string}|null} ver 是发布身份串（正式=版本号，快照=版本号@摘要前8位）
+ */
+export function shellUpdateView({
+  shellVer = '',
+  shellId = '',
+  shellLatest = '',
+  shellLatestId = '',
+  shellFile = '',
+  shellNotes = '',
+} = {}) {
+  if (!shellLatest || !shellFile) return null;
+  const d = cmpVer(shellLatest, shellVer);
+  const sameVerNewPack =
+    d === 0 &&
+    DIGEST_IDENTITY &&
+    !!shellId &&
+    !!shellLatestId &&
+    lower(shellId) !== lower(shellLatestId);
+  if (d <= 0 && !sameVerNewPack) return null;
+  return { ver: identityOf(shellLatest, shellLatestId), file: shellFile, notes: shellNotes };
+}
+
+/**
+ * 1.0.0 壳的内置升级提醒（过渡，只提醒不阻断）：本机壳低于目标版本即提示。
+ * 目标 = 本通道壳安装包（core/shell-remind.js），只比版本号；1.0.1 起壳自带 shell.json 检测，
+ * 由 shellUpdateView 接管，本判据对达标版本恒为 null。
+ * 与 shellUpdateView 同一纪律：地址拼不出来时 url 回空串（点击无目标）；本机壳版本未知时不猜、不提示。
+ * @param {{shellVer?:string, target?:{ver?:string, file?:string, notes?:string}|null, base?:string}} [p]
+ *   shellVer 本机壳版本；target 提醒目标；base 基址覆写（缺省用构建期内联值，测试注入用）
+ * @returns {{ver:string, url:string, notes:string}|null}
+ */
+export function shellRemindView({ shellVer = '', target = null, base } = {}) {
+  const ver = str(shellVer);
+  if (!ver || !target || !target.ver || !target.file) return null;
+  if (cmpVer(target.ver, ver) <= 0) return null;
+  return { ver: str(target.ver), url: assertUrl(target.file, base), notes: str(target.notes) };
 }
 
 /**
@@ -389,11 +544,11 @@ function resolveTarget(latest) {
 
 /**
  * 下载决策：本次检查要不要拉包、拉哪个版本、还是被版本闸拦下。
- * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已吊销 → 用户锁定 → 已最新 → 下载。
+ * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已隔离 → 已最新 → 下载。
  * 「已最新」的判据随通道而变：正式通道只要目标版本不比本地高就算最新；
  * 快照通道同版本号还可以有不同的正文，故「不比本地高」**且**「摘要与本地就绪那份相同」才算了结——
  * 否则同一号下的新快照永不会被下载，而号不膨胀正是快照通道的设计前提。
- * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, locked?:boolean, blockedId?:string}} p 上下文
+ * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, blockedId?:string}} p 上下文
  *   readySha：本地就绪那份正文的摘要（快照通道靠它判断同号下是否已持有同一份）
  *   blockedId：上次执行抛错而被隔离的**发布身份**，不再重复下发（否则刷新即崩循环）
  * @returns {{action:'stay'|'download'|'block-shell'|'block-unsupported', ver:string, file:string, reason:string}}
@@ -403,7 +558,6 @@ export function pickBundle({
   readySha = '',
   latest = null,
   shellVer = '',
-  locked = false,
   blockedId = '',
 } = {}) {
   if (!configured()) return { action: 'stay', ver: readyVer, file: '', reason: 'unconfigured' };
@@ -423,7 +577,6 @@ export function pickBundle({
   if (blockedId && identityOf(target.ver, target.sha256) === blockedId) {
     return { action: 'stay', ver: readyVer, file: '', reason: 'quarantined' };
   }
-  if (locked) return { action: 'stay', ver: readyVer, file: '', reason: 'locked' };
   const d = cmpVer(target.ver, readyVer);
   if (d < 0) return { action: 'stay', ver: readyVer, file: '', reason: 'uptodate' };
   // 目标版本不比本地高：正式通道到此为止；快照通道还要问一句「本地那份就是同一正文吗」
@@ -490,34 +643,48 @@ export function isRevoked(reason) {
 }
 
 /**
- * 是否该提示「已就绪待刷新」：确有另一份发布物已下载，且未被锁定/未被用户「稍后」掉。
- * 三个入参统一按**发布身份**说话（由 pendingIdentity 得出），本函数不再自己推版本号高低：
- * 正式通道下身份串就是版本号（行为一字不变），快照通道下同号不同摘要也算「有待生效」。
- * @param {{state?:string, pendingId?:string, locked?:boolean, dismissedId?:string}} p 上下文
+ * 是否为「完整性校验未过」类失败原因（被篡改/未签/连钥都没得验）。
+ * 这类失败必须可见（面板 warn 横幅、「检查更新」不计入网络降级口径），
+ * 且与网络类失败分开记：它是被篡改的唯一信号，不能只当一次普通重试。
+ * 保留历史的 `hmac-mismatch`（旧壳写入的持久态仍会被读到），新判据不再产生它。
+ * @param {string} reason 状态机 reason
  * @returns {boolean}
  */
-export function shouldPromptUpdate({
-  state = '',
-  pendingId = '',
-  locked = false,
-  dismissedId = '',
-} = {}) {
+export function isIntegrityReason(reason) {
+  return (
+    reason === 'sha-mismatch' ||
+    reason === 'sig-mismatch' ||
+    reason === 'no-sig' ||
+    reason === 'no-key' ||
+    reason === 'no-tag' ||
+    reason === 'hmac-mismatch'
+  );
+}
+
+/**
+ * 是否该提示「已就绪待刷新」：确有另一份发布物已下载，且未被用户「稍后」掉。
+ * 三个入参统一按**发布身份**说话（由 pendingIdentity 得出），本函数不再自己推版本号高低：
+ * 正式通道下身份串就是版本号（行为一字不变），快照通道下同号不同摘要也算「有待生效」。
+ * @param {{state?:string, pendingId?:string, dismissedId?:string}} p 上下文
+ * @returns {boolean}
+ */
+export function shouldPromptUpdate({ state = '', pendingId = '', dismissedId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  if (locked || !pendingId) return false;
+  if (!pendingId) return false;
   if (dismissedId && dismissedId === pendingId) return false;
   return true;
 }
 
 /**
- * 图标角标是否该亮：有已下载的另一份发布物、且未锁定即为真。
+ * 图标角标是否该亮：有已下载的另一份发布物即为真。
  * 与 shouldPromptUpdate 只差「稍后」这一维——横幅是一次性告知，玩家点了稍后就该消失；
  * 小圆点是常驻的低打扰提醒，留着不至于让已下载的新版彻底隐身。
  * @param {Parameters<typeof shouldPromptUpdate>[0]} p 同 shouldPromptUpdate（dismissedId 本判据不看）
  * @returns {boolean}
  */
-export function shouldBadge({ state = '', pendingId = '', locked = false } = {}) {
+export function shouldBadge({ state = '', pendingId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  return !locked && !!pendingId;
+  return !!pendingId;
 }
 
 /**
@@ -567,13 +734,14 @@ export async function digestHex(text) {
 }
 
 /**
- * 正文 HMAC-SHA256（小写 hex）；密钥按 UTF-8 字节参与运算，缺省取构建期内联值。
+ * 正文 HMAC-SHA256（小写 hex）。仅供单测守住与旧壳时期的同口径；新客户端不再参与 HMAC 运算（无密钥可用）。
  * @param {string} text 正文
- * @param {string} [key] 密钥
+ * @param {string} key 密钥（必填：构建期已不再内联任何 HMAC 密钥）
  * @returns {Promise<string>}
  */
 export async function hmacHex(text, key) {
-  const k = key === undefined ? UPDATE_KEY : String(key);
+  const k = String(key === undefined ? '' : key);
+  if (!k) throw new Error('hmac key required');
   const c = subtle();
   const imported = await c.importKey(
     'raw',
@@ -587,26 +755,71 @@ export async function hmacHex(text, key) {
 }
 
 /**
- * 双验完整性：先比正文摘要，再比 HMAC。任一不符即回失败原因——这是被篡改的唯一信号，调用方须 warn 级记录。
+ * base64 → 字节（SPKI 公钥与签名都走 base64 传输）
+ * @param {string} b64 原文
+ * @returns {Uint8Array}
+ */
+function b64ToBytes(b64) {
+  const raw = atob(String(b64 || '').trim());
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/**
+ * 验证发布端对「版本号 + 正文摘要」的 ECDSA P-256 签名（IEEE P1363，base64）。
+ * 签名对象必须与发布脚本逐字节一致：`${ver}\n${sha256}`。客户端只有公钥，不含任何签名私钥。
+ * @param {string} ver 清单条目的版本号（发布时的 version）
+ * @param {string} sha256 正文摘要（小写 hex；签名覆盖它，故篡改正文必须同时篡改摘要）
+ * @param {string} sigB64 清单给的签名（base64）
+ * @param {string} [spkiB64] 公钥（缺省取内置常量；测试可注入）
+ * @returns {Promise<boolean>}
+ */
+export async function verifySignature(ver, sha256, sigB64, spkiB64) {
+  const spki = String(spkiB64 === undefined ? UPDATE_PUBKEY_SPKI : spkiB64).trim();
+  const sig = String(sigB64 || '').trim();
+  if (!spki || !sig) return false;
+  const c = subtle();
+  const key = await c.importKey(
+    'spki',
+    b64ToBytes(spki),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify'],
+  );
+  const data = utf8(`${str(ver)}\n${lower(sha256)}`);
+  return !!(await c.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64ToBytes(sig), data.buffer));
+}
+
+/**
+ * 验完整性：先比正文摘要，再验发布签名。摘要不符/签名缺失或错误一律拒绝执行——这是被篡改的唯一信号，调用方须 warn 级记录。
+ * 不回落 HMAC：新壳不含密钥；清单里的 hmac 字段只为兼容已分发的旧壳（它们跑的是旧判据代码）。
  * @param {string} text 正文
- * @param {string} wantSha 清单给的 SHA-256
- * @param {string} wantHmac 清单给的 HMAC
- * @param {string} [key] HMAC 密钥（缺省取构建期内联值）
+ * @param {string} ver 清单条目的版本号
+ * @param {{sha256?:string, hmac?:string, sig?:string}} tags 清单给的完整性标记
+ * @param {string} [pubkey] 公钥（缺省取内置常量；测试可注入）
  * @returns {Promise<{ok:boolean, reason:string, sha256?:string}>}
  */
-export async function verifyIntegrity(text, wantSha, wantHmac, key) {
-  const want1 = lower(wantSha);
-  const want2 = lower(wantHmac);
-  if (!want1 || !want2) return { ok: false, reason: 'no-tag' };
+export async function verifyIntegrity(text, ver, tags, pubkey) {
+  const t = tags || {};
+  const wantSha = lower(t.sha256);
+  if (!wantSha) return { ok: false, reason: 'no-tag' };
   let sha;
-  let mac;
   try {
     sha = await digestHex(text);
-    mac = await hmacHex(text, key);
   } catch (e) {
     return { ok: false, reason: 'no-crypto' };
   }
-  if (sha !== want1) return { ok: false, reason: 'sha-mismatch', sha256: sha };
-  if (mac !== want2) return { ok: false, reason: 'hmac-mismatch', sha256: sha };
-  return { ok: true, reason: '', sha256: sha };
+  if (sha !== wantSha) return { ok: false, reason: 'sha-mismatch', sha256: sha };
+  if (!String(t.sig || '').trim()) return { ok: false, reason: 'no-sig', sha256: sha };
+  const key = String(pubkey === undefined ? UPDATE_PUBKEY_SPKI : pubkey).trim();
+  if (!key) return { ok: false, reason: 'no-key', sha256: sha };
+  try {
+    const ok = await verifySignature(ver, sha, t.sig, key);
+    return ok
+      ? { ok: true, reason: '', sha256: sha }
+      : { ok: false, reason: 'sig-mismatch', sha256: sha };
+  } catch (e) {
+    return { ok: false, reason: 'no-crypto', sha256: sha };
+  }
 }
