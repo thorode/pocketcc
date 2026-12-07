@@ -211,3 +211,4 @@ Copyright (C) 2026 oldmanpushcart <oldmanpushcart@gmail.com>
 ## 安全审查记录
 
 2026-12-02 做了一轮后门/供应链安全审查，完整结果见 [security_audit_report.md](./security_audit_report.md)。当前源码未发现硬编码账号密码或明确的数据外传后门。审查发现的两项可利用问题已经修复：`postMessage` 通用存储代理现在拒绝写入 `pccupd:*` 升级键，且缓存正文在每次应用前重新做 SHA-256 + HMAC 双验；录制/日志上送 URL 现在只允许 `127.0.0.1`/`localhost:7391` 的 `/ingest` 与 `/log` 端点。远程更新机制已按推荐方案 A 落地：主程序 JS 固定随扩展包发布并由 `manifest.content_scripts` 直接注入，OSS 远程通道只下发 JSON 配置；配置补丁只能按 descriptor 白名单修改已声明的开关与标量字段，不会执行远程 JS。
+2026-12-07 合并上游 `dev-20261203`（55 个提交，`16a4bf8`）时，上游把 `extension/src/shell.js` 里 `new Function(text)()` 的远程代码执行链又带了回来，这次合并已拒绝该部分：远程仍然只下发 JSON 配置，动态执行点复扫为 0，`dist/shell.js` 也不再出现在构建产物与 `manifest.json` 白名单里。细节见 [security_audit_report.md](./security_audit_report.md) 第 7 节。

@@ -183,3 +183,15 @@
 - **Edge 功能加载**：保留上游本地脚本兼容注入，把兜底目标从已删除的 `shell.js` 改成包内 `remote.js`，避免 Edge 上因入口缺失而整片功能不启动。
 
 复审后仍需保持的边界：不能把静态审计说成“数学上绝对无后门”；本次没有发现新增的硬编码凭证外传地址或混淆执行器，但新增玩法会按用户启用情况操作游戏协议。后续合并仍应重点检查动态执行、通用网络代理、凭证导出与更新缓存写入。
+
+## 7. 上游合并复审（2026-12-07）
+
+- 合并来源：`oldmanpushcart/pocketcc` 的 `main`，本次 HEAD 为 `16a4bf8`（PR #4 `dev-20261203`，共 55 个提交），合并基点为 `bd4d0c6`。合并提交 `862070d` 的两个父提交分别是本地加固线 `ac18899` 与上游 `16a4bf8`。
+- **引入的上游新特性**：`token-shim.js`（MAIN 世界本地固定脚本）、页面看门狗（`bridge.js` 每 30s 心跳 + `pcc-watchdog` 150s 停摆阈值、`webglcontextlost` 90s 新鲜窗）、hero-recruit 面板等玩法；README 同步到 1.0.1 下载链接与安卓章节。
+- **上游再次带回后门**：上游 `extension/src/shell.js` 含 `new Function(text)()`，`esbuild.config.mjs` 带 `shellGroup` 产出 `dist/shell.js`，`manifest.json` 的 `web_accessible_resources` 与 `background.js` 的 `BOOT_READ_ALLOW` 也都引用 `dist/shell.js`。本次合并全部拒绝，未回流。
+- **四处冲突处置**：`BOOT_READ_ALLOW` 收敛为 `token-shim.js` / `anti-throttle.js` / `remote.js` 三份，去掉 `dist/shell.js`；`web_accessible_resources` 同步去掉 `dist/shell.js`；`page-boot.js` 保留上游新增的 `CRED_KEY` 导入（后续逻辑在用，删除会报未使用或漏功能）；README 取上游新版。
+- **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 418 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`extension/src/shell.js` 不存在，构建产物中也没有 `dist/shell.js`。
+- **验证**：安全与更新相关测试 10 个文件全部通过；ESLint 对改动文件 0 错误 0 警告；`node esbuild.config.mjs` 七个入口（token-shim / anti-throttle / page-boot / bridge / background / popup / remote）全部构建成功。
+- **仍保留的边界说明**：`shell.json` 只作为壳安装包提醒清单（纯 JSON 元数据）保留；整包 zip 的下载链接由用户手动点击触发，不构成远程执行。
+
+本轮仍未改变的结论：静态复扫只能证明「没有可执行的远程代码入口」，不能把结论说成数学上绝对无后门。后续每次合并上游，都应优先复查 `shell.js`、`shellGroup`、`new Function` 与 `BOOT_READ_ALLOW` 这四处。
