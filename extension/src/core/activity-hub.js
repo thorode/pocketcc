@@ -110,6 +110,8 @@ export function createActivityHub(o) {
   let scanEveryMs = 0;
   /** @type {number} 上次 841 发起时刻 */
   let lastScanAt = 0;
+  /** @type {number} 上次 841 全量成功替换快照的时刻；0=本次 run 还没有过完整快照 */
+  let lastScanOkAt = 0;
   /** @type {Promise<boolean>|null} 在飞 841（单飞） */
   let scanning = null;
   /** @type {Map<string,Promise<{activity:object|null,fresh:boolean}>>} 在飞 3103（按活动单飞） */
@@ -242,6 +244,7 @@ export function createActivityHub(o) {
         next.set(key, a);
       }
       snapshot = next;
+      lastScanOkAt = Date.now();
       for (const key of pendingBefore) {
         if (snapshot.has(key)) continue;
         if (pendingExtras.delete(key)) {
@@ -467,6 +470,7 @@ export function createActivityHub(o) {
     snapshot = new Map();
     pendingExtras = new Map();
     lastScanAt = 0;
+    lastScanOkAt = 0;
     lastRefreshAt.clear();
     log.info('stopped; snapshot cleared.');
   }
@@ -603,8 +607,9 @@ export function createActivityHub(o) {
   }
 
   /**
-   * 调试统计。
-   * @returns {{refs:number,subs:number,activities:number,pending:number,lastScanAt:number,scanning:boolean,scanEveryMs:number}}
+   * 调试统计。lastScanAt 是「发起」时刻，lastScanOkAt 是「全量成功」时刻——
+   * 消费方要区分「快照里没有某活动」与「还没有任何全量快照」时必须看后者。
+   * @returns {{refs:number,subs:number,activities:number,pending:number,lastScanAt:number,lastScanOkAt:number,scanning:boolean,scanEveryMs:number}}
    */
   function stats() {
     return {
@@ -613,6 +618,7 @@ export function createActivityHub(o) {
       activities: snapshot.size,
       pending: pendingExtras.size,
       lastScanAt: lastScanAt,
+      lastScanOkAt: lastScanOkAt,
       scanning: !!scanning,
       scanEveryMs: scanEveryMs,
     };

@@ -48,10 +48,10 @@
  *   （`getTableDataById(TableName.radar_event, e["id"])`）。taskId 是**另一张表 radar_task** 的键（name/des/cost_energy/condition_num，任务内容），
  *   拿 taskId 查 radar_event 会命中「同号不同物」的槽位行：本 feat 首版就这么错查过，黑暗军团据点（taskId=10001，实例 id 1099006/7/8）
  *   被读成 type=205 而发出零部队援助 902 → 服务器 code=3 连拒（真机日志实证）。
- *   type 分派（游戏表列出的全集 + 实录报文实证）：201 带兵单打(state1) / 202 集结带兵(state1) / 203 零部队宝藏(state1,marchType64)
- *   / 204 零部队据点(state1,marchType65 RADAR_MARCH_COUNTRY) / 205 零部队援助(state1,marchType67) / 206 剪线小游戏
+ *   type 分派（游戏表列出的全集 + 实录报文实证）：201 带兵单打(state1,marchType62) / 202 黑暗军团据点(state1，面板下拉「集结」1201 mt8 / 「攻击」902 mt66 ATTACK_RADAR_RALLY_MONSTER，均带兵)
+ *   / 203 零部队宝藏(state1,marchType64) / 204 零部队据点(state1,marchType65 RADAR_MARCH_COUNTRY) / 205 零部队援助(state1,marchType67) / 206 剪线小游戏
  *   / 207 密码验证小游戏 / 208 搜怪带兵(state3) / 209 仅倒计时规则引用 / 211 零部队求援(state3,marchType200)。
- *   v1 只发 201/202/203/205/211；204/206/207/208/209 归 unsupported（首遇 warn + 当日 latch，绝不猜 body）。
+ *   v1 发 201/202/203/205/211（202 方式由 darkAction 决定）；204/206/207/208/209 归 unsupported（首遇 warn + 当日 latch，绝不猜 body）。
  *   读数面整体不可用（`l10n.tableReady()` 为假，游戏 bundle 未就绪的早期窗口）才回退录制经验表 TASK_TYPES；
  *   表可读而该槽位无行（活动雷达/新池）→ 视为未知，不发包（宁可不做的代价低于发错包）。
  *
@@ -131,6 +131,13 @@ const MT_ASSIST = 67;
 const MT_HELP = 200;
 /** @type {number} 行军类型：创建集结主行军（NMarchType.ALLIANCE_RALLY_BATTLE=8） */
 const MT_RALLY = 8;
+/**
+ * @type {number} 行军类型：黑暗军团据点单人攻打（NMarchType.ATTACK_RADAR_RALLY_MONSTER=66，带兵）。
+ * 报文实证 dashcam rec/11819197501063/dashcam-rec-20261203T191015-据点攻击.ndjson（3 发 902 全 s:0，
+ *   body {marchType:66,x,y,armyList,armyListNew,heroList,trapList:[],break:0,formation:0,formationV2,extraArmy:{}}，
+ *   x/y 即雷达事件坐标、**无 siteId、无 17→103 漂移**）。⚠ 与 201 打野 mt62 同走 march.attack，仅 marchType 不同。
+ */
+const MT_ATTACK_RADAR_RALLY = 66;
 /** @type {number} 1201 集结等待时长（秒，报文实证固定 60） */
 const RALLY_WAIT_TIME = 60;
 
@@ -147,6 +154,7 @@ const RALLY_WAIT_TIME = 60;
  */
 const TYPE_ACTIONS = {
   201: { fromState: 1, action: { act: 'attack', marchType: MT_MONSTER, needsTroops: true } },
+  // 202 黑暗军团据点：默认「集结」（1201 mt8）；面板下拉选「攻击」时 actionFor 改派单人攻打（902 mt66，见 MT_ATTACK_RADAR_RALLY）
   202: { fromState: 1, action: { act: 'rally', needsTroops: true } },
   203: { fromState: 1, action: { act: 'zero', marchType: MT_TREASURE } },
   205: { fromState: 1, action: { act: 'zero', marchType: MT_ASSIST } },
@@ -403,7 +411,7 @@ function pokePanel() {
  * 四类行为（每日三连环/普通任务/派兵任务/雷达防御）恒定开启、面板不给开关，故旧存档里的开关字段一律忽略。
  * preset 取整钳 [0,8]，0=不派兵；minStamina 取整钳非负并钳上界 minStaminaCap（面板可填 0，体力闸内部再抬到至少 1 点）。
  * @param {object} raw 面板 configs 快照
- * @returns {object} { preset, minStamina }
+ * @returns {object} { preset, minStamina, darkAction }
  */
 function normalize(raw) {
   raw = raw || {};
@@ -413,9 +421,12 @@ function normalize(raw) {
   if (!(minStamina > 0)) minStamina = 0;
   // 上界钳：number 渲染器不吃 fd.max（core/ui/fields.js renderNumber 只吐 min/step），故只能在归一里钳
   else if (minStamina > cfg.minStaminaCap) minStamina = cfg.minStaminaCap;
+  // 黑暗军团据点方式：只认 'attack'（单人攻打 902 mt66），其余一律 'rally'（集结 1201 mt8，默认，向后兼容旧存档缺该键）
+  var darkAction = raw.darkAction === 'attack' ? 'attack' : 'rally';
   return {
     preset: preset,
     minStamina: minStamina,
+    darkAction: darkAction,
   };
 }
 
@@ -592,13 +603,18 @@ function resolveType(evt, tableRow, tableReady) {
  * 任务当前态 → 一步动作（纯决策，不含闸门）。state=4 不在此处理（领奖与类型无关，走 claimable）。
  * @param {{state:number,taskId:number}} t 账本条目
  * @param {number} type resolveType 的 type
+ * @param {{darkAction?:string}} [mcfg] 归一化配置；仅 type 202 用：darkAction==='attack' 时把「集结」换成「单人攻打」（902 mt66）
  * @returns {RadarAction|null} null=本拍无可做（含未知 type与状态不匹配）
  */
-function actionFor(t, type) {
+function actionFor(t, type, mcfg) {
   if (t.state === 0) return { act: 'start' };
   var def = TYPE_ACTIONS[type];
   if (def) {
     if (def.fromState !== t.state) return null;
+    // 202 黑暗军团据点：面板下拉「攻击」→ 单人攻打 902 mt66（带兵，报文实证）；「集结」/缺省 → 1201 mt8（原路）
+    if (type === 202 && mcfg && mcfg.darkAction === 'attack') {
+      return { act: 'attack', marchType: MT_ATTACK_RADAR_RALLY, needsTroops: true };
+    }
     return def.action;
   }
   // 已知但 v1 不做（204/206/207/209 与 208 的非 fromState）：归 unsupported，仅 warn 一次、绝不猜 body
@@ -650,7 +666,7 @@ function pickCandidate(all, mcfg, resolve, execKey, blacklist, opts) {
       out.unknown = true;
       continue;
     }
-    var act = actionFor(t, info.type);
+    var act = actionFor(t, info.type, mcfg);
     if (!act) continue;
     if (opts && opts.onlyStart && act.act !== 'start') continue; // 在途只放行认领，占兵型不参评也不计 gated
     if (act.act === 'unsupported') {
@@ -847,18 +863,21 @@ function buildPlan(preset) {
 }
 
 /**
- * 带兵单打 902（marchType=62）：经 core/march.attack 组 canonical body + 在途去重。永不 reject。
+ * 带兵单打 902：经 core/march.attack 组 canonical body + 在途去重。永不 reject。
+ * marchType 由调用方 act 传入：201 打野=MT_MONSTER(62)、202 据点攻打=MT_ATTACK_RADAR_RALLY(66)；两者 body 逐键同构。
  * @param {object} t 账本条目
  * @param {object} plan MarchData
+ * @param {number} [marchType] 902 行军类型，缺省 62（保持 201 原口径）
  * @returns {Promise<number>} SEND_OK|SEND_REJECTED|SEND_NOT_SENT
  */
-async function sendAttack(t, plan) {
+async function sendAttack(t, plan, marchType) {
+  var mt = marchType || MT_MONSTER;
   var ret = await march.attack({
-    marchType: MT_MONSTER,
+    marchType: mt,
     target: { x: t.x, y: t.y },
     data: plan,
   });
-  return afterMarchRet(ret, t, 'attack(62)');
+  return afterMarchRet(ret, t, 'attack(' + mt + ')');
 }
 
 /**
@@ -1382,7 +1401,10 @@ async function cyclePass() {
       lastReason = 'no-troops';
       return;
     }
-    var rs2 = pick.act.act === 'rally' ? await sendRally(t, plan) : await sendAttack(t, plan);
+    var rs2 =
+      pick.act.act === 'rally'
+        ? await sendRally(t, plan)
+        : await sendAttack(t, plan, pick.act.marchType);
     if (!aliveFn()) return;
     if (rs2 === SEND_OK) lockExec(t, pick.type);
     lastReason = reasonOfSend(rs2, 'dispatch');
@@ -1592,11 +1614,12 @@ function buildDefaults() {
     enabled: false,
     preset: 0,
     minStamina: 8,
+    darkAction: 'rally',
   };
 }
 
 /**
- * 生成 fields：体力下限 + 一行 ctrlrow（预设下拉 | 今日已领只读）。
+ * 生成 fields：体力下限 + 黑暗军团据点方式下拉 + 一行 ctrlrow（预设下拉 | 今日已领只读）。
  * 四类任务行为恒定开启，面板不再给开关（旧版四个 checkbox 已删，旧存档同名键由 normalize 忽略）。
  * @returns {object[]}
  */
@@ -1612,6 +1635,16 @@ function buildFields() {
       type: 'number',
       min: 0,
       step: 1,
+    },
+    {
+      // 黑暗军团据点（type 202）攻打方式：集结=1201 mt8（联盟集结，需等集结成形）；攻击=902 mt66 单人攻打（即时出兵）
+      key: 'darkAction',
+      label: '黑暗军团据点（集结/攻击）',
+      type: 'select',
+      options: [
+        { value: 'rally', label: '集结' },
+        { value: 'attack', label: '攻击' },
+      ],
     },
     {
       key: 'radarRow',
@@ -1701,5 +1734,6 @@ export {
   MT_ASSIST,
   MT_HELP,
   MT_RALLY,
+  MT_ATTACK_RADAR_RALLY,
   RALLY_WAIT_TIME,
 };

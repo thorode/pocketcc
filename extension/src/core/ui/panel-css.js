@@ -249,7 +249,9 @@ export const PANEL_CSS = `
        行体不拦手势（cursor/touch-action 只在手柄上）：按在名称/序号/空白处仍是面板纵向滚动与正常点击；
        无删除按钮（全员参与），松手才按 DOM 顺序回写（见 mountSortList）。 */
     .pc-slist{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
-    .pc-slisttop{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+    /* 标头「标题 + 右侧说明」：窄屏两者并排会互挤成两字一行，放不下时说明整段换行（标题 flex:0 0 auto 不收缩） */
+    .pc-slisttop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;row-gap:2px;}
+    .pc-slisttop > .pc-rngtitle{flex:0 0 auto;}
     .pc-srows{display:flex;flex-direction:column;gap:4px;width:100%;}
     .pc-srow{display:flex;align-items:center;gap:6px;width:100%;-webkit-user-select:none;user-select:none;}
     .pc-shandle{flex:0 0 auto;width:12px;text-align:center;opacity:.8;font-size:var(--pc-fs-l1);line-height:1;letter-spacing:-2px;cursor:grab;touch-action:none;}
@@ -293,7 +295,9 @@ export const PANEL_CSS = `
     /* 物品清单字段（type:'itemlist'，秘境拾取）：行不可增删，每行 [拖拽 序号] 名称 [数字(0=占位显示上限/无上限)] [拾] [店]。
        容器不单独限高/滚动（整块随面板 .pc-pane 统一滞动），避免清单内嵌滞动条。 */
     .pc-ilist{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
-    .pc-ilisttop{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+    /* 同 .pc-slisttop：窄屏标题与说明放不下时整段换行 */
+    .pc-ilisttop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;row-gap:2px;}
+    .pc-ilisttop > .pc-rngtitle{flex:0 0 auto;}
     .pc-irows{display:flex;flex-direction:column;gap:2px;width:100%;padding-right:2px;}
     .pc-irow{display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:4px;background:rgba(255,255,255,.03);}
     /* 可拖拽排序的 itemlist（fd.sortable）：只手柄可起拖（行内有输入框，整行起拖会抢焦点/选字）；
@@ -676,6 +680,65 @@ export const PANEL_CSS = `
     .pc-tdel{flex:0 0 auto;width:22px;height:24px;padding:0;border:none;background:transparent;
       color:#ff9c9c;font:inherit;font-size:var(--pc-fs-l3);line-height:24px;cursor:pointer;text-align:center;}
     @media (hover:hover){.pc-tdel:hover{color:#ff6b6b;}}
+    /* 扫描时段字段（type:'scansched'，卡车争夺：默认/全天固定/自定义三策略）。
+       时段行单行：[起 ~ 止 ▶ 间隔 秒 ×]；time 输入等分剩余宽度、间隔定宽，窄屏隐藏日历按钮（仍可键盘/点击输入）。
+       与下田时段的区别：多一列间隔与 ▶ 图标，行内不允许换行（360/320 视口也只占一行）。 */
+    .pc-sch{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
+    .pc-sch-modes{display:flex;gap:6px;}
+    .pc-sch-mode{flex:1 1 0;min-width:0;padding:4px 6px;border-radius:6px;cursor:pointer;font:inherit;
+      font-size:var(--pc-fs-s1);border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.05);color:#dbeaff;}
+    .pc-sch-mode.active{border-color:rgba(74,158,255,.75);background:rgba(70,140,255,.24);color:#fff;font-weight:600;}
+    @media (hover:hover){.pc-sch-mode:not(.active):hover{background:rgba(255,255,255,.1);}}
+    .pc-sch-frow{display:flex;align-items:center;gap:6px;}
+    .pc-sch-flab{font-size:var(--pc-fs-s1);opacity:.9;}
+    .pc-sch-rows{display:flex;flex-direction:column;gap:4px;}
+    .pc-sch-row{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0;}
+    .pc-sch-row input[type=time]{flex:1 1 0;min-width:0;padding:3px 4px;text-align:center;
+      font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;}
+    .pc-sch-ico{flex:0 0 auto;font-size:var(--pc-fs-s2);line-height:1;color:#9ecbff;}
+    .pc-sch-iv{flex:0 0 38px;width:38px;box-sizing:border-box;padding:3px 2px;border-radius:6px;text-align:center;
+      border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.06);color:#e8eef7;font:inherit;
+      font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;appearance:textfield;-moz-appearance:textfield;}
+    .pc-sch-iv:focus{outline:none;border-color:rgba(150,205,255,.95);box-shadow:0 0 0 2px rgba(90,160,255,.5);}
+    .pc-sch-iv::-webkit-inner-spin-button,.pc-sch-iv::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+    .pc-sch-unit{flex:0 0 auto;font-size:var(--pc-fs-s2);opacity:.8;}
+    .pc-sch-del{flex:0 0 auto;width:20px;height:24px;padding:0;border:none;background:transparent;
+      color:#ff9c9c;font:inherit;font-size:var(--pc-fs-l3);line-height:24px;cursor:pointer;text-align:center;}
+    @media (hover:hover){.pc-sch-del:hover{color:#ff6b6b;}}
+    .pc-sch-add{align-self:flex-start;padding:3px 8px;border-radius:6px;cursor:pointer;font:inherit;
+      font-size:var(--pc-fs-s1);border:1px dashed rgba(255,255,255,.4);background:transparent;color:#cfe8ff;}
+    @media (hover:hover){.pc-sch-add:hover{background:rgba(255,255,255,.1);}}
+    /* 全天扫描热力条（scansched 内）：0:00–24:00 按段间隔着色，暖色=高频、深蓝=低频、空底=不扫描；
+       白竖线=当前时刻游标（mountTrackTicker 每 30s 一拍、面板展开瞬间补一拍；优先实时求值
+       fd.track(c).nowSec，求值不可用才按渲染快照+时钟差外推，不带拖动）。
+       色带由 .pc-sch-bar 上的单条 linear-gradient 画（段退化为透明热区），四档色变量兼作图例色源。 */
+    .pc-sch-track{--pc-sch-hot:#ff5d5d;--pc-sch-warm:#f09a3e;--pc-sch-mid:#4da3e8;--pc-sch-low:#2b5f9e;
+      display:flex;flex-direction:column;gap:3px;margin:8px 0 4px;}
+    /* 1.5px 金框把整条轮廓锚定在同一高度（高饱和红/橙段不再显得比深蓝段「凸」）；
+       金色框线同时压住夜色差异带来的视觉高低错觉；border-box 保证加框不改变 26px 总高。 */
+    .pc-sch-bar{position:relative;height:26px;border-radius:5px;overflow:hidden;box-sizing:border-box;
+      border:1.5px solid #e2be6e;background:rgba(255,255,255,.08);}
+    .pc-sch-seg{position:absolute;top:0;bottom:0;min-width:2px;}
+    .pc-sch-k.tone-hot{background:var(--pc-sch-hot);}
+    .pc-sch-k.tone-warm{background:var(--pc-sch-warm);}
+    .pc-sch-k.tone-mid{background:var(--pc-sch-mid);}
+    .pc-sch-k.tone-low{background:var(--pc-sch-low);}
+    .pc-sch-cur{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;border-radius:1px;
+      background:#fff;box-shadow:0 0 4px rgba(255,255,255,.9);}
+    .pc-sch-axis{display:flex;justify-content:space-between;font-size:var(--pc-fs-s2);opacity:.55;
+      font-variant-numeric:tabular-nums;}
+    .pc-sch-legend{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:var(--pc-fs-s2);opacity:.75;}
+    .pc-sch-lgi{display:inline-flex;align-items:center;gap:3px;}
+    .pc-sch-k{width:8px;height:8px;border-radius:2px;flex:0 0 auto;box-sizing:border-box;}
+    .pc-sch-k.tone-none{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.4);}
+    /* 窄屏（≤430px 视口，字段区约 250~290px）：时段行再收一档，时间控件隐藏日历按钮把宽度让给时分本身 */
+    @media (max-width:430px){
+      .pc-sch-row{gap:3px;}
+      .pc-sch-row input[type=time]{padding:3px 2px;font-size:var(--pc-fs-s2);}
+      .pc-sch-row input[type=time]::-webkit-calendar-picker-indicator{display:none;}
+      .pc-sch-iv{flex:0 0 34px;width:34px;}
+      .pc-sch-del{width:18px;font-size:var(--pc-fs-l1);}
+    }
     /* 怪物清单字段（type:'huntlist'，自动打野）：固定行（每种怪一行）的表格，列头与数据行共用同一 grid 模板逐列对齐。
        列：怪物 | 方式 | 数量 | 已打 | 参与☑（等级不入清单，固定搜最高档）。行不可增删，交互走面板级事件委托（见 wirePanel）。
        后三列按视口比例定宽（clamp：360 视口下限 60/48/40，宽屏上限 78/58/48——上限不取整不抢怪名），
@@ -725,8 +788,8 @@ export const PANEL_CSS = `
     .pc-ppsel{flex:1 1 auto;}
     /* 2.5.8 最小命中区：把 <24px 的图标按钮（增/删档、删除行、＋添加）用居中伪元素扩到 24×24，
        视觉尺寸与占位不变（flex 基宽不动），扩出的 3px 落在行间 gap 内，不抢相邻目标 */
-    .pc-rngdel,.pc-rngadd,.pc-udel,.pc-rgdel,.pc-ppdel,.pc-ulistadd,.pc-mradd,.pc-fradd,.pc-tradd,.pc-ppadd,.pc-mrdel,.pc-frdel,.pc-tdel,.pc-rmv{position:relative;}
-    .pc-rngdel::before,.pc-rngadd::before,.pc-udel::before,.pc-rgdel::before,.pc-ppdel::before,.pc-ulistadd::before,.pc-mradd::before,.pc-fradd::before,.pc-tradd::before,.pc-ppadd::before,.pc-mrdel::before,.pc-frdel::before,.pc-tdel::before,.pc-rmv::before{content:'';position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);}
+    .pc-rngdel,.pc-rngadd,.pc-udel,.pc-rgdel,.pc-ppdel,.pc-ulistadd,.pc-mradd,.pc-fradd,.pc-tradd,.pc-ppadd,.pc-mrdel,.pc-frdel,.pc-tdel,.pc-rmv,.pc-sch-del{position:relative;}
+    .pc-rngdel::before,.pc-rngadd::before,.pc-udel::before,.pc-rgdel::before,.pc-ppdel::before,.pc-ulistadd::before,.pc-mradd::before,.pc-fradd::before,.pc-tradd::before,.pc-ppadd::before,.pc-mrdel::before,.pc-frdel::before,.pc-tdel::before,.pc-rmv::before,.pc-sch-del::before{content:'';position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);}
     /* ── 升级通道（四层提示之三：图标角标 / 面板横幅 / 系统 tab 只读行；第四层欢迎页脚见 welcome.js）── */
     /* 图标右上角小圆点：只在「新版已下载待刷新」时存在；pointer-events:none 不抢图标点击，z-index 压在光晕之上 */
     .pc-badge{position:absolute;top:1px;right:1px;width:11px;height:11px;box-sizing:border-box;

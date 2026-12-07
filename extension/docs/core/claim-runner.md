@@ -39,6 +39,8 @@ super-value-gift 曾自建 6 个退避/拉黑函数（`claimCooldown/suppressCla
 | code=-1 | transient | 不退避 | 未发出/在途，下一轮自然重试 |
 | 本地退避中 | suppressed | 不发包 | `isSuppressed` 先行短路 |
 
+活动级终态抑制归调用方：`ret.reason` 是服务器返回的原始文案键（V1 取信封 `d`，PB 取 `header.d`，net 层归一），feat 可按精确文案键把「重试必败」的确定性终态升级为活动级长抑制（先例：super-value-gift 对 3140 的 `activity_30003_37`＝「本联盟活动已完成」抑制到活动结束，抑制表落盘在 UID 隔离数据 blob、每次登录回读；跨日实证按日解禁只会每天再弹一次服务器提示），不走 15min 退避反复重试；runner 不内置任何业务文案。回读后的清表只认「hub 已完成至少一次全量 841」（`activityHub.stats().lastScanOkAt`）：首扫未回时快照为空，不能把「快照里没有」当成「活动已结束」，否则每次登录首轮都会把刚恢复的表清掉并写盘，841 一到就重发必败请求。
+
 ### 2.3 被否决的方案
 
 - **runner 内置确认闭环**：确认协议（3103 vs 推送）与「算不算推进」因活动而异，内置会变成万能流程引擎。否决，确认留在 feat。
@@ -147,3 +149,5 @@ claim(item) ──> isSuppressed? ──yes──> suppressed（不发包）
 ## 8. 变更记录
 
 - 2026-11-28：首版。收口 super-value-gift 自建退避与 city-award 受理确认节奏；`reset()` 支撑 activate 复位与测试隔离。
+- 2026-12-03：明确 `ret.reason` 为服务器原始文案键（V1 信封 d / PB header.d）；活动级终态抑制由调用方按精确键判定（super-value-gift 3140 先例）。
+- 2026-12-04：super-value-gift 终态抑制改为抑制到活动结束并落盘 UID 隔离数据 blob（每次登录回读），修复每次登录重发必败 3140、游戏反复弹「本联盟活动已完成」。同日后继修复：回读后的清表增加「全量 841 已成功」闸门（activity-hub 新增 `lastScanOkAt`）——首扫未回时首轮 cycleRun 会把空快照当成「活动已结束」，清掉刚恢复的抑制表并写盘，841 应答一到立刻重发 3140（dashcam 12-04 04:39 实证：restored count=1 后 195ms 又发）。

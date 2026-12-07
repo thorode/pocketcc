@@ -255,6 +255,7 @@ export async function loadAllConfigs(opts) {
       const c = configs[f.id] || (configs[f.id] = {});
       for (const k of Object.keys(c)) delete c[k];
       assignDefaults(f, c);
+      backfillNumberDefaults(f, c);
     }
     backfillIntents();
     return;
@@ -306,10 +307,28 @@ export async function loadAllConfigs(opts) {
           log.warn('config migrate failed: %s (from v%d)', f.id, savedV, e);
         }
       }
+      backfillNumberDefaults(f, c);
     }
   }
   backfillIntents();
   loadedDegraded = false;
+}
+
+/**
+ * 数字字段空值回填（读盘后）：面板数字框被清空会落盘 ""（NaN 落 null），
+ *   saved 覆盖 defaults 的合并语义会让空串永久盖住默认值（面板直接渲空框，不依赖 migrate 版本）；
+ *   这里按 fields 里 number 型（含 float 标记）字段把 ""/null/非有限数回填 defaults。
+ *   只碰数字字段：text/select 等清空是用户意图，不在此列；含 get/onClick 的只读/按钮字段跳过。
+ */
+function backfillNumberDefaults(f, c) {
+  const defs = f.defaults || {};
+  for (const fd of Array.isArray(f.fields) ? f.fields : []) {
+    if (!(fd.type === 'number' || fd.float === true)) continue;
+    if (fd.get || typeof fd.onClick === 'function') continue;
+    if (defs[fd.key] === undefined) continue;
+    const v = c[fd.key];
+    if (v === '' || v == null || (typeof v === 'number' && !isFinite(v))) c[fd.key] = defs[fd.key];
+  }
 }
 
 /**

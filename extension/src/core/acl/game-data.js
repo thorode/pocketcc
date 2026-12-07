@@ -20,6 +20,8 @@ const TASK_RELAX_ADVENTURE_CFG = 79092;
 const TASK_RELAX_ADVENTURE_GROUP = 3800;
 /** @type {number} 金币收割机建筑 type（getBuildingByType(6)） */
 const TASK_RELAX_HARVESTER_TYPE = 6;
+/** @type {number} DataConfig 5085：金币收割机每日免费「立即收取」次数基础值（CollectionMachine.cpnEnable 实证） */
+const COIN_MACHINE_FREE_CFG = 5085;
 /** @type {Object<string,number>} TaskRelaxType 枚举值（源码实证：11/21/22/31/41/42），仅记成员名→数值，游戏漂移时改此处 */
 const TASK_RELAX_TYPE = {
   ISLE: 11,
@@ -370,6 +372,19 @@ export const gameData = {
     return dayStart + 86400;
   },
   /**
+   * 服务器本地墙钟「今日 0 点」绝对毫秒（日界口径同 nextDailyResetTs，UTC 16:00 日界线）。
+   * 纯时钟换算、不依赖任何功能的每日刷新点是否已同步——面板时段归属/进度游标用它做日帧，
+   * 未同步到刷新点时不会退化到 UTC 日界（否则 UTC+8 玩家的日内偏移会整体偏 8 小时）。
+   * @param {number} [nowMs] 参考时刻（毫秒，epoch）；缺省取当前服务器钟
+   * @returns {number} 绝对毫秒；时钟不可用（0）返回 0
+   */
+  serverDayStartMs(nowMs) {
+    var t = nowMs == null ? gameData.serverTime() * 1000 : Number(nowMs) || 0;
+    if (!t) return 0;
+    var dayMs = 86400000;
+    return t - ((((t - GAME_DAY_RESET_OFFSET * 1000) % dayMs) + dayMs) % dayMs);
+  },
+  /**
    * 下一个服务器本地「周一 0 点」的绝对秒；与每日日界共用 UTC+8 偏移。
    * 1970-01-01 为周四，因此 dayIndex 减 3 后对 7 取余即距本周一的天数。
    * @param {number} [fromTs] 参考服务器秒（缺省取当前 ServerTime）
@@ -393,6 +408,31 @@ export const gameData = {
       level: Number(u.VipLevel) || 0,
       cooldownTs: Number(u.VipRewardCdTime) || 0,
     };
+  },
+  /**
+   * 金币收割机每日免费「立即收取」次数上限（只读）：DATACONFIG 5085 + BuffType.CoinMachineAddFreeTimes 加成
+   * （源码 CollectionMachine.cpnEnable：`Number(getDataConfigData(5085)) + UserData.Buff.getBuffAddValue(...)`）。
+   * 这是判断 1802 是否花钻石的唯一依据：已用免费次数 < 本上限才 0 钻石。
+   * @returns {number} 上限；任一环读不到返回 -1（调用方 fail-closed，绝不发 1802）
+   */
+  coinMachineFreeMax() {
+    var raw = gameConf.dataConfig(COIN_MACHINE_FREE_CFG);
+    if (String(raw) === '') return -1;
+    var base = Number(raw);
+    if (!Number.isFinite(base)) return -1;
+    var gd = probe(SYM.modules.gameDefine, () => ns(game.get(SYM.modules.gameDefine)));
+    var bt = gd && gd.BuffType && gd.BuffType.CoinMachineAddFreeTimes;
+    if (bt == null) return -1;
+    var u = userData();
+    var B = u && u[SYM.dataProps.buffPool];
+    if (!B || typeof B.getBuffAddValue !== 'function') return -1;
+    var bonus;
+    try {
+      bonus = Number(B.getBuffAddValue(bt)) || 0;
+    } catch (e) {
+      return -1;
+    }
+    return Math.max(0, base + Math.max(0, bonus));
   },
   /**
    * 购物车 4204 应答的只读规划投影（配置/限购/货币均归一为标量）。
@@ -453,7 +493,10 @@ export const gameData = {
   /**
    * 每日悬赏任务只读投影（UserData.DailyQuests，登录下发 + 游戏侧 push 维护）。
    * 只暴露标量，不把 QuestData 私有对象/引用交给玩法层；ID 按字符串读避免 64 位精度问题。
-   * @returns {{id:string, progress:number, state:number}[]}
+   * 配置三标量取自任务实例 q.Data getter（DAILYTASK / dailyTask_v2 换表由游戏自动处理，扩展无需读表）：
+   * condition（条件码，203=采集资源）、conditionId（资源类型）、conditionNum（目标量）；
+   * getter 可能抛错（表未就绪）→ try/catch 归 0，既有 id/progress/state 投影不受影响。
+   * @returns {{id:string, progress:number, state:number, condition:number, conditionId:number, conditionNum:number}[]}
    */
   dailyQuests() {
     var u = userData();
@@ -464,10 +507,19 @@ export const gameData = {
       var q = list[i];
       var id = bits.int64Str(q && q.Id);
       if (!id) continue;
+      var cfg;
+      try {
+        cfg = q && q.Data;
+      } catch (e) {
+        cfg = null;
+      }
       out.push({
         id: id,
         progress: Number(q && q.Num) || 0,
         state: Number(q && q.State) || 0,
+        condition: Number(cfg && cfg.condition) || 0,
+        conditionId: Number(cfg && cfg.condition_id) || 0,
+        conditionNum: Number(cfg && cfg.condition_num) || 0,
       });
     }
     return out;

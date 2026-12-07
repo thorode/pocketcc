@@ -92,6 +92,18 @@ function firstTime() {
   return 0;
 }
 
+/** 取第一个可解析有限数值（不截断、保留小数）：gatherspeed/last_storage 下发的是字符串浮点
+ *  （"62.0" / "0.0220554"），firstNum 的 |0 会把机械田速率截成 0，故单独一档。 */
+function firstFloat() {
+  for (var i = 0; i < arguments.length; i++) {
+    var v = arguments[i];
+    if (v == null || v === '') continue;
+    var n = Number(v);
+    if (isFinite(n)) return n;
+  }
+  return 0;
+}
+
 /** net 缺失时的降级 Ret（无 Ret 类可用） */
 function fallbackRet() {
   return { ok: false, code: NOT_SENT, data: null };
@@ -124,9 +136,15 @@ function isOccupying(m) {
  *     普通资源田 4 / 要塞遗迹 6 级田 38）。采集行军「是不是遗迹田」的硬判据，不依赖 RESOURCE 表是否就绪；
  *   - 时刻：marchStartTime/marchArrive/returnArriveTime（服务器 epoch 秒）嵌套 marchInfo.* 优先 → 摊平顶层，
  *     供「剩余行军时间/加速后到达点/腾位打点」直接读，无需再各自摸 raw 的两条路径（856/10019 均嵌在 marchInfo 下）。
+ *   - 采集三字段（856/10019 的 marchInfo 内，marchType=3 资源田 / 26 机械田实证均带）：
+ *     gatherStartTime=采集起点 epoch 秒（0=未开始采）；gatherSpeed=采集速率（个/秒，字符串浮点）；
+ *     gatherCap=本次采集上限（下发键名 last_storage）。**last_storage 名为「上次存储」但实测语义是上限而非已采量**：
+ *     4 条真机行军全部满足 returnStartTime − gatherStartTime ≈ gatherCap / gatherSpeed
+ *     （悬赏单兵 74490/62=1202s；机械田 812/0.0220554=36817s）。已采量由调用方本地推算
+ *     min(gatherCap, (now − gatherStartTime) × gatherSpeed)——与游戏田详情面板「采集量 X/Y」同源算法，无需等推送。
  * type 仅透传展示，march.js 不解读、不做漂移。永不抛异常，非法输入回 null。
  * @param {object} rawEntry 856 条目 / 10019 推送体 / mapData.marches 摊平条目
- * @returns {object|null} March = {id:str,type,state,stateName,isOccupying,target:{x,y,itemId,targetType},marchStartTime,marchArrive,returnArriveTime,raw}
+ * @returns {object|null} March = {id:str,type,state,stateName,isOccupying,target:{x,y,itemId,targetType},marchStartTime,marchArrive,returnArriveTime,gatherStartTime,gatherSpeed,gatherCap,raw}
  */
 function decode(rawEntry) {
   if (!rawEntry || typeof rawEntry !== 'object') return null;
@@ -163,6 +181,10 @@ function decode(rawEntry) {
   var marchStartTime = firstTime(timeSrc.marchStartTime, rawEntry.marchStartTime);
   var marchArrive = firstTime(timeSrc.marchArrive, rawEntry.marchArrive);
   var returnArriveTime = firstTime(timeSrc.returnArriveTime, rawEntry.returnArriveTime);
+  // 采集三字段：语义与坑见 decode 头注释（last_storage=上限非已采量）
+  var gatherStartTime = firstTime(timeSrc.gatherStartTime, rawEntry.gatherStartTime);
+  var gatherSpeed = firstFloat(timeSrc.gatherspeed, rawEntry.gatherspeed);
+  var gatherCap = firstFloat(timeSrc.last_storage, rawEntry.last_storage);
   return {
     id: id,
     type: type,
@@ -173,6 +195,9 @@ function decode(rawEntry) {
     marchStartTime: marchStartTime,
     marchArrive: marchArrive,
     returnArriveTime: returnArriveTime,
+    gatherStartTime: gatherStartTime,
+    gatherSpeed: gatherSpeed,
+    gatherCap: gatherCap,
     raw: rawEntry,
   };
 }
@@ -224,15 +249,18 @@ function _fetch() {
 
 /**
  * 取本人全部行军（归一化 March[]，视口无关，Home 亦全量）。唯一对外读入口。
- * @param {{cache?:boolean}} [opt] 默认 false：每次打权威 856（写决策类逐事件用），成功后 write-through 喂快照；
- *   {cache:true}：读内存快照（供热路径 floatcar），冷启动/超 TTL 时 await 一次刷新播种，稳态零网络、由常驻 10019 边沿实时维护。
- * 失败（net 缺/超时/结构异常）默认路回 []（调用方「未知不拦」；需区分读不到 vs 确认空用内部 _fetch()）。
- * @returns {Promise<object[]>} March[]
+ * @param {{cache?:boolean, probe?:boolean}} [opt] 默认 false：每次打权威 856（写决策类逐事件用），成功后 write-through 喂快照；
+ *   {cache:true}：读内存快照（供热路径 floatcar），冷启动/超 TTL 时 await 一次刷新播种，稳态零网络、由常驻 10019 边沿实时维护；
+ *   {probe:true}：返回 {ok, list}——ok=false 表示 856「读不到」（net 缺/超时/被拒/结构异常），
+ *   供对账类调用方防「把读不到当空表、误摘本地账本」；普通调用方仍拿裸数组（未知不拦）。
+ * 失败（net 缺/超时/结构异常）默认路回 []。
+ * @returns {Promise<object[]|{ok:boolean,list:object[]}>} March[]（probe 时 {ok,list}）
  */
 async function list(opt) {
   if (opt && opt.cache === true) return _cached();
   var fresh = await _fetch();
   _seed(fresh); // write-through：仅成功（fresh!==null）时替换快照，失败保留旧快照
+  if (opt && opt.probe === true) return { ok: fresh !== null, list: fresh || [] };
   return fresh || [];
 }
 

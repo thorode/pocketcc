@@ -40,6 +40,15 @@ import {
 /** @type {string} 定时复检的 alarm 名（MV3 SW 会被回收，只能用 alarms，不能用 setInterval） */
 const ALARM = 'pcc-update';
 
+/** @type {string} 页面看门狗巡检 alarm 名（每 1 分钟核对各标签心跳） */
+const WD_ALARM = 'pcc-watchdog';
+/** @type {number} 心跳停摆阈值（毫秒）：超过即判页面冻死/停摆，主动刷新标签自愈 */
+const WD_STALL_MS = 150 * 1000;
+/** @type {number} webglcontextlost 新鲜窗（毫秒）：此窗内仍报活会立即刷新（黑屏但逻辑仍在跑的形态） */
+const WD_WEBGL_FRESH_MS = 90 * 1000;
+/** @type {string} storage.session 心跳键前缀，键尾为 tabId；会话区随浏览器退出自清 */
+const WD_KEY_PREFIX = 'pcc-wd:';
+
 /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
 let pref = { autoCheck: true, dismissedId: '', blockedId: '', shellDismissedId: '' };
 
@@ -570,9 +579,31 @@ function wakeCheck(opts) {
 }
 
 /** @type {Set<string>} page-boot 可代读/代注入的本地产物白名单：主程序固定随包发布，不含远程正文 */
-const BOOT_READ_ALLOW = new Set(['dist/anti-throttle.js', 'dist/remote.js']);
+const BOOT_READ_ALLOW = new Set([
+  'dist/token-shim.js',
+  'dist/anti-throttle.js',
+  'dist/remote.js',
+]);
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === 'pcc-wd-beat') {
+    // 页面看门狗心跳（bridge 每 30s 一次）：记录报活时刻、秘境标记与 webglcontextlost 时间戳，
+    // 巡检交给 WD_ALARM；这里只写不判，fire-and-forget 不回执。
+    const tabId = _sender && _sender.tab && _sender.tab.id;
+    if (typeof tabId === 'number') {
+      chrome.storage.session.set(
+        {
+          [WD_KEY_PREFIX + tabId]: {
+            at: Date.now(),
+            realm: !!msg.realm,
+            webglLostAt: Number(msg.webglLostAt) || 0,
+          },
+        },
+        () => void chrome.runtime.lastError,
+      );
+    }
+    return false;
+  }
   if (msg && msg.type === 'pcc-boot-read') {
     // 部分 Chromium 分支（实测 Lemur/狐猴）在隔离世界 fetch 自身扩展资源会直接 Failed to fetch；
     // SW 读自己的产物属扩展源内部请求，不受该限制。
@@ -629,13 +660,67 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     runCheck({});
     runShellCheck({});
   }
+  if (alarm && alarm.name === WD_ALARM) wdCheck();
 });
 
 chrome.runtime.onInstalled.addListener(() => wakeCheck({ force: true }));
 chrome.runtime.onStartup.addListener(() => wakeCheck({ force: true }));
 
+// 标签关闭即清心跳键（storage.session 本身随浏览器退出自清，这里是同会话内的及时清理）
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.remove(WD_KEY_PREFIX + tabId, () => void chrome.runtime.lastError);
+});
+
 // 顶层即执行：MV3 SW 每次被消息/事件唤醒都会重跑这里，构成「唤醒即检」的第四个触发源。
 wakeCheck({});
+ensureWatchdogAlarm();
+
+/**
+ * 幂等创建看门狗巡检 alarm：同名 create 会重置调度时刻，而 bridge 心跳每 30s 就会唤醒 SW、顶层随之重跑，
+ * 直接 create 会让 alarm 永远等不到触发点——必须先 get 判存在，只在缺失时创建。
+ */
+function ensureWatchdogAlarm() {
+  chrome.alarms.get(WD_ALARM, (a) => {
+    void chrome.runtime.lastError;
+    if (!a) chrome.alarms.create(WD_ALARM, { periodInMinutes: 1 });
+  });
+}
+
+/**
+ * 看门狗巡检：逐标签读心跳，判「停摆」（超时未报活）或「WebGL 已丢」（新鲜窗口内报活）→ 刷新标签。
+ * 这是「保活 Worker 熔断后页面静静冻死」的兜底：页面冻结时心跳随一切 timer 停止，无人值守也能自愈。
+ * 先推进 at 再 reload，避免同一故障在随后的每分钟里反复触发；reload 失败（标签已关）顺手清键。
+ */
+function wdCheck() {
+  chrome.storage.session.get(null, (all) => {
+    void chrome.runtime.lastError;
+    const now = Date.now();
+    for (const key of Object.keys(all || {})) {
+      if (key.indexOf(WD_KEY_PREFIX) !== 0) continue;
+      const tabId = Number(key.slice(WD_KEY_PREFIX.length));
+      const entry = all[key];
+      if (!Number.isFinite(tabId) || !entry || typeof entry.at !== 'number') continue;
+      const stalled = now - entry.at > WD_STALL_MS;
+      const webglLost = entry.webglLostAt > 0 && now - entry.webglLostAt < WD_WEBGL_FRESH_MS;
+      if (!stalled && !webglLost) continue;
+      chrome.storage.session.set(
+        { [key]: { at: now, realm: !!entry.realm, webglLostAt: 0 } },
+        () => void chrome.runtime.lastError,
+      );
+      console.warn(
+        '[pocketcc bg] watchdog reload tab %s(%s): %s',
+        tabId,
+        entry.realm ? 'realm' : 'world',
+        stalled ? 'heartbeat stalled' : 'webgl context lost',
+      );
+      chrome.tabs.reload(tabId, {}, () => {
+        if (chrome.runtime.lastError) {
+          chrome.storage.session.remove(key, () => void chrome.runtime.lastError);
+        }
+      });
+    }
+  });
+}
 
 /**
  * 把一批 NDJSON POST 到本地 dashcam。URL 来自页面消息，故按通道精确校验后才会发请求。

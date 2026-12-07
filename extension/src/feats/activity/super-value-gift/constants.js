@@ -10,6 +10,13 @@ export const CMD_GET_ACTIVITY_REWARD = 842;
 export const CMD_GET_ALL_SCORE_REWARD = 1777;
 /** @type {number} ACTIVITY_GET_ALL_TASK_REWARD：V1 send，{activityId,targetIds}，联盟 BP 已完成任务；targetIds 保留原始类型 */
 export const CMD_GET_ALL_TASK_REWARD = 3140;
+/**
+ * @type {ReadonlySet<string>} 联盟 BP「全部领取」的终态业务拒绝文案键。
+ * 报文实证 dashcam-rec-20261203T204803（3140 activityId=79100187 → resp s=3,d=activity_30003_37；
+ * 字典表 9728 = 「本联盟活动已完成」）：联盟 BP 积分档已全部领完/活动进度终态时，
+ * 「全部领取」重试必败，且每次被拒游戏都会弹一次服务器提示，故命中后按活动级终态抑制到下一游戏日。
+ */
+export const ALLIANCE_BP_TERMINAL_REASONS = new Set(['activity_30003_37']);
 /** @type {number} MAKESHIFTBAG_RECEIVE：V1 send，{rewardCenterAid,rewardAid:-1}，应急背包全部待领奖励 */
 export const CMD_MAKESHIFTBAG_RECEIVE_ALL = 3135;
 /** @type {number} PIN_BALL_ACTIVITY_GET_SCORE_REWARD：V1 PB，嵌套 activityId/index:-1，弹珠循环积分奖励 */

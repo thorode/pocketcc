@@ -27,6 +27,11 @@
  * 时段外/取消勾选时由 mech-build 先拉 1031 权威表、再对**在建（st=2）**塔逐座 1032 TOWER_REMOVE，
  * 已建成（st=3）塔显式跳过保留给联盟采集（关掉整张 autoFarm 卡不保证取消，详见子引擎头注释）。
  *
+ * 子引擎 bounty-farm（悬赏下田）：读每日悬赏里采集石油/粮食两条任务（condition 203）的目标与进度，
+ * 按下田时段用单兵最简出征自动补采、达标立即 904 撤回、不足续采（进度只读游戏推送，不用队列推算）；
+ * 与 mech-build **共享 1 个出征名额**（机械田优先，悬赏持行军遇需求即让位撤回），
+ * 面板字段 bountyFarmEnabled 位于「机械田自动建造」之后（详见 bounty-farm 头注释）。
+ *
  * 升级抢田的防抖（缺位补派不受此限）：单拍最多撤 1 行（904 后名额要等 state=4 到家才真释放，
  * 多行同撤会造成多条田空转 + 902 撞全局限流 + 空窗期被发射井抢坑）；且要求已驻留 UPGRADE_MIN_DWELL_MS、
  * 同行距上次抢田超过 UPGRADE_COOLDOWN_MS。抢田后不钉目标——目标可能已被抢，回城补派时自然退回次优。
@@ -90,6 +95,7 @@ import { relic } from './lvl6-scanner.js';
 import { tower } from './tower-scanner.js';
 import { normal } from './normal-scan.js';
 import { mechBuild, normalizeMechFamilies, familyOptions } from './mech-build.js';
+import { bountyFarm } from './bounty-farm.js';
 import { skillAttach } from './skill-attach.js';
 import { heroIcon } from '../../../core/acl/hero-icon.js';
 import { l10n } from '../../../core/acl/l10n.js';
@@ -545,6 +551,7 @@ function isForeignMarch(presetHeroes, marchHeroes) {
  * @returns {Promise<Array<object>>}
  */
 async function fetchMyFarmMarches() {
+  await bountyFarm.ready(); // 悬赏账本单飞加载完成再对账：防 owns() 判据在首拍拿到空账本（跨会话账本被误认领）
   var ms = await march.list();
   var out = [];
   for (var i = 0; i < ms.length; i++) {
@@ -736,6 +743,8 @@ function reconcileLedger(marches, allRules) {
     if (!isGather(mt)) continue;
     var mid = String(ms.marchId);
     if (claimed[mid]) continue;
+    // 悬赏下田的自有行军（无英雄单兵）：不认领——isForeignMarch 双侧空恒 false，认领会把悬赏田钉进主规则行
+    if (bountyFarm.owns(mid)) continue;
     var filled = -1;
     for (var r2 = 0; r2 < allRules.length; r2++) {
       if (ledger[r2] && ledger[r2].length) continue;
@@ -875,6 +884,7 @@ async function recallAllFarms(marches, allow) {
     if (mt !== KIND_FARM && mt !== KIND_TOWER) continue;
     var kind = inferKind(mt, m.x, m.y, m);
     if (keep.indexOf(kind) >= 0) continue; // 豁免种类（必含遗迹）：时段外照常维持
+    if (bountyFarm.owns(m.marchId)) continue; // 悬赏行军由 bounty-farm 自己按时段撤，避免双重 904 与日志误导
     if (!aliveFn()) return n;
     n++;
     var rr = await march.recall(m.marchId);
@@ -1633,6 +1643,21 @@ function install(ctx) {
       isIn: inFarmWindow,
       msToStart: msToNextWindowStart,
     },
+    // 共享 1 个出征名额（机械田优先）：mech 发 1033 前用 bounty 的 busy 做意图双检（mech 不反向 import bounty，免环）
+    peer: { busy: bountyFarm.busy },
+  });
+  // 悬赏下田子引擎：共用 autoFarm 的 net/alive，并复用同一个「下田时段」闸（停用/时段外自动撤回自有行军）
+  bountyFarm.install({
+    net: ctx.net,
+    alive: aliveFn,
+    signal: function () {
+      return ctxRef && ctxRef.signal;
+    },
+    gate: {
+      active: windowActive,
+      isIn: inFarmWindow,
+      msToStart: msToNextWindowStart,
+    },
   });
   installed = true;
   log.info('installed.');
@@ -1651,6 +1676,7 @@ function configure(partial) {
   MCFG.timeWindowEnabled = !!partial.timeWindowEnabled;
   MCFG.timeRanges = Array.isArray(partial.timeRanges) ? partial.timeRanges : [];
   mechBuild.configure(partial);
+  bountyFarm.configure(partial); // 悬赏下田：bountyFarmEnabled 即时生效（运行中由子引擎自带 kick 唤醒）
   if (ledgerLoaded) {
     var pruned = false;
     for (var key in ledger) {
@@ -1710,6 +1736,7 @@ function run(ctx) {
   });
   // 机械田建造子引擎：复用宿主 ctx（ctx.on.push 退订由 reactor 在 pause 时统一 摘除），自带一个 cycle
   mechBuild.run(ctx);
+  bountyFarm.run(ctx); // 悬赏下田子引擎：10720/10704 进度唤醒 + 10019 到家边沿 + 账本回填后点火
   // 采集技能装载子引擎：10906 确认通道订阅同复用宿主 ctx；启动扫残留（台账 fill 项 + 快照 diff）
   // ——重启/换 UID/刷新页都会重新走 run，残留归还全覆盖；pause 期不补扫（半挂起态不发包，下个 run 周期接管）
   skillAttach.install(ctx);
@@ -1732,6 +1759,7 @@ function pause(_ctx) {
     offGatherEdge = null;
   }
   mechBuild.pause(_ctx);
+  bountyFarm.pause(_ctx);
   skillAttach.pause(); // 放行在途 10906 waiter（订阅已由 reactor 摘除，别挂满超时）
 }
 
@@ -1815,6 +1843,7 @@ reactor.register({
     timeRanges: [],
     mechBuildEnabled: false,
     mechBuildFamilies: [],
+    bountyFarmEnabled: false,
   },
   fields: [
     {
@@ -1842,6 +1871,25 @@ reactor.register({
         return !!c.mechBuildEnabled;
       },
       hint: '机械大师可选的资源家族；每族恒保 1 座，到期前自动补建。建造是联盟公共福利，与队伍配置互不牵连。',
+    },
+    {
+      key: 'bountyFarmEnabled',
+      label: '自动完成采集悬赏（石油/粮食）',
+      type: 'checkbox',
+      // 面板分段：本行与下行「采集进度」自成一块，紧跟「机械田自动建造」之后
+      section: '悬赏下田',
+      hint: '与机械田建造共享 1 个出征名额（机械田优先）；受下田时段控制。进度 = 游戏推送 + 在途采集量（按行军采速本地推算，与田详情同算法）；达标立即撤回，不足自动续采，已完成任务不再派兵。',
+    },
+    {
+      key: '_bountyFarmInfo',
+      label: '采集进度',
+      type: 'text',
+      showIf: function (c) {
+        return !!c.bountyFarmEnabled;
+      },
+      get: function () {
+        return bountyFarm.statusText();
+      },
     },
     {
       key: 'timeWindowEnabled',
@@ -1878,6 +1926,7 @@ reactor.register({
       timeRanges: normalizeTimeRanges(c.timeRanges),
       mechBuildEnabled: !!c.mechBuildEnabled,
       mechBuildFamilies: normalizeMechFamilies(c.mechBuildFamilies),
+      bountyFarmEnabled: !!c.bountyFarmEnabled,
     };
   },
   install: install,

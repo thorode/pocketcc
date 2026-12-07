@@ -83,8 +83,21 @@
 
 **安装**（三步）：
 
-1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.0.zip)并解压，得到 `pocketcc-extension/` 目录（正式版安装包敬请期待，当前提供的是快照版）；
-2. 地址栏进入 `edge://extensions`（或 `chrome://extensions`），打开「开发人员模式」，点「加载解压缩的扩展」，选择**上述那一层目录**（误选压缩包外层目录会报清单缺失）；
+### 安卓手机端
+
+1. [下载 APK](https://pocketcc.oss-cn-beijing.aliyuncs.com/mobile/android/snapshot/pocketcc-1.0.1-dd6edf61.apk.bin)，把后缀改成 `.apk`（OSS 不允许直接分发 `.apk`，内容就是安装包）；
+2. 安装时按系统提示允许当前来源「安装未知应用」；
+3. 打开应用登录游戏，主城就绪后右下角出现浮动图标。
+
+- 长按桌面图标（鸿蒙/卓易通没有 Android 桌面时，长按游戏内浮层图标）可导入/导出登录凭证、清除登录、导出排障记录、检查更新；
+- 覆盖安装不会丢设置和登录——前提是**不要卸载**；换机、清缓存或必须卸载重装前，先「导出凭证」；
+- 冷启动或回前台时自动检查更新（最多 12 小时一次），Wi-Fi 自动下载、流量先确认，校验通过才拉起系统安装器；
+- 装过更早的调试签名包：签名不同，需先卸载（会清数据，卸载前先导出凭证）再装。
+
+### Chrome / Edge 扩展
+
+1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.1-e61051b0.zip)并解压，得到 `pocketcc-extension/` 目录；
+2. 地址栏进入 `edge://extensions`（或 `chrome://extensions`），打开「开发人员模式」，点「加载解压缩的扩展」，选择**解压出来的 `pocketcc-extension/` 目录**（误选压缩包外层目录会报清单缺失）；
 3. 打开游戏页登录，主城就绪后右下角出现浮动图标。
 
 > Chrome/Edge 会定期弹「请停用开发者扩展」提醒，属正常现象，保留即可。

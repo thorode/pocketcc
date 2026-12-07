@@ -133,6 +133,19 @@ function renderRecordMsg(e) {
 }
 
 /**
+ * 单条联盟记录是否提到机械设施（建造/被毁类记录都渲染得出「采金/炼油/谷仓/提纯…设施」）。
+ * 供同目录 mech-build 的 10452 唤醒闸过滤无关记录：10452 是整条联盟记录流，联盟科技/烟花/入盟等
+ * 高频记录也走它，与本人塔状态无关。只渲染不落表；表未就绪渲染空串 → false（本人塔状态仍有 10182 推送与 1031 TTL 兜底）。
+ * @param {object} e 记录对象 {specId, params[]}
+ * @returns {boolean}
+ */
+function isFacilityRecord(e) {
+  if (!e || e.specId == null) return false;
+  var msg = renderRecordMsg(e);
+  return !!msg && /(采金|炼油|谷仓|提纯)\s*设施/.test(msg);
+}
+
+/**
  * 单条联盟记录 → 机械田活表条目：只收「建造 N级<设施>完毕」且 sendTime 在 10h 内的记录。
  * @param {object} e 记录对象 {specId, params[], sendTime(秒)}
  * @returns {boolean} 是否并入了一条机械田
@@ -597,6 +610,7 @@ export const tower = {
   scanPass,
   refreshIfDue,
   onRecordPush,
+  isFacilityRecord,
   pick,
   peek,
   entryAt,

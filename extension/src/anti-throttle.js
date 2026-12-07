@@ -2,7 +2,9 @@
 // 背景：标签页切走/最小化后「加载卡住、后台任务停摆」，实为三层独立成因，本脚本逐层接管：
 // 【一】喂帧：Chrome 在隐藏页完全暂停 requestAnimationFrame，Cocos 主循环随之冻结。隐藏期改由
 //   「Web Worker 心跳 + MessageChannel」驱动回调——worker 内定时器与 port 消息宏任务均不受后台节流，
-//   是唯一能被隐藏页调度的计时源；可见时原样透传原生，零额外开销。
+//   是唯一能被隐藏页调度的计时源。可见期也逐帧登记在飞请求（每帧一次 Map 操作，开销可忽略）：
+//   切走瞬间引擎手里那个原生 rAF 会被浏览器整体挂起（隐藏页的 rAF 不是降频，是整条暂停），
+//   不收回就等于把主循环断在切走的那一帧上，心跳再快也只能对着空队列空转（frames 恒 0）。
 // 【二】伪装可见性：引擎自身也挂了可见性门控（CCGame 在 visibilitychange 里读 document.hidden /
 //   document.webkitHidden，Creator 3.x 读 document.visibilityState），一见 hidden 就 game.pause()
 //   并把「进入主城」这类阶段切换推迟到前台 resume——只喂帧不开这道门，后台永远停在加载阶段。
@@ -190,7 +192,12 @@
   let idleStamp = 0;
   /** @type {boolean} 当前是否处于空闲低档（变化时打日志） */
   let lowGear = false;
-  /** @type {Map<number, function(number):void>} 在飞的帧回调（id -> cb） */
+  /**
+   * @typedef {object} ManagedFrame
+   * @property {function(number):void} cb 帧回调
+   * @property {number|undefined} nativeId 已交原生排队时的原生句柄；undefined=由心跳代管
+   */
+  /** @type {Map<number, ManagedFrame>} 在飞帧（shim id -> 条目）：可见期也登记，切隐藏才能把在飞的原生请求收回心跳 */
   const pendingFrames = new Map();
   /** @type {number} 帧 id 自增游标 */
   let rafSeq = RAF_ID_BASE;
@@ -241,10 +248,25 @@
   }
 
   /**
-   * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造成功、脚本取回失败），
+   * 熔断上报：本环境心跳不可用（CSP 拦 blob: / worker 被杀 / 首拍不来），保活实际已失效但面板仍显示开着。
+   *   本脚本是 document_start 独立 IIFE，不能 import core/log；用 console.warn 留痕，
+   *   boot.js 启动后会读 status().broken 补一条进日志上送的 warn。
+   * @param {string} why 熔断缘由
+   */
+  function reportBroken(why) {
+    try {
+      console.warn(
+        '[pocketcc anti-throttle] heartbeat ticker broken: %s; keep-alive unavailable until reload.',
+        why,
+      );
+    } catch (e) {}
+  }
+  
+  /**
+   * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造 成功、脚本取回失败），
    * 于是 worker 非 null，driving() 判真，可 onBeat 永远不来——代管条目会一直冻到下次状态切换。
-   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。
-   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。
+   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。       
+   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。 
    */
   function armBeatWatchdog() {
     clearBeatWatchdog();
@@ -253,6 +275,7 @@
       beatWatchdog = undefined;
       if (beat !== beatAtStart) return; // 首拍已到，心跳确实在跑
       tickerBroken = true;
+      reportBroken('first-beat timeout');
       stopDriving();
       retireTicker();
       disarm();
@@ -282,6 +305,7 @@
         // 先把手里的帧与定时器全数交还原生、再整体撤防——留着代管条目却没人拍会把它锁死，
         // 留着伪装却不喂帧会让引擎连自己的前台恢复分支都走不到
         tickerBroken = true;
+        reportBroken('worker error');
         stopDriving();
         retireTicker();
         disarm();
@@ -349,37 +373,89 @@
     const ids = []; // 仅出帧拍分配，长度=在飞帧数（个位数）；节拍频率已跟随帧率，不再每 20ms 分配
     for (const id of pendingFrames.keys()) ids.push(id);
     for (const id of ids) {
-      const cb = pendingFrames.get(id);
-      if (!cb) continue;
+      const entry = pendingFrames.get(id);
+      if (!entry || entry.nativeId !== undefined) continue;
       pendingFrames.delete(id);
       try {
-        cb(performance.now());
+        entry.cb(performance.now());
       } catch (e) {}
     }
   }
 
   /**
-   * 包装版 rAF：隐藏且在驱动态时挂入心跳队列，否则原样透传原生。
+   * 包装版 rAF：在位期间一律登记（与定时器同口径），可见期交原生排队、驱动态挂入心跳队列。
+   * 可见期必须登记——切走瞬间引擎手里的在飞请求若没进表，startDriving 就收不回来；
+   * 而隐藏页的 rAF 是整体暂停而非降频，那个请求永远不会回调，主循环当场断链。
    * @param {function(number):void} cb 帧回调
    * @returns {number} 帧请求 id（供 cancelAnimationFrame 撤销）
    */
   function rafWrapper(cb) {
-    if (typeof cb !== 'function' || !driving()) return nativeRaf(cb);
+    if (typeof cb !== 'function' || !armed) return nativeRaf(cb);
     const id = rafSeq++;
-    pendingFrames.set(id, cb);
+    const entry = { cb: cb, nativeId: undefined };
+    pendingFrames.set(id, entry);
+    if (!driving()) armNativeFrame(id, entry);
     return id;
   }
 
   /**
-   * 包装版 cAF：shim 队列内的 id 直接摘除，其余交还原生。
+   * 包装版 cAF：shim 表内的 id 摘条目并清原生句柄，其余交还原生。
    * @param {number} id rAF 返回的帧请求 id
    */
   function cancelWrapper(id) {
-    if (pendingFrames.has(id)) {
-      pendingFrames.delete(id);
+    const entry = pendingFrames.get(id);
+    if (!entry) {
+      nativeCancel(id);
       return;
     }
-    nativeCancel(id);
+    if (entry.nativeId !== undefined) {
+      try {
+        nativeCancel(entry.nativeId);
+      } catch (e) {}
+    }
+    pendingFrames.delete(id);
+  }
+
+  /**
+   * 把在飞帧交原生排队（可见期派发与停驱交接共用）：回调触发时先摘条目再执行。
+   * Map 失配（已被取消或已移交心跳）即丢弃，保证同一 id 至多执行一次。
+   * @param {number} id shim 帧 id
+   * @param {ManagedFrame} entry 在飞条目
+   */
+  function armNativeFrame(id, entry) {
+    entry.nativeId = nativeRaf(function (ts) {
+      entry.nativeId = undefined;
+      if (pendingFrames.get(id) !== entry) return;
+      pendingFrames.delete(id);
+      try {
+        entry.cb(ts);
+      } catch (e) {}
+    });
+  }
+
+  /**
+   * 起驱交接：把可见期已交原生排队的帧取消并收回心跳持有，下一拍立即补出。
+   * 不收回的后果见 rafWrapper 注释——引擎主循环会断在切走的那一帧上。
+   */
+  function claimFramesForShim() {
+    for (const entry of pendingFrames.values()) {
+      if (entry.nativeId === undefined) continue;
+      try {
+        nativeCancel(entry.nativeId);
+      } catch (e) {}
+      entry.nativeId = undefined;
+    }
+  }
+
+  /**
+   * 停驱/撤防交接：把心跳持有的帧全数交还原生排队（可见后立即续上，语义不丢）。
+   * 条目留在表里：引擎可能还持有 shim id 调 cancelAnimationFrame，按表路由才能撤销。
+   */
+  function holdFramesForHandoff() {
+    for (const [id, entry] of pendingFrames) {
+      if (entry.nativeId !== undefined) continue;
+      armNativeFrame(id, entry);
+    }
   }
 
   // ── 定时器代管（第【三】层）──────────────────────────────────────────────
@@ -539,8 +615,8 @@
   }
 
   // ── 驱动开关与在位状态 ──────────────────────────────────────────────────
-  /** 启动心跳驱动：置活跃位、建 worker、起节拍。新排定时器自此进代管；可见期已在飞的不收回
-   *  （被浏览器钳拍后自然触发一次，见 armTimer 注释），引擎主循环的 rAF 则当场接管 */
+  /** 启动心跳驱动：置活跃位、建 worker、起节拍。新排定时器/帧自此进代管；在位前就已存在的
+   *  （未登记的）定时器无法枚举，只能靠浏览器钳拍后自然触发一次（见 armTimer 注释） */
   function startDriving() {
     if (tickerBroken) {
       disarm(); // 心跳在本环境已不可用：连带撤掉伪装，别搭一个「伪装在装、无人喂帧」的半架子
@@ -550,19 +626,20 @@
     driveMs = Date.now();
     ensureTicker();
     if (!worker) {
-      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装
+      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装      
       shimActive = false;
       driveMs = 0;
       tickerBroken = true;
+      reportBroken('worker construct failed');
       disarm();
       return;
     }
     applyTick();
-    // 定时器/帧当场收回代管，不等首拍：引擎的主循环是「一帧里重排下一帧」，
-    // 若延后接管，它会先把 rAF 排到一个永远不会触发的原生请求上，循环当场断掉。
+    // 定时器/帧当场收回代管，不等首拍：引擎主循环是「一帧里重排下一帧」，隐藏页的 rAF
+    // 整体暂停，在飞的原生请求不收回就永远不会回调，循环断链（frames 恒 0、后台 UI 全停）。
     // 定时器不收回则可见期已排的心跳会一直接原生跑（到背后面被节流），故一并 claim。
-    // 代价是最多 BEAT_TIMEOUT_MS（隐藏页里约 1s）的等待窗口，与浏览器自身 1s 对齐同量级，不比默认更差。
     claimTimersForShim();
+    claimFramesForShim();
     armBeatWatchdog();
   }
 
@@ -572,15 +649,7 @@
     driveMs = 0;
     clearBeatWatchdog();
     if (worker) worker.postMessage({ cmd: 'stop' });
-    if (pendingFrames.size) {
-      const cbs = Array.from(pendingFrames.values());
-      pendingFrames.clear();
-      for (const cb of cbs) {
-        try {
-          nativeRaf(cb);
-        } catch (e) {}
-      }
-    }
+    holdFramesForHandoff();
     holdTimersForHandoff();
   }
 

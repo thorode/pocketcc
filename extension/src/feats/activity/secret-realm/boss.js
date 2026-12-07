@@ -22,6 +22,11 @@
  *   ⑤ 现场瓦片闸：21535 在阶段切换那一刻不推；候选点若被 push 10018 快照证明当前不是 21（含点已消失），这一拍不发
  *      （见 #liveTileBlock）。
  *   ⑥「每 cmd 只允许一条在途」已由 ACL `sendMarch()` 内置，回 `false` 就是「这一拍没发出去」，不作记账、下拍重试。
+ *   小BOSS 攻打闸（面板 smallBossMode → cfg().boss.smallBossMode）：0=不打小BOSS / 1=只打一只（就近，一局锁一次）/
+ *     2=两只都打（先打左上 1 刀、随即转右下打到底，进度账 boss.progress.leftHits）。位置按本体坐标归属固定锚点
+ *     （左上/右下），大BOSS（enigma_realm_boss `region===21` 征服者）恒打、表行缺失 fail-open——判据单一实现见
+ *     util.bossPosAllowed/soloPickOk/leftFirstOk，pilot #bossWindow 选台同口径。右下「打完」不靠 21535 终态判定
+ *     （它对小BOSS 死亡不推）：仍由 ④-b 瓦片墓碑/缺席否决 + 石头账本榨干 + stateEndTime 散场三重判据收尾。
  *   队长闸：8521 驱动的是全队那一条行军（roomBaseInfo 是队级快照：单一 startPoint/marchState + leaderUid），成员侧不发。
  *
  * 触发：kick = 21535 状态机 / 21521 行军现场 / 21539 石头账本 / 21529 TEAM_ARRIVE（最及时的「已抵达」信号，也是 158
@@ -51,8 +56,14 @@
  *   查询），不调游戏侧任何 Update/Delete、不镜像血量/积分；Int64 一律 `toNum` 读、不回写。
  */
 import { createCycle } from '../../../core/cycle.js';
-import { bits } from '../../../core/game-api.js';
-import { tileKey as utilTileKey, dist as utilDist } from './util.js';
+import { bits, l10n } from '../../../core/game-api.js';
+import {
+  tileKey as utilTileKey,
+  dist as utilDist,
+  bossPosAllowed,
+  soloPickOk,
+  leftFirstOk,
+} from './util.js';
 import {
   CMD_MARCH_MOVE,
   CMD_BOSS_GUARD_GET,
@@ -63,11 +74,14 @@ import {
   PUSH_TEAM_ARRIVE,
   PAB_BOSS_PLANE,
   PAB_BOSS,
+  pabSmallBossPick,
   PAB_BOSS_GUARD,
   PAB_BOSS_GUARD_REWARD,
   ST_BOSS_FIGHTING,
   ST_BOSS_FEED,
   ST_PLANE_MARCH,
+  BOSS_REGION_CONQUEROR,
+  TABLE_BOSS,
   REJ_BOSS_AREA,
   REJ_RETRY,
   REJ_STONE_USED_UP,
@@ -226,6 +240,10 @@ export class BossEngine {
   #lastLaunchAt = 0;
   /** @type {number} 连续秒回次数（本轮 < tuning.bossQuickReturnMs 记一次，正常轮清零） */
   #quickStreak = 0;
+  /** @type {boolean} 本轮是否见过「已离开平台」的在途采样（没有它时「平台停泊」只是发出瞬间的残影） */
+  #sawInflight = false;
+  /** @type {number|-1} 最近一次见到的 reviveNum（-1=未初始化；增加=刚战败复活，清攻击锁） */
+  #reviveSeen = -1;
   /**
    * @type {Array<{bossId:number,kind:number}>}
    * 本拍「state===21 但过不了区域闸」的 BOSS（挪台档的唯一需求源；#pickTarget 每次刷新，不留陈旧值）。
@@ -273,6 +291,29 @@ export class BossEngine {
     const base = env.secret.getRoomBaseInfo();
     const S = env.secret.getNMarchState();
     const arrived = S && S.ARRIVED != null ? Number(S.ARRIVED) : 2;
+    // 在途证据采样（12-05 问题6）：发出后任一采样看到「已不在 176 平台停泊」（marchState 非 ARRIVED
+    //   或点位已变）才算这笔 8521 真成行；否则现状的「平台停泊」只是发出瞬间的未刷新残影。
+    if (
+      this.#lastLaunchAt &&
+      (Number(base && base.marchState) !== arrived ||
+        Number(base && base.pointType) !== PAB_BOSS_PLANE)
+    ) {
+      this.#sawInflight = true;
+    }
+    // 复活清攻击锁（12-05 问题9）：reviveNum 增加 = 刚战败复活（可能在商店重生）——战前/被拉线
+    //   期间写的退避、在飞、秒回账全部作废，回平台后立即恢复攻打。首拍只记基线（-1）不触发。
+    const reviveNum = Number(base && base.reviveNum != null ? base.reviveNum : 0);
+    if (this.#reviveSeen >= 0 && reviveNum > this.#reviveSeen) {
+      this.#cooldownUntil = 0;
+      this.#lastLaunchAt = 0;
+      this.#sawInflight = false;
+      this.#marchInFlight = false;
+      env.log.info(
+        'boss attack: revive detected (reviveNum=%d), drop attack locks. reason=revive_reset',
+        reviveNum,
+      );
+    }
+    this.#reviveSeen = reviveNum;
     // 秒回结算先于一切闸：回到 176 且已停泊就是一轮的终点（见 #settleQuickReturn）
     this.#settleQuickReturn(base, arrived, now);
     // 这一条既拦两枪最小间隔、也拦被拒退避（#handleMarchReject 写长档），且必须定 #sleep 而不能回 0
@@ -354,10 +395,22 @@ export class BossEngine {
    */
   #settleQuickReturn(base, arrived, now) {
     if (!this.#lastLaunchAt) return;
+    const trip = now - this.#lastLaunchAt;
+    // 未成行作废（12-05 问题6）：发出后从没见过在途采样时，「平台停泊」只是残影——
+    //   物理下界（bossQuickMinTripMs）内的采样一律不结算；过了下界仍无证据 → 本轮作废、
+    //   不记秒回（否则一枪刚发就结算 trip≈0，quickStreak 秒满阈值 → 长退避卡死在平台）。
+    if (!this.#sawInflight) {
+      if (trip < tuning.bossQuickMinTripMs) return;
+      this.#lastLaunchAt = 0;
+      this.#env.log.debug(
+        'boss attack: round never left the plane (no inflight sample), discard quick-return accounting.',
+      );
+      return;
+    }
     if (!base || Number(base.marchState) !== arrived) return;
     if (Number(base.pointType) !== PAB_BOSS_PLANE) return;
-    const trip = now - this.#lastLaunchAt;
     this.#lastLaunchAt = 0;
+    this.#sawInflight = false;
     this.#quickStreak = nextQuickStreak(this.#quickStreak, trip, tuning.bossQuickReturnMs);
     const extra = quickBackoffMs(
       this.#quickStreak,
@@ -419,6 +472,52 @@ export class BossEngine {
   // ── 目标选择与区域配对 ──────────────────────────────────────────────
 
   /**
+   * bossId → enigma_realm_boss 表行（只读；表未就绪/无行回 null，调用方按 fail-open 处理）。
+   * @param {number} bossId 21535 条目的 bossId
+   * @returns {object|null}
+   */
+  #bossRow(bossId) {
+    try {
+      return l10n.tableRow(TABLE_BOSS, bossId);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * 运行时进度账（`modCfg.boss.progress`，pilot 只读）：场次键变化即清零。
+   *   `leftHits` = 左上小BOSS 已**成行**的攻打刀数——“两只都打＝左上先 1 刀、随即转右下打到底”的转台判据；
+   *   `soloPick` = “只打一只”锁定的位置（1/2，0=未锁定；一局锁一次，就近写入）；
+   *   `soloHits` = 锁定那一只已成行的刀数（>0 后不再因“当前不可打”释放锁，防自相残杀后换人）。
+   * @param {object} b 面板 boss 配置
+   * @returns {{key:number,leftHits:number,soloPick:number,soloHits:number}} 可变进度对象
+   */
+  #bossProgress(b) {
+    const blank = { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 };
+    if (!b || typeof b !== 'object' || Object.isFrozen(b)) return blank;
+    let pr = b.progress;
+    if (!pr || typeof pr !== 'object') {
+      pr = { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 };
+      b.progress = pr;
+    }
+    const key = this.#fightKey();
+    if (pr.key !== key) {
+      pr.key = key;
+      pr.leftHits = 0;
+      pr.soloPick = 0;
+      pr.soloHits = 0;
+    }
+    return pr;
+  }
+
+  /** 场次键 = roomBaseInfo.fightEndTime（毫秒绝对时刻，每场唯一；读不到回 0）。 */
+  #fightKey() {
+    const ob = this.#env.secret.getRoomBaseInfo();
+    const end = ob ? toNum(ob.fightEndTime) : 0;
+    return end > 1e11 ? end : 0;
+  }
+
+  /**
    * 是否在拍异能兽/**大BOSS**（`capturingPetPos.x>0`，push 21530 写、结束推 `{x:-1,y:-1}`）。
    *   两条依据都要求攻打档让路：
    *   ① 拍**普通宠**（`boss!=1`）：verbatim NWorldPabCommonPopup.marchClick 里挪点会触发
@@ -440,8 +539,8 @@ export class BossEngine {
 
   /**
    * 从 21535 落地态里挑一个可打目标（state===21 + 战斗窗口未过 + 石头账本未榨干（见 #stoneExhausted）+
-   * 未被拉黑 + 过区域闸）。每条候选带一个 `d` = 到**当前所停平台**的欧氏格距（就近档用，见文件头 §③）。
-   * @param {object} b 面板 boss 配置 {order,maxRounds}
+   * 未被拉黑 + 过区域闸 + 过小BOSS 攻打闸（面板 boss.smallBossMode））。每条候选带一个 `d` = 到**当前所停平台**的欧氏格距（就近档用，见文件头 §③）。
+   * @param {object} b 面板 boss 配置 {order,maxRounds,smallBossMode,progress}
    * @returns {{bossId:number,x:number,y:number,kind:number,d:number,platEsr:number|null}|null}
    */
   #pickTarget(b) {
@@ -451,6 +550,9 @@ export class BossEngine {
     if (!Array.isArray(list) || !list.length) return null;
     const ob = env.secret.getRoomBaseInfo();
     const orig = ob && (ob.startPoint || ob.targetPoint);
+    const mode = b && Number(b.smallBossMode) > 0 ? Number(b.smallBossMode) : 0;
+    // 进度账：mode1 用 soloPick/soloHits 锁附近一只；mode2 用 leftHits 分阶段（leftFirstOk）。
+    const progress = this.#bossProgress(b);
     const cand = [];
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
@@ -459,14 +561,22 @@ export class BossEngine {
       if (this.#fightOver(s)) continue;
       const bid = Number(s.bossId);
       if (!bid) continue;
+      const x = Math.floor(toNum(s.pos.x));
+      const y = Math.floor(toNum(s.pos.y));
+      // 小BOSS 攻打闸（面板 smallBossMode）：0=不打小BOSS；mode 1/2 再按位置锚点放行；大BOSS 恒打、表行缺失 fail-open。
+      //   ⚠「只打一只」的锁定过滤**不在这里**：必须基于完整候选集判锁释放（锁定只消失后另一只能接力），
+      //   见循环后的 mode1 块（放这里会把非锁定候选掐空 → cand 空提前 return，锁永远释放不了）。
+      const pick = pabSmallBossPick(x, y);
+      if (!bossPosAllowed(mode, pick, this.#bossRow(bid), BOSS_REGION_CONQUEROR)) {
+        env.log.debug('boss attack: boss %s skipped (small-boss mode %s).', bid, mode);
+        continue;
+      }
       // 石头账本已榨干的小BOSS 不再开台：178 的唯一产出就是 21539 点位账（每人每点限领 1 次、固定 5 点），
       //   全组领完/不可领后再攻不产出任何东西（大BOSS 无组不过滤）。
       if (this.#stoneExhausted(bid)) {
         env.log.debug('boss attack: boss %s skipped (guard-stone ledger exhausted).', bid);
         continue;
       }
-      const x = Math.floor(toNum(s.pos.x));
-      const y = Math.floor(toNum(s.pos.y));
       const k = x + ',' + y;
       // 现场瓦片闸（文件头 §④-b）：10018 已证明该点不是 state21（进投喂窗/点消失）→ 不发这一枪
       const live = this.#liveTileBlock(k);
@@ -485,11 +595,71 @@ export class BossEngine {
         bossId: bid,
         x: x,
         y: y,
+        pick: pick,
         kind: this.#tileTypeAt(k),
         d: orig ? dist(x, y, orig.x, orig.y) : Infinity,
       });
     }
     if (!cand.length) return null;
+    // 「只打一只」：锁定就近的一只（本拍可打候选里的最小 d，一局锁一次）；锁定那只在**一刀未成行**前
+    //   就从候选里消失（被别人清掉/账本满/墓碑）→ 释放锁，按本拍就近重选；成行过后不再释放（只打一只的语义收口）。
+    if (mode === 1) {
+      let lock = Number(progress.soloPick) || 0;
+      if (lock !== 1 && lock !== 2) lock = 0;
+      if (lock && Number(progress.soloHits) < 1) {
+        let still = false;
+        for (let i = 0; i < cand.length; i++) {
+          if (cand[i].pick === lock) {
+            still = true;
+            break;
+          }
+        }
+        if (!still) {
+          const old = lock;
+          progress.soloPick = 0;
+          lock = 0;
+          env.log.debug('boss attack: solo pick %s gone before any hit, release lock.', old);
+        }
+      }
+      if (!lock) {
+        let bestD = Infinity;
+        for (let i = 0; i < cand.length; i++) {
+          const t = cand[i];
+          if (!t.pick || t.d >= bestD) continue;
+          bestD = t.d;
+          lock = t.pick;
+        }
+        progress.soloPick = lock; // 0=本拍没有可打的小BOSS，不锁
+        if (lock)
+          env.log.debug('boss attack: solo small boss locked to position %d (nearest).', lock);
+      }
+      // 锁定过滤：非锁定位置的小BOSS 全部剔除（与 util.soloPickOk 同式；大BOSS pick=0 不受限）。
+      for (let i = cand.length - 1; i >= 0; i--) {
+        if (!soloPickOk(mode, lock, cand[i].pick)) {
+          env.log.debug(
+            'boss attack: boss %s skipped (solo pick locked to %s).',
+            cand[i].bossId,
+            lock,
+          );
+          cand.splice(i, 1);
+        }
+      }
+      if (!cand.length) return null;
+    }
+    // 两只都打的阶段闸（leftFirstOk）：左上未满 1 刀且仍可打→只留左上；左上已死/账本满（本拍无左上候选）
+    //   或已满 1 刀→只留右下，避免在已死的左上身上死等、整场卡死。
+    if (mode === 2) {
+      const leftOpen = cand.some(function (t) {
+        return t.pick === 1;
+      });
+      for (let i = cand.length - 1; i >= 0; i--) {
+        if (!leftFirstOk(mode, cand[i].pick, progress.leftHits, leftOpen)) {
+          env.log.debug('boss attack: boss %s skipped (left-first order gate).', cand[i].bossId);
+          cand.splice(i, 1);
+        }
+      }
+      if (!cand.length) return null;
+    }
     cand.sort(this.#orderCmp(b && b.order === 'boss' ? 'boss' : 'guard'));
     const platEsr = this.#platformEsr();
     for (let i = 0; i < cand.length; i++) {
@@ -860,6 +1030,7 @@ export class BossEngine {
     this.#marchTag = 'boss' + t.bossId + '@(' + t.x + ',' + t.y + ')';
     this.#didSend = true;
     this.#lastLaunchAt = Date.now(); // 本轮计时起点（回到 176 平台时结算秒回）
+    this.#sawInflight = false; // 在途证据从零采（见 #attackTick 采样与 #settleQuickReturn）
     this.#rounds[t.bossId] = (this.#rounds[t.bossId] || 0) + 1;
     env.log.debug(
       'boss attack: send 8521 → %s (round %d).',
@@ -872,6 +1043,14 @@ export class BossEngine {
       self.#marchInFlight = false;
       if (isOk(r)) {
         self.#noteArea(t, true);
+        // 成行刀数记账（应答 ok 才算）：leftHits 供 mode2 转台；soloHits 供 mode1 锁不再释放；pilot 只读同账选平台。
+        const hitPick = pabSmallBossPick(t.x, t.y);
+        const pr = self.#bossProgress(b);
+        if (hitPick === 1) pr.leftHits += 1;
+        if (hitPick > 0 && Number(b && b.smallBossMode) === 1) {
+          const lock = Number(pr.soloPick) || 0;
+          if (lock === hitPick) pr.soloHits += 1;
+        }
         // 一轮节奏：小BOSS 4.6~5.4s、大BOSS 8~11s，由 marchState 闸门本身把住 → 只留一个 1s 短冷却
         //   防「应答秒回就同拍补第二枪」，并把在飞位交还给 marchState 闸（返航期间 pt 不是 176，自然拦住）
         self.#cooldownUntil = Date.now() + BossEngine.ATTACK_COOLDOWN_MS;
@@ -1199,6 +1378,8 @@ export class BossEngine {
     this.#marchTag = '';
     this.#lastLaunchAt = 0;
     this.#quickStreak = 0;
+    this.#sawInflight = false;
+    this.#reviveSeen = -1;
     this.#blockedNow = [];
     this.#gates.reset();
     if (ctx && ctx.on && typeof ctx.on.push === 'function') {

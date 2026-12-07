@@ -21,3 +21,13 @@ export const NS = `pocketcc${CHAN_SUFFIX}`;
 
 /** @type {string} 存储键前缀的根段（core/player.js 在其后接 `u{uid}.` 组成完整命名空间） */
 export const STORAGE_ROOT = `pocketcc${CHAN_SUFFIX}`;
+
+/**
+ * 多账号凭证库的 chrome.storage.local 键（字面键，不参与远程体 storage 的 UID 前缀）。
+ * 写者只有 popup；page-boot 只读（按 URL uid 预置 token）。
+ * @type {string}
+ */
+export const CRED_KEY = `${STORAGE_ROOT}.credentials`;
+
+/** @type {number} 凭证库结构版本（v2 = {v:2, entries:{uid:rec}}） */
+export const CRED_SCHEMA = 2;

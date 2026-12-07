@@ -10,6 +10,7 @@
  * 面板状态：panelStatus() 只读快照（偷/封日额），经 env.pokePanel 推 UI_REFRESH 就地重算。
  */
 import { CODE_NOT_SENT, todayStr } from '../../../core/util.js';
+import { netApi } from '../../../core/net.js';
 import { createLog } from '../../../core/log.js';
 import { createDrain } from '../../../core/drain.js';
 import { gameData } from '../../../core/game-api.js';
@@ -21,19 +22,49 @@ import { CMD_WORLD_INFO, CMD_STEAL, CMD_HELP_PACK, CMD_HELP } from './constants.
 
 const log = createLog('MINE-CAVE/STEAL');
 
+/**
+ * 把纪元毫秒换成补零的本地墙上时刻串（yyyy-MM-dd HH:mm:ss）；仅用于日志。
+ * @param {number} ts 纪元毫秒
+ * @returns {string}
+ */
+function fmtAtTs(ts) {
+  var d = new Date(ts);
+  function p(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+  return (
+    d.getFullYear() +
+    '-' +
+    p(d.getMonth() + 1) +
+    '-' +
+    p(d.getDate()) +
+    ' ' +
+    p(d.getHours()) +
+    ':' +
+    p(d.getMinutes()) +
+    ':' +
+    p(d.getSeconds())
+  );
+}
+
 /** @type {string} 当日「偷取线已处理矿」拉黑持久数据键（storage.data blob 内逻辑名，按自然日落盘）*/
 const STEAL_BLOCKED_NAME = 'mineCave.stealBlocked';
 
 const ACTION_GAP_MS = 1200; // drain 相邻两次动作的最小间隔（本引擎发送节奏，与 ① 各自独立）
 
 // ── ② 专属调度阈值 ──
-const WORLD_HOURS_END = 20; // 每日刷新须在 20:00 前用完；间隔按剩余次数+冷热权重分配到此时刻
-const WORLD_MIN_REFRESH_GAP_MS = 60_000; // 动态刷新节流下限，避免临近截止时密集触发频控
-const WORLD_HOT_W = 2.5; // 热点时段每小时刷新权重（更密）
-const WORLD_COLD_W = 1.41; // 冷时段每小时刷新权重
+const WORLD_HOURS_END = 20; // 每日刷新须在 20:00 前用完
+const WORLD_REFRESH_QUIET_MS = 30 * 60e3; // 自动刷新时刻前后静默期：前=马上免费整批换，后=新池全是
+//   采集中的矿（换也白换），前后各此时间内不花预算
+const WORLD_REFRESH_MIN_GAP_MS = 15 * 60e3; // 两次主动换矿的最小间隔：池子连续无收益时也防预算瞬烧
+const WORLD_REFRESH_BORED_MS = 90 * 60e3; // 等收获的空窗容忍上限：规则矿最早也要更久才完成 → 不再干等，花一次
+//   刷新换现货（把每日 ≈30 次刷新当加速器：等 90min 拿不到的收益，宁可赌下一个池）
 const WORLD_CHECK_MAX_MS = 300_000; // 无待办事件时，检测最迟每 5min 一次（兜底捕捉矿池变化）
 const WORLD_TARGET_JITTER_MS = 15_000; // 矿就绪时刻后延迟一点再检测，避免边界未刷新
 const WORLD_READ_MIN_GAP_MS = 60_000; // 世界池最小读取间隔
+const WORLD_FULL_PROBE_GAP_MS = 3_600_000; // 偷/封双满后，0–6 点窗口内的日界续探间隔
+const WORLD_FULL_PROBE_END_HOUR = 6; // 日界续探窗口截止小时：日界尚未实证，0–6 点内按小时探，过后长睡到次日 0 点
+const WORLD_FULL_WAKE_JITTER_MS = 180_000; // 双满睡到次日 0 点的唤醒抖动上限，错开整点且不与日切风暴同秒
 const STEAL_BLOCKED_LOAD_RETRY_MS = 4_000; // 偷取拉黑读盘看门狗：刷新间隙 bridge 未注入会让 get 永不 settle，
 //   超此时间放开闸门重开一笔读（player-like/alliance-rally 同款）
 const STEAL_GATE_RETRY_MS = 1_500; // 拉黑集未读回时，不出偷取任务后的快速重试间隔（远小于常规扫描节奏）
@@ -56,9 +87,14 @@ export class StealEngine {
   #lastWorldTs = 0;
   #worldBudgetTotal = 0;
   #worldCanRefreshLeft = 0; // 服务器剩余可刷新次数（权威硬停）
-  #nextWorldRefreshAt = 0; // 下次「换矿刷新」时刻（冷热加权均分到 20:00）
+  #nextWorldRefreshAt = 0; // 下次「换矿刷新」时刻（双时间驱动：#planWorldRefresh 按段边界/池子收益排定）
   #nextWorldCheckAt = 0; // 下次「检测读池」时刻（综合刷新点/矿就绪/兜底）
-  #worldEndTs = 0; // 当日裂隙活动结束时刻（日界/额度重置参考）
+  #worldEndTs = 0; // 下次自动刷新时刻（服务器 endTime；到点整批免费换矿，不占预算）
+  #worldSegStartTs = 0; // 当前段开始时刻（读到新 endTime 时记录，供自动刷新后静默期）
+  #lastRefreshTs = 0; // 上次实际换矿时刻（最小间隔硬闸）
+  #lastWorldHadCand = false; // 上轮读池是否有规则匹配的可偷/可封候选（有=不值得换矿）
+  #lastWorldSoonNum = 0; // 上轮读池中规则匹配且将在本段内完成的矿数（最早完成在容忍窗内才等收获）
+  #lastWorldSoonEarliestTs = 0; // 上述 soon 矿的最早完成时刻（0=无；空窗容忍判定的基准）
   #stealDoneNum = 0;
   #stealMaxNum = 0;
   #packDoneNum = 0;
@@ -75,6 +111,7 @@ export class StealEngine {
   #stealBlockedLoadAt = 0; // 本笔读盘发起时刻（超 RETRY_MS 未 settle 则视为丢回执、重开）
   #stealBlockedFirstLoadAt = 0; // 首次发起读盘的时刻（fail-open 宽限计时起点）
   #stealGateWait = false; // 本轮因拉黑集未读回而暂不出偷取任务→下轮用短间隔快速重试
+  #writeWatch = []; // 全端 7419/7420 写请求订阅的退订函数（含游戏本体手动操作，供当日拉黑同步）
   #drain;
 
   /** @param {import('./mining.js').MineEngineEnv} env 共享运行环境 */
@@ -98,6 +135,7 @@ export class StealEngine {
     this.#reset();
     log.info('steal-pack started.');
     this.#loadStealBlocked(); // 异步读回当日已处理矿拉黑（读回前用内存集照常运行，短窗口可接受）
+    this.#watchWriteReqs(); // 订阅全端偷/封写请求：手动操作过的矿当日不再重试
     this.#triggerScan();
   }
 
@@ -124,6 +162,11 @@ export class StealEngine {
     this.#nextWorldRefreshAt = 0;
     this.#nextWorldCheckAt = 0; // 归零→启动先 refresh:0 读 canRefreshNum 重建计划
     this.#worldEndTs = 0;
+    this.#worldSegStartTs = 0;
+    this.#lastRefreshTs = 0;
+    this.#lastWorldHadCand = false;
+    this.#lastWorldSoonNum = 0;
+    this.#lastWorldSoonEarliestTs = 0;
     this.#stealDoneNum = 0;
     this.#stealMaxNum = 0;
     this.#packDoneNum = 0;
@@ -139,7 +182,7 @@ export class StealEngine {
    * 面板只读状态快照（零发包：纯读最近一次 7415 应答权威额度）。
    * hasSnap=false 即尚未读回世界池。
    * @returns {{running:boolean,hasSnap:boolean,stealDone:number,stealMax:number,packDone:number,
-   *   packMax:number}}
+   *   packMax:number,refreshLeft:number,refreshMax:number}}
    */
   panelStatus() {
     return {
@@ -149,6 +192,8 @@ export class StealEngine {
       stealMax: this.#stealMaxNum,
       packDone: this.#packDoneNum,
       packMax: this.#packMaxNum,
+      refreshLeft: this.#worldCanRefreshLeft,
+      refreshMax: this.#worldBudgetTotal,
     };
   }
 
@@ -234,58 +279,46 @@ export class StealEngine {
     }
   }
 
-  // ─────────── 世界刷新/检测调度（冷热加权铺到 20:00；检测事件驱动） ───────────
-  #worldHourWeight(h) {
-    var slots = this.#env.tuning.hotSlots;
-    for (var i = 0; i < slots.length; i++) {
-      if (h >= slots[i][0] && h < slots[i][1]) return WORLD_HOT_W;
-    }
-    return WORLD_COLD_W;
-  }
+  // ─────────── 世界刷新/检测调度（双时间驱动：自动刷新 endTime + 矿完成 gatherEndTime） ───────────
   #todayHourTs(ts, h) {
     var d = new Date(ts);
     return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, 0, 0, 0).getTime();
   }
-  #worldWeightBetween(t0, t1) {
-    var sum = 0,
-      cur = t0;
-    while (cur < t1) {
-      var h = new Date(cur).getHours();
-      var segEnd = Math.min(this.#todayHourTs(cur, h + 1), t1);
-      sum += ((segEnd - cur) / 3_600_000) * this.#worldHourWeight(h);
-      cur = segEnd;
-    }
-    return sum;
-  }
-  #worldTimeToWeight(t0, target, endTs) {
-    var cur = t0,
-      acc = 0;
-    while (acc < target) {
-      var h = new Date(cur).getHours();
-      var w = this.#worldHourWeight(h);
-      var segEnd = Math.min(this.#todayHourTs(cur, h + 1), endTs);
-      var avail = ((segEnd - cur) / 3_600_000) * w;
-      if (acc + avail >= target) return cur - t0 + ((target - acc) / w) * 3_600_000;
-      acc += avail;
-      cur = segEnd;
-      if (cur >= endTs) return Infinity;
-    }
-    return cur - t0;
-  }
-  // 下次刷新时刻：剩余权重/剩余次数=单次权重，再按当前起的小时密度换算成时间。每轮刷新后重算。
+  // 下次换矿时刻：由「自动刷新倒计时 + 池子收益状态」决定，取代原冷热加权定时铺开。
+  //   预算的意义 = 本段池子里已无可收获或近期将收获的矿时，花一次找有收益的池子。
+  //   不刷（Infinity）的情形：双满 / 无预算 / 过 20:00 / 段边界未知（endTime 过期或被自动刷新追平，
+  //   刚免费换过池）/ 自动刷新前后静默期（前=马上免费换，后=新池全在采集中）/ 池子有可偷可封候选 /
+  //   池内规则矿的最早完成时刻在 WORLD_REFRESH_BORED_MS 容忍窗内（等得还算快，等收获）。
+  //   否则尽快刷，两次刷新硬间隔 WORLD_REFRESH_MIN_GAP_MS。
   #planWorldRefresh(now) {
     var end = this.#todayHourTs(now, WORLD_HOURS_END);
-    if (end <= now || this.#worldCanRefreshLeft <= 0) {
+    if (
+      end <= now ||
+      this.#worldCanRefreshLeft <= 0 ||
+      !this.#worldRefreshBenefit() ||
+      this.#worldEndTs <= now ||
+      this.#worldEndTs - now < WORLD_REFRESH_QUIET_MS ||
+      now - this.#worldSegStartTs < WORLD_REFRESH_QUIET_MS ||
+      this.#lastWorldHadCand ||
+      // 等收获只等「容忍窗内」的：规则矿最早完成时刻离现在 ≤ WORLD_REFRESH_BORED_MS 才值得等；
+      //   更久就花一次刷新换现货（30 次预算当加速器，不干等 2h 后的期货）。
+      (this.#lastWorldSoonNum > 0 &&
+        this.#lastWorldSoonEarliestTs > 0 &&
+        this.#lastWorldSoonEarliestTs - now <= WORLD_REFRESH_BORED_MS)
+    ) {
       this.#nextWorldRefreshAt = Infinity;
       return;
     }
-    var perRefresh = this.#worldWeightBetween(now, end) / this.#worldCanRefreshLeft;
-    var delay = this.#worldTimeToWeight(now, perRefresh, end);
-    this.#nextWorldRefreshAt =
-      delay === Infinity ? Infinity : now + Math.max(WORLD_MIN_REFRESH_GAP_MS, delay);
+    this.#nextWorldRefreshAt = Math.max(now, this.#lastRefreshTs + WORLD_REFRESH_MIN_GAP_MS);
   }
   // 下次检测时刻：取「下次刷新 / 最近的矿就绪时刻+抖动 / 兜底上限」三者最早。
+  //   偷/封双满时换矿已无收益（refresh:1 由 #worldRefreshBenefit 停），转入长睡：
+  //   睡到次日 0 点后首探额度是否重置；0–6 点窗口内仍双满（日界未到）则每小时续探。
   #planWorldCheck(now, world) {
+    if (!this.#worldRefreshBenefit()) {
+      this.#planFullSleep(now);
+      return;
+    }
     var next = Math.min(this.#nextWorldRefreshAt, now + WORLD_CHECK_MAX_MS);
     if (world && world.infos) {
       for (var i = 0; i < world.infos.length; i++) {
@@ -295,6 +328,28 @@ export class StealEngine {
       }
     }
     this.#nextWorldCheckAt = next;
+  }
+  // 双满休眠：日界时刻未实证（实测段切换不重置偷/封额度，仅自然日口径），
+  //   白天/前夜 → 睡到次日 0 点 + 抖动；凌晨续探窗口内仍双满 → 按小时续探。
+  #planFullSleep(now) {
+    var d = new Date(now);
+    var next;
+    if (d.getHours() < WORLD_FULL_PROBE_END_HOUR) {
+      next = now + WORLD_FULL_PROBE_GAP_MS;
+    } else {
+      next =
+        new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime() +
+        Math.floor(Math.random() * WORLD_FULL_WAKE_JITTER_MS);
+    }
+    this.#nextWorldCheckAt = next;
+    log.info(
+      'quota full (steal %d/%d, pack %d/%d), next world check at [%s].',
+      this.#stealDoneNum,
+      this.#stealMaxNum,
+      this.#packDoneNum,
+      this.#packMaxNum,
+      fmtAtTs(next),
+    );
   }
   // 偷/封双满 → 换矿已无收益，停止刷新的依据。
   #worldRefreshBenefit() {
@@ -311,8 +366,12 @@ export class StealEngine {
     var now = Date.now();
     var worldWake = Math.max(this.#nextWorldCheckAt, this.#lastWorldTs + WORLD_READ_MIN_GAP_MS);
     var min = worldWake <= now ? 1000 : worldWake - now;
-    if (this.#worldEndTs > 0 && this.#worldEndTs > now) min = Math.min(min, this.#worldEndTs - now);
-    min = Math.min(min, 300_000); // 保底 5min
+    // 有收益时保留段末观测与 5min 兜底；偷/封双满时按 #planFullSleep 的长睡计划执行
+    if (this.#worldRefreshBenefit()) {
+      if (this.#worldEndTs > 0 && this.#worldEndTs > now)
+        min = Math.min(min, this.#worldEndTs - now);
+      min = Math.min(min, WORLD_CHECK_MAX_MS);
+    }
     return Math.max(5000, min);
   }
   #scheduleScan(delay) {
@@ -367,15 +426,6 @@ export class StealEngine {
         // 每轮扫描都驱一次读盘（未 loaded 且非在飞/已超看门狗才会真正重开）：修刷新间隙 bridge 未就绪致
         //   首次读永不 settle、loaded 永久卡 false → 整局不落盘的死角。
         if (!this.#stealBlockedLoaded) this.#loadStealBlocked();
-        // 过当日世界结束点：矿池整体换新（新 id），重置刷新/检测计划等下轮读池重建预算。
-        //   pack 拉黑非持久、随世界日清；steal 拉黑按自然日收敛（#rollStealDay），不在此清，
-        //   否则 reload 后会重新重试同一批陈旧可偷死矿（旧 key 对新池矿是无害死键）。
-        if (this.#worldEndTs && Date.now() > this.#worldEndTs) {
-          this.#packBlockedToday.clear();
-          this.#worldEndTs = 0;
-          this.#nextWorldRefreshAt = 0;
-          this.#nextWorldCheckAt = 0;
-        }
         var now = Date.now();
         var tasks = [];
         if (now >= this.#nextWorldCheckAt && now - this.#lastWorldTs >= WORLD_READ_MIN_GAP_MS) {
@@ -388,6 +438,7 @@ export class StealEngine {
           var world = await this.#fetchWorldInfo(doRefresh);
           if (world && this.#env.alive()) {
             this.#lastWorldTs = Date.now();
+            if (doRefresh) this.#lastRefreshTs = this.#lastWorldTs; // 供最小间隔硬闸
             this.#worldTasks(world, tasks);
             var n2 = Date.now();
             this.#planWorldRefresh(n2); // 依服务器回传 canRefreshNum 重排下次刷新
@@ -444,12 +495,59 @@ export class StealEngine {
         ? Math.max(0, Number(world.canRefreshNum))
         : this.#worldBudgetTotal;
     this.#packLeft = this.#packMaxNum > 0 ? Math.max(0, this.#packMaxNum - this.#packDoneNum) : 0;
+    // 段切换以 endTime「数值变化」为准：段结束后服务器会持续回传同一个过期 endTime，
+    //   若按 now>endTime 判定换段并重置 nextWorldRefreshAt，每个 5min 检测轮都会被升级成
+    //   refresh:1，把每日刷新预算烧光（检测与刷新解耦失效）。过期但值不变时保持原计划，
+    //   由 #planWorldRefresh 依 canRefreshNum 正常铺开。
+    //   pack 拉黑非持久、随新段清空；steal 拉黑按自然日收敛（#rollStealDay），不在此清。
     var endMs = int64ToNum(world.endTime);
-    this.#worldEndTs = endMs > 1e11 ? endMs : endMs * 1000;
+    var endTs = endMs > 1e11 ? endMs : endMs * 1000;
+    if (endTs > 0 && this.#worldEndTs > 0 && endTs !== this.#worldEndTs) {
+      this.#packBlockedToday.clear();
+      this.#worldSegStartTs = Date.now(); // 新段开始（读到新 endTime 的时刻近似），供自动刷新后静默期
+    }
+    this.#worldEndTs = endTs;
     if (this.#env.pokePanel) this.#env.pokePanel();
   }
 
   // ─────────── 任务生成 ───────────
+  /**
+   * 订阅全端 7419/7420 写请求（含游戏本体手动操作）：请求真上线的矿即当日拉黑，
+   *   避免引擎不知道手动偷/封过而降重试，被服务器拒（mine_cave100/mine_cave72）并触发游戏 toast。
+   *   口径同 #execSteal：发过即当日不再碰；未上线（门禁/在途挡下）不派发、不拉黑。
+   * @returns {void}
+   */
+  #watchWriteReqs() {
+    if (this.#writeWatch.length || !netApi || typeof netApi.onReq !== 'function') return;
+    var self = this;
+    this.#writeWatch = [
+      netApi.onReq(CMD_STEAL, function (ev) {
+        self.#markTouched(CMD_STEAL, ev && ev.data);
+      }),
+      netApi.onReq(CMD_HELP_PACK, function (ev) {
+        self.#markTouched(CMD_HELP_PACK, ev && ev.data);
+      }),
+    ];
+  }
+
+  /**
+   * 把一笔已上线的偷/封请求目标记入对应拉黑集（引擎自己发的重复 add 幂等）。
+   * @param {number} cmd 7419=偷、7420=封
+   * @param {{id:*,uid:*}} d 请求载荷
+   * @returns {void}
+   */
+  #markTouched(cmd, d) {
+    if (!d || d.id == null || d.uid == null) return;
+    var key = idKey(d.id) + '|' + d.uid;
+    if (cmd === CMD_STEAL) {
+      if (this.#stealBlockedToday.has(key)) return;
+      this.#stealBlockedToday.add(key);
+      this.#persistStealBlocked();
+    } else {
+      this.#packBlockedToday.add(key);
+    }
+  }
+
   #minePerStealCap() {
     var row = gameData.mineInteraction(3);
     var v = row ? Number(row.help_accept) : 0;
@@ -462,7 +560,17 @@ export class StealEngine {
     var stealMax = Number(world.stealAllNum) || 0;
     var stealDone = Number(world.stealNum) || 0;
     var perMineCap = this.#minePerStealCap();
+    // 本轮收益快照（供 #planWorldRefresh 判断池子是否值得保留）：
+    //   hadCand = 规则匹配且实际入队的偷/封候选；soonNum/soonEarliest = 规则匹配且将在本段内
+    //   完成的矿数及其最早完成时刻（容忍窗内才等收获）。
+    var snapNow = Date.now();
+    var snapEnd = this.#worldEndTs;
+    this.#lastWorldHadCand = false;
+    this.#lastWorldSoonNum = 0;
+    this.#lastWorldSoonEarliestTs = 0;
     var stealLine = [];
+    var packLine = [];
+    var helpLine = [];
     for (var i = 0; i < infos.length; i++) {
       var e = infos[i],
         si = e.simpleInfo || {};
@@ -473,13 +581,26 @@ export class StealEngine {
       var eStealNum = Number(e.stealNum) || 0;
       // 单矿已被偷次数：表可用时直接过滤已偷满的矿；表取不到(Infinity)时保留候选，靠下面的排序让空矿沉底被名额截断
       var notFull = eStealNum < perMineCap;
-      // 异战区闸门：inOtherWorld=1 是服务器镜像的「矿主与我不同战区」标志（与 mine_cave105「您与该盟友不在相同战区」拒绝同源，
-      //   口径同游戏 MineCaveHomeMineDetailPanel.onBtnClickGotoOther 的 inOtherWorld 分支）。偷/封/帮都打向该矿主，异战区必被
-      //   服务器 s=3 拒 → 游戏 NetMgr.onMessage(3==s) 无条件弹 toast（扩展把拒绝吞进 Ret 拦不住）→ 这里直接不出任务。
+      // 异战区闸门按动作分口径：inOtherWorld=1 是服务器镜像的「矿主与我不同战区」标志。
+      //   · 封存/帮助打向盟友矿（sameAlliance=1）：异战区盟友必被 mine_cave105「您与该盟友不在相同战区」
+      //     s=3 拒 → 游戏 NetMgr.onMessage(3==s) 无条件弹 toast（扩展吞 Ret 拦不住）→ 整段拦截；
+      //   · 偷取打向其他盟的矿（canSteal=1 即非盟友目标）：12-04 手动样本实证 inOtherWorld=1 且
+      //     sameAlliance=0 的雷神矿 7419 偷取成功、stealNum 正常递增 → 只拦「异战区盟友」。
       //   零额外发包：读的就是本轮 7415 应答 infos[] 自带字段。
       var offZone = Number(e.inOtherWorld) === 1;
+      var offAlly = offZone && Number(e.sameAlliance) === 1;
+      // 段边界未知（过期）时任何未来完成都算「还在等」，避免拿旧边界误判全段无望
+      if (!offAlly && specOk) {
+        var snapGe = int64ToNum(si.gatherEndTime);
+        if (snapGe > snapNow && (snapEnd <= snapNow || snapGe < snapEnd)) {
+          this.#lastWorldSoonNum++;
+          if (!this.#lastWorldSoonEarliestTs || snapGe < this.#lastWorldSoonEarliestTs) {
+            this.#lastWorldSoonEarliestTs = snapGe;
+          }
+        }
+      }
       if (
-        !offZone &&
+        !offAlly &&
         specOk &&
         Number(si.canSteal) === 1 &&
         notFull &&
@@ -499,14 +620,22 @@ export class StealEngine {
         specOk &&
         Number(si.canPack) === 1 &&
         notFull &&
-        this.#packLeft > 0 &&
         !this.#packBlockedToday.has(key)
       ) {
-        tasks.push({ k: 'pack', id: si.id, uid: uid });
-        this.#packLeft--;
+        packLine.push({ k: 'pack', id: si.id, uid: uid, specId: si.specId });
       }
-      if (!offZone && Number(si.canHelp) === 1) tasks.push({ k: 'help', id: si.id, uid: uid });
+      if (!offZone && Number(si.canHelp) === 1) helpLine.push({ k: 'help', id: si.id, uid: uid });
     }
+    // 封存日额仅个位数，先按星级降序取前 packLeft 个（同星级维持服务器顺序；星级取不到统一 0，
+    //   退化为原顺序）。help 不占额度、与规则无关，紧随 pack 后统一入队。
+    packLine.sort(function (a, b) {
+      return specStar(b.specId) - specStar(a.specId);
+    });
+    var packTake = Math.min(packLine.length, this.#packLeft);
+    for (var p = 0; p < packTake; p++) tasks.push(packLine[p]);
+    this.#packLeft -= packTake;
+    if (packTake > 0) this.#lastWorldHadCand = true;
+    for (var h = 0; h < helpLine.length; h++) tasks.push(helpLine[h]);
     // 剩余容量大者优先（stealNum 升序）再高星：已偷光的矿自然沉底被当日名额截断，不再吃光名额饿死可偷矿
     // 拉黑集未知（读盘未回且未过 fail-open 宽限）：本轮不出偷取任务、置快速重试标记，
     //   避免 reload 首轮赶在读盘前把已知死矿重排、再撞一次 code=3（pack/help 已在上面入队，不受影响）。
@@ -515,7 +644,10 @@ export class StealEngine {
       (this.#stealBlockedFirstLoadAt &&
         Date.now() - this.#stealBlockedFirstLoadAt > STEAL_BLOCKED_LOAD_GRACE_MS);
     if (!blockedKnown) {
-      if (stealLine.length) this.#stealGateWait = true;
+      if (stealLine.length) {
+        this.#stealGateWait = true;
+        this.#lastWorldHadCand = true; // 拉黑未知：候选可能可用，保守不换矿
+      }
       return;
     }
     stealLine.sort(function (a, b) {
@@ -524,6 +656,7 @@ export class StealEngine {
     for (var s = 0; s < stealLine.length && stealDone < stealMax; s++) {
       tasks.push(stealLine[s]);
       stealDone++;
+      this.#lastWorldHadCand = true;
     }
   }
 
@@ -561,8 +694,8 @@ export class StealEngine {
     if (ret.ok) {
       log.info('steal ok. id=%s', idKey(task.id));
     }
-    // 被拒多为良性（今日已偷/被偷满→mine_cave72；跨战区盟友→mine_cave105）。不透传真实文案键则两者在日志里同形、无法归因，
-    //   故带上 ret.reason（PBV2 header.d，net 在 s≠0 时写入）供 dashcam 单轨区分。异战区已被上面闸门滤掉，这里不应再频繁命中。
+    // 被拒多为良性（今日已偷/被偷满→mine_cave72）。不透传真实文案键则各类拒绝在日志里同形、无法归因，
+    //   故带上 ret.reason（PBV2 header.d，net 在 s≠0 时写入）供 dashcam 单轨区分。异战区盟友矿已被上面闸门滤掉。
     else {
       log.debug(
         'steal rejected code=%d reason=%s. id=%s',

@@ -40,8 +40,53 @@ const fakeMgr = {
   },
 };
 const realGameGet = game.get;
-game.get = (name) =>
-  name === 'TMWatchNetMgr' ? { __esModule: true, default: { Instance: fakeMgr } } : null;
+// 游戏常量模块桩：bundle 的命名导出形态（__esModule 且只挂 exports.<名>、无 default），
+// teamProtocols 必须能穿透这层壳取到枚举键。
+const V2ENUM = {
+  ENIGMA_SECRET_ACTIVITY_INFO_GET: 8500,
+  ENIGMA_SECRET_TEAM_CREATE: 8501,
+  ENIGMA_SECRET_TEAM_INFO: 8502,
+  ENIGMA_SECRET_TEAM_APPLY_OP: 8503,
+  ENIGMA_SECRET_TEAM_LIST2: 8506,
+  ENIGMA_SECRET_TEAM_APPLY_LIST: 8507,
+  ENIGMA_SECRET_TEAM_APPLY_OR_CANCEL: 8508,
+  ENIGMA_SECRET_TEAM_TO_FIGHT: 8509,
+};
+const V1_MAP = {
+  8500: 9470,
+  8501: 9474,
+  8502: 9475,
+  8503: 9480,
+  8506: 9476,
+  8507: 9479,
+  8508: 9478,
+  8509: 9486,
+  8510: 8511,
+};
+const TEAM_INSTANCE = { getV1RequestReplaceId: (id) => V1_MAP[id] || id };
+const PabCls = class {
+  static getInstance() {
+    return TEAM_INSTANCE;
+  }
+};
+game.get = (name) => {
+  if (name === 'TMWatchNetMgr') return { __esModule: true, default: { Instance: fakeMgr } };
+  if (name === 'PabController') return { __esModule: true, default: PabCls };
+  if (name === 'NRequestIdV2') return { __esModule: true, NRequestIdV2: V2ENUM };
+  if (name === 'RequestId') return { __esModule: true, RequestId: { PAB_TEAM_MARCH: 8510 } };
+  if (name === 'NResponseIdV2') {
+    return {
+      __esModule: true,
+      NResponseIdV2: {
+        ENIGMA_SECRET_TEAM_CHANGE: 21512,
+        ENIGMA_SECRET_TEAM_MEMBER_CHANGE: 21513,
+        ENIGMA_SECRET_TEAM_APPLY_CHANGE: 21514,
+        ENIGMA_SECRET_ACTIVITY_INFO: 21538,
+      },
+    };
+  }
+  return null;
+};
 after(() => {
   game.get = realGameGet;
 });
@@ -117,4 +162,35 @@ test('sendSecretJson：正常应答解析 JSON 串，settle 后监听已摘', as
   jsonCb({ s: 0, d: '{"pointList":[]}' });
   assert.deepEqual(await p, { pointList: [] });
   assert.equal(counts.remove, 1);
+});
+
+test('teamProtocols：命名导出形态的常量模块（无 default）也能解析出 V1 协议号', () => {
+  const p = secretRealm.teamProtocols();
+  assert.deepEqual(
+    {
+      create: p.create,
+      info: p.info,
+      teams: p.teams,
+      apply: p.apply,
+      applyList: p.applyList,
+      approve: p.approve,
+      march: p.march,
+      go: p.go,
+    },
+    {
+      create: 9474,
+      info: 9475,
+      teams: 9476,
+      apply: 9478,
+      applyList: 9479,
+      approve: 9480,
+      march: 8511,
+      go: 9486,
+    },
+  );
+  assert.equal(p.infoGet, 9470);
+  assert.equal(p.pushTeam, 21512);
+  assert.equal(p.pushMember, 21513);
+  assert.equal(p.pushApply, 21514);
+  assert.equal(p.pushInfo, 21538);
 });

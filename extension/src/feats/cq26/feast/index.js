@@ -1493,7 +1493,7 @@ function buildDefaults() {
 }
 
 /**
- * 面板 fields：状态 text 置顶（多行内联，每腿一行）+ 三腿开关行 + 巨熊宝藏物品白名单（itemlist 动态池）。
+ * 面板 fields：状态 text 置顶（多行内联，每腿一行）+ 三腿开关行 + 巨熊宝藏物品（itemlist 动态池）。
  *   状态读起来是「阶段 X / 礼盒 x/10 / 巨熊宝藏 y/上限[（过滤 n 物）] / 奖励宝箱 本场 z · 已领 d/limit」。
  * @returns {object[]}
  */
@@ -1549,7 +1549,7 @@ function buildFields() {
     {
       key: 'secretItems',
       type: 'itemlist',
-      label: '巨熊宝藏物品白名单',
+      label: '巨熊宝藏物品',
       items: function () {
         return secretRewardPool();
       },
@@ -1571,7 +1571,7 @@ function buildFields() {
     },
     {
       type: 'note',
-      text: '礼盒仅投喂期且需已加入派系（不代选）；巨熊宝藏到点自动抢（10 槽共享、可按物品白名单过滤，大世界也能领）；奖励宝箱与「遗失之箱」共享日额度。融冰请手动；急速解冻（原摇一摇）已独立到基础设置组。',
+      text: '礼盒仅投喂期且需已加入派系（不代选）；巨熊宝藏到点自动抢（10 槽共享、可按物品过滤，大世界也能领）；奖励宝箱与「遗失之箱」共享日额度。融冰请手动；急速解冻（原摇一摇）已独立到基础设置组。',
     },
   ];
 }

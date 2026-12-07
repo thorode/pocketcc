@@ -10,6 +10,9 @@ import { createAcl, sharedValue } from '../../../core/acl-engine.js';
 
 const { userData, log } = createAcl('COINDOM');
 
+/** @type {number} 免费次数上限的「不可信」哨兵（ACL 读 5085/Buff 失败时返回） */
+const FREE_MAX_UNKNOWN = -1;
+
 /** @type {number} 金币收割机 buildingId（push 10101 实证：GameDefine.MapPointType.Harvester 组下唯一建筑，collectorMaxNum 只挂在它身上） */
 const COIN_HARVESTER_BUILDING_ID = 1801;
 /** @type {number} BUILDING 表 produce_type=1 = 金币产出型（民居/金矿场）——源码 BuildingData.getProductCacheCount 首闸 `1!=this._Data.produce_type` 即 return 0 */
@@ -172,6 +175,43 @@ export const coinDomain = {
     } catch (e) {
       log.warn('coinState threw: %s', e && (e.message || e));
       return { available: false };
+    }
+  },
+  /**
+   * 1801/1802 应答归一（服务器契约字段混淆名 → 领域标量）：
+   *   mTUFTV1=今日已用免费次数，mTUBTV1=已用钻石次数，nowBaseCoin=本次到账金币
+   *   （游戏 UserData.updateCollectionMachineInfo 读法；应答 data 是 JSON 串，也容忍已解析对象）。
+   * @param {*} data sendGuarded 的 ret.data；三个字段全缺则视为不识别
+   * @returns {{freeUsed:number, chargeUsed:number, nowBaseCoin:number}|null}
+   */
+  machineInfo(data) {
+    var b = data;
+    if (typeof b === 'string') {
+      try {
+        b = JSON.parse(b);
+      } catch (e) {
+        return null;
+      }
+    }
+    if (!b || typeof b !== 'object') return null;
+    if (b.mTUFTV1 == null && b.mTUBTV1 == null && b.nowBaseCoin == null) return null;
+    return {
+      freeUsed: Math.max(0, Number(b.mTUFTV1) || 0),
+      chargeUsed: Math.max(0, Number(b.mTUBTV1) || 0),
+      nowBaseCoin: Number(b.nowBaseCoin) || 0,
+    };
+  },
+  /**
+   * 每日免费立即收取次数上限（DATACONFIG 5085 + Buff 加成，口径见 gameData.coinMachineFreeMax）。
+   * @returns {number} 上限；-1=配置不可信（调用方 fail-closed，绝不发 1802 防误花钻石）
+   */
+  freeMax() {
+    var gd = sharedValue('gameData');
+    if (!gd || typeof gd.coinMachineFreeMax !== 'function') return FREE_MAX_UNKNOWN;
+    try {
+      return Number(gd.coinMachineFreeMax());
+    } catch (e) {
+      return FREE_MAX_UNKNOWN;
     }
   },
 };

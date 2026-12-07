@@ -29,7 +29,7 @@ export const SCAN_GRID = { nx: 7, ny: 13, gw: SERVER.gameXMax / 7, gh: 76, offY:
  *
  * match 谓词字段（全可选，多字段为「与」关系）：
  *   · types[]         —— 限定的 pointType 集合（必填，用于按类型建索引）；
- *   · itemIdPrefix[]  —— 资源田家族：Math.floor(itemId/100) 命中即匹配（1=石油 5=粮食 7=金矿 16=雷神，1/5/7 归属为推测，可就地改）；
+ *   · itemIdPrefix[]  —— 资源田家族：Math.floor(itemId/100) 命中即匹配（田组码：1=金矿 5=石油 7=粮食 16=雷神；不是面板家族码 1 油/5 粮/7 金，实证见 core/resource.js）；
  *   · bidPrefix[]     —— 资源塔家族：Math.floor(bid/1000) 命中即匹配（52=石油塔/炼油 53=粮食塔/谷仓 71=雷神塔/提纯 51=金矿塔/采金）；
  *   · rule            —— 归属判定：'local_ally'(本区联盟) / 'local_enemy'(本区敌对) / 'cross'(跨区玩家)，依赖 ctx.selfAid/selfServer。
  * 注：133=夺宝奇兵飞船（可推算轮次）；157=海上夺宝·夺船，是另一套玩法，必须分开筛选。
@@ -58,10 +58,12 @@ export const FILTER_TREE = [
   {
     key: 'resource',
     label: '资源',
+    // 资源田 itemIdPrefix 是田组码 floor(itemId/100)（1 金 / 5 油 / 7 粮 / 16 雷神），
+    // 不是面板家族码（1 油/5 粮/7 金）——两轴在金/油/粮三族完全错位，勿归位。
     subs: [
-      { key: 'r_oil', label: '石油', color: '#d9a441', match: { types: [4], itemIdPrefix: [1] } },
-      { key: 'r_food', label: '粮食', color: '#7bc043', match: { types: [4], itemIdPrefix: [5] } },
-      { key: 'r_gold', label: '金矿', color: '#f2d74e', match: { types: [4], itemIdPrefix: [7] } },
+      { key: 'r_oil', label: '石油', color: '#d9a441', match: { types: [4], itemIdPrefix: [5] } },
+      { key: 'r_food', label: '粮食', color: '#7bc043', match: { types: [4], itemIdPrefix: [7] } },
+      { key: 'r_gold', label: '金矿', color: '#f2d74e', match: { types: [4], itemIdPrefix: [1] } },
       { key: 'r_thor', label: '雷神', color: '#8a7bff', match: { types: [4], itemIdPrefix: [16] } },
       { key: 't_oil', label: '石油塔', color: '#b8860b', match: { types: [24], bidPrefix: [52] } },
       { key: 't_food', label: '粮食塔', color: '#5a9e36', match: { types: [24], bidPrefix: [53] } },

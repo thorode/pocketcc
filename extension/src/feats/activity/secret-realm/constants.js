@@ -405,6 +405,12 @@ export const ST_BOSS_FIGHTING_END = 28;
 export const ST_BOSS_FEED_END = 29;
 /** @type {number} ST_BOSS_DEAD_END：BOSS 死亡收场 */
 export const ST_BOSS_DEAD_END = 30;
+/**
+ * enigma_realm_boss.region 的「征服者」代号（21）：PabWorldUINew 按 `21===row.region` 判征服者阶段的小地图缩放；
+ *   运行时即**大BOSS**。面板「小BOSS 选择」（boss.pickIds）据此豁免——大BOSS 恒定攻打、不进白名单语义。
+ * @type {number}
+ */
+export const BOSS_REGION_CONQUEROR = 21;
 
 // ─────────── 平台↔BOSS 的区域配对（取自 push 10018 PUSH_TILEINFO 的 `m` 字段）───────────
 /**
@@ -439,17 +445,37 @@ export const TILE_KEY_SET = 'sET';
  * 区域形状（实录实测，901 应答去重 260 个平台格）：176 平台散布在自家锚点周围 1.4~21.2 格的圆环内，
  *   三区互不重叠；「取最近锚点」判区与服务器 esrId 归属 **0/260 不一致** → 几何判区可完全替代 esr 对照
  *   （连 esr 编号都不依赖，服务端改编号也不影响）。
- * 历史用途（已废弃）：曾用于 #zoneAnchor 几何判区，但实测累积池 esrId 恒可用，几何从未触发，代码已删。
- *   保留本表仅作坐标参考（探针工具、未来换图改版时的备用记录）。
- * @type {Array<{x:number,y:number,big:boolean,label:string}>}
+ * 当前用途：面板「小BOSS 位置」的坐标锚点——小BOSS 位置固定（左上 A / 右下 B），玩家按位置勾选、
+ *   引擎用本体 pos 与锚点逐格比对归属（`pabSmallBossPick`），不依赖每场轮换的 bossId。
+ * @type {Array<{x:number,y:number,big:boolean,pick:number,label:string}>}
  */
 export const PAB_BOSS_ZONES = [
-  { x: 203, y: 203, big: true, label: '大BOSS' },
-  { x: 175, y: 177, big: false, label: '小BOSS-A' },
-  { x: 230, y: 234, big: false, label: '小BOSS-B' },
+  { x: 203, y: 203, big: true, pick: 0, label: '大BOSS' },
+  { x: 175, y: 177, big: false, pick: 1, label: '小BOSS-A' },
+  { x: 230, y: 234, big: false, pick: 2, label: '小BOSS-B' },
 ];
 /** @type {number} 判 BOSS 落在哪个区容差：本体 pos 就是锚点格本身，实测偏差 0，4 格防坐标取整/改版微动 */
 export const PAB_BOSS_ZONE_TOL = 4;
+/**
+ * 小BOSS 位置代号（面板「小BOSS 位置」的取值）：1=左上（小BOSS-A），2=右下（小BOSS-B），0=非小BOSS 锚点。
+ *   BOSS 本体坐标与锚点差 ≤ `PAB_BOSS_ZONE_TOL` 即归属该位置；大BOSS / 越界坐标一律 0。
+ * @param {number|string} x BOSS 本体 x
+ * @param {number|string} y BOSS 本体 y
+ * @returns {number} 1|2|0
+ */
+export function pabSmallBossPick(x, y) {
+  const nx = Number(x);
+  const ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return 0;
+  for (let i = 0; i < PAB_BOSS_ZONES.length; i++) {
+    const z = PAB_BOSS_ZONES[i];
+    if (z.big) continue;
+    if (Math.abs(nx - z.x) <= PAB_BOSS_ZONE_TOL && Math.abs(ny - z.y) <= PAB_BOSS_ZONE_TOL) {
+      return z.pick;
+    }
+  }
+  return 0;
+}
 /** @type {number} 判平台落在哪个区容差：实测平台距自家锚点最大 21.2，24 留余量；超出则不当本区候选（宁不挪不坐错区） */
 export const PAB_PLANE_ZONE_TOL = 24;
 
@@ -676,6 +702,14 @@ export const TABLE_TIMER = 'enigma_secret_realm_timer';
  * @type {string}
  */
 export const TABLE_REALM = 'enigma_secret_realm';
+/**
+ * BOSS 定义表名（TableName.enigma_realm_boss）：主键 = 瓦片 viewId = 21535 条目的 `bossId`。
+ * 源码两处交叉证实查法：WIPabBoss 用 `tileInfo.extData.viewId` 查行、PabWorldUINew 用 `bossBaseInfo[].bossId` 查行；
+ *   行字段 `name`（loc 键，NWorldPabCommonPopup 直接 `LOCAL.getText(cfg.name)`）/ `desc` / `small_icon` / `region`（21=征服者=大BOSS）。
+ * ⚠ 本表离线无数据（只有 TableName 枚举与上述 UI 引用）→ 面板选项只能运行时 `l10n.tableRows` 枚举。
+ * @type {string}
+ */
+export const TABLE_BOSS = 'enigma_realm_boss';
 /**
  * 已反出的商店经济映射（**只反出了买过的 3 项**，其余必须运行时读表）。
  * 反法：对每次 8542/8543 后的 21525 背包快照做差分（多会话交叉验证）：
@@ -1007,6 +1041,13 @@ export const tuning = {
    * @type {number}
    */
   bossQuickReturnMs: 3500,
+  /**
+   * BOSS 攻打：秒回判定的**物理下界**（毫秒）。发出后低于本值的「回台」采样不是真回台——
+   *   8521 刚发出时 21521 缓存仍是 ARRIVED，立即结算会把残影记成秒回（12-05 问题6 卡死成因）。
+   *   取 1500：远低于真实秒回 ≈2.0s（1128 实录）与正常一轮 4.6~11s，只拦残影。
+   * @type {number}
+   */
+  bossQuickMinTripMs: 1500,
   /**
    * BOSS 攻打：连续秒回达到本值后进入温和退避（次）。
    *   1128 是 27 连败，3 次起退避免把「偶发一次快轮」误判为连败（近距目标正常轮可能偏短）。
@@ -1379,8 +1420,8 @@ export const tuning = {
    */
   driveBeastPolicy: 0,
   /**
-   * pilot BOSS 挑选策略：0 跳过第 3 近的 BOSS / 1 跳过最近的 /
-   *   2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   * pilot BOSS 挑选策略：2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   *   0/1 档（按 x 序跳过第 3 近/最近）已废弃：目标由面板「小BOSS 位置」显式指定，不再按距离舍弃。
    */
   driveGuardPolicy: 0,
   /** @type {number} pilot 打野档的最小品质（enigma_beast 行 quality ≥ 本值才去）。作面板 drivePetLevel 的回落缺省 */

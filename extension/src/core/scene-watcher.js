@@ -88,7 +88,10 @@ function installGates() {
 export function worldAllows(spec) {
   const st = worldState.current();
   if (st.kind === worldState.KIND.pab) {
-    // 秘境隔离：仅显式把 'pab' 写进 kinds 且 places 也放行的 feat 才过（不放行组名间接含 pab 的 'cross'）
+    // 秘境隔离：仅显式把 'pab' 写进 kinds 且 places 也放行的 feat 才过（不放行组名间接含 pab 的 'cross'）。
+    // pabExempt：不依赖地图语义、但业务上到点也要执行的跨场景能力（如定时刷新，注释明示秘境/战斗场景
+    //   到点也应执行），显式豁免隔离；判据仍只影响 reactor 门控与面板置灰，不改变 feat 自身运行期闸门。
+    if (spec.pabExempt === true) return true;
     return (
       Array.isArray(spec.kinds) &&
       spec.kinds.indexOf(worldState.KIND.pab) !== -1 &&

@@ -100,6 +100,21 @@ function msValue(v) {
 }
 
 /**
+ * 游戏常量模块的枚举体（游戏 bundle 的命名导出形态：`a.NRequestIdV2=枚举`、无 default）。
+ * ns() 只认 default，对这类模块会原样返回命名空间壳，壳上没有枚举键；
+ * 先按同名成员取，再退回 ns()/模块本体，兼容两种导出风格。
+ * @param {object|null} mod game.get 结果
+ * @param {string} name 命名导出的成员名（与模块同名）
+ * @returns {object} 枚举体（缺失回空对象）
+ */
+function namedEnums(mod, name) {
+  var v = ns(mod);
+  if (v && v[name] != null) return v[name];
+  if (mod && mod[name] != null) return mod[name];
+  return v || {};
+}
+
+/**
  * 归一游戏 `baseActivityInfo`（或 9470/21538 的 info）为纯数字快照。
  * 字段口径见源码 PabActivityTimeBar：startTimeMs/endTime/battleTimeMsList/prepareTimeSec/fightDurationSec/currStageEndTimeMs。
  * @param {object|null} info 游戏活动信息对象
@@ -569,7 +584,7 @@ export const secretRealm = {
    * 当前活动协议号。请求号（含主通道 RequestId.PAB_TEAM_MARCH）均经
    * PabController.getV1RequestReplaceId 按活动重映射；推送号取 NResponseIdV2。
    * 任一符号漂移回 0，TeamEngine 因协议不齐而休眠，绝不硬编码跨活动发包。
-   * @returns {{create:number,info:number,teams:number,apply:number,applyList:number,approve:number,march:number,pushTeam:number,pushMember:number,pushApply:number,infoGet:number,pushInfo:number}}
+   * @returns {{create:number,info:number,teams:number,apply:number,applyList:number,approve:number,march:number,go:number,pushTeam:number,pushMember:number,pushApply:number,infoGet:number,pushInfo:number}}
    */
   teamProtocols() {
     var p = secretRealm.getPabController();
@@ -581,6 +596,7 @@ export const secretRealm = {
       applyList: 0,
       approve: 0,
       march: 0,
+      go: 0,
       pushTeam: 0,
       pushMember: 0,
       pushApply: 0,
@@ -595,15 +611,16 @@ export const secretRealm = {
       apply: 'ENIGMA_SECRET_TEAM_APPLY_OR_CANCEL',
       applyList: 'ENIGMA_SECRET_TEAM_APPLY_LIST',
       approve: 'ENIGMA_SECRET_TEAM_APPLY_OP',
+      go: 'ENIGMA_SECRET_TEAM_TO_FIGHT',
     };
     try {
-      var v2 = ns(game.get('NRequestIdV2'));
+      var v2 = namedEnums(game.get('NRequestIdV2'), 'NRequestIdV2');
       Object.keys(reqNames).forEach(function (key) {
         var logical = v2 && v2[reqNames[key]];
         if (logical != null) out[key] = Number(p.getV1RequestReplaceId(logical)) || 0;
       });
-      var req = ns(game.get('RequestId'));
-      var resp = ns(game.get('NResponseIdV2'));
+      var req = namedEnums(game.get('RequestId'), 'RequestId');
+      var resp = namedEnums(game.get('NResponseIdV2'), 'NResponseIdV2');
       if (req && req.PAB_TEAM_MARCH != null) {
         out.march = Number(p.getV1RequestReplaceId(req.PAB_TEAM_MARCH)) || 0;
       }

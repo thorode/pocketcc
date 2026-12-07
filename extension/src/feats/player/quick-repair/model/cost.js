@@ -1,8 +1,9 @@
 /**
  * 修理/加速成本与折算（纯算术，无游戏态访问）。
- * 口径：
- *   - 钻石加速 = `ceil(剩余秒/60 × DATACONFIG 61017)`，至少 1（源码 getProfessionCDGold 同式）；
- *   - 无双钻石 = 上式基价 × 模式倍率、至少 1（源码 getAvaCureGoldByTime，倍率键见 index.js AVA_GOLD_CFG）；
+ * 口径（钻石价目全部对齐源码 GameTimeTools.getCDGold，见下方 hospitalGoldCost）：
+ *   - 医院钻石加速（本地/跨服）= 源码 `GetCDGold(s,!0)`：DATACONFIG 5031 医院三系数 `A|B|C` 阶梯价、封顶 1000；
+ *   - 无双钻石 = 源码 `getAvaCureGoldByTime`：同价目线性 `p·C`、不封顶，再 × 模式倍率（键见 index.js AVA_GOLD_CFG）；
+ *   - estimateGold 保留为 `getProfessionCDGold`（61017）原式，仅供非医院口径/单测引用，医院三场地不再使用；
  *   - 道具加速 = `min(ceil(Σ剩余秒/单枚秒数), 持有量, useMax)`：服务器把 amount 当时间池、按队首贪心消耗，
  *     故 ceil 即「刚好修完全部在修」的最小枚数（实证见 quick-repair/index.js 头部 815 条目）；
  *   - 修理材料 = 部队 `repair_cost`（`"resId|amount,…"`）。首包不做持有量闸门（材料视为充足）；
@@ -22,14 +23,70 @@ export function estimateGold(leftSec, ratePerMin) {
 }
 
 /**
- * 无双钻石估价：普通口径基价 × 模式倍率、至少 1（源码 `||1` 同口径）。
- * @param {number} leftSec 在修剩余秒和
- * @param {number} ratePerMin DATACONFIG 61017
- * @param {number} mult 模式倍率（DATACONFIG 1663543 等；≤0 按 1）
- * @returns {number} 估算钻石；rate 不可用返回 0
+ * 解析 DATACONFIG 5031 医院钻石价目串 `A|B|C`（源码 getCDGold 内 `_price_A_Hospital/_B_Hospital/_C_Hospital`，
+ * 逐段 parseFloat、缺段保持 0）。空串/不可解返回 null（=无从判定，钻石分支跳过）。
+ * 注：源码 getCDGold 对 5030（通用）与 5031（医院）两套价目按第 2 参 `o` 选择；医院加速恒走 5031。
+ * @param {string|number|null|undefined} raw gameTools.getDataConfigData(5031) 原值
+ * @returns {{a:number,b:number,c:number}|null}
  */
-export function estimateAvaGold(leftSec, ratePerMin, mult) {
-  const base = estimateGold(leftSec, ratePerMin);
+export function parseHospitalPrice(raw) {
+  if (raw == null || raw === '') return null;
+  const parts = String(raw).split('|');
+  if (!parts.length) return null;
+  return {
+    a: Number(parts[0]) || 0,
+    b: Number(parts[1]) || 0,
+    c: Number(parts[2]) || 0,
+  };
+}
+
+/**
+ * 医院钻石加速估价（源码 GameTimeTools.getCDGold(t,o=true,a,i) 逐字；价目取 DATACONFIG 5031 三系数 A|B|C）：
+ *   分钟 p=leftSec/60；
+ *   本地/跨服（i=false，源码 `GetCDGold(s,!0)`）阶梯价：p<60→p·A；p<1440→60A+(p−60)B；否则 60A+1380B+(p−1440)C，
+ *     并封顶 min(·,1000)（源码第 3 参 a 默认 true）；
+ *   无双（i=true，getAvaCureGoldByTime 内 `GetCDGold(s,!0,!1,!0)`）线性价 p·C、**不封顶**（a=false）。
+ * 价目缺失（null）或三系数皆 0 返回 0=无从判定（调用方跳过钻石分支，fail-closed；源码此时退化 max(1,·)=1，
+ * 插件不做无依据扣减、宁停不漏）。真实扣费仍以服务器为准，本函数只作余额保守闸门。
+ * @param {number} leftSec 在修剩余秒和
+ * @param {{a:number,b:number,c:number}|null} price 5031 拆分价目（见 parseHospitalPrice）
+ * @param {boolean} ava 是否无双线性口径
+ * @returns {number} 估算钻石（≥1）；价目不可解返回 0
+ */
+export function hospitalGoldCost(leftSec, price, ava) {
+  if (!price) return 0;
+  const p = Number(leftSec) / 60;
+  if (!(p > 0)) return 0;
+  const a = Number(price.a) || 0;
+  const b = Number(price.b) || 0;
+  const c = Number(price.c) || 0;
+  let u;
+  if (ava) {
+    u = p * c;
+  } else if (p < 60) {
+    u = p * a;
+  } else if (p < 1440) {
+    u = 60 * a + (p - 60) * b;
+  } else {
+    u = 60 * a + 1380 * b + (p - 1440) * c;
+  }
+  if (!(u > 0)) return 0;
+  u = Math.ceil(u);
+  if (!ava) u = Math.min(1000, u);
+  return Math.max(1, u);
+}
+
+/**
+ * 无双钻石估价（源码 SpeedCDPanel.getAvaCureGoldByTime 逐字）：医院线性基价（5031 第 3 段 C，无封顶）
+ *   × 模式倍率 → floor、至少 1；倍率取不到按 1（源码 `||1`）。未建模 Legend buff 折扣项
+ *   （源码 `t=max(t-floor(t·a),1)`，依赖 UserData.Buff 运行态）——估价仅偏高方向、保守，非逐字口径。
+ * @param {number} leftSec 在修剩余秒和
+ * @param {{a:number,b:number,c:number}|null} price 5031 医院价目（见 parseHospitalPrice）
+ * @param {number} mult 模式倍率（DATACONFIG 1663543 等；≤0 按 1）
+ * @returns {number} 估算钻石；价目不可解返回 0
+ */
+export function estimateAvaGold(leftSec, price, mult) {
+  const base = hospitalGoldCost(leftSec, price, true);
   if (!base) return 0;
   const m = Number(mult) > 0 ? Number(mult) : 1;
   return Math.max(1, Math.floor(base * m));

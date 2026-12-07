@@ -26,6 +26,11 @@ export default [
       },
       {
         name: 'CMD_PLAYER_INFO',
+        feat: 'secret-realm',
+        file: 'feats/activity/secret-realm/team.js',
+      },
+      {
+        name: 'CMD_PLAYER_INFO',
         feat: 'ui/field-types/uid-core',
         file: 'core/ui/field-types/uid-core.js',
       },

@@ -30,6 +30,7 @@ const { gameData } = await import('../../extension/src/core/game-api.js');
 const { MENU, collectFeatureIds } = await import('../../extension/src/core/menu.js');
 const { reactor } = await import('../../extension/src/core/reactor.js');
 const { netApi } = await import('../../extension/src/core/net.js');
+const { storage } = await import('../../extension/src/core/storage.js');
 const { activityHub } = await import('../../extension/src/core/activity-hub.js');
 const gift = await import('../../extension/src/feats/activity/super-value-gift/index.js');
 const model = await import('../../extension/src/feats/activity/super-value-gift/model.js');
@@ -114,6 +115,23 @@ const fakeCtx = {
 // runner 注入零节奏与假时钟（退避毫秒 = 服务器秒 * 1000），避免单测真实等待。
 gift.installForTest(fakeCtx, { actionGapMs: 0, now: () => now * 1000 });
 
+/** @type {object|null} 假盘上的联盟 BP 终态抑制表（模拟 UID 隔离的 chrome.storage.local） */
+let terminalDisk = null;
+// storage 只接管终态抑制键；其余键保持原样（测试环境无 bridge，调用方各自兜底）。
+const origDataIo = { get: storage.data.get, set: storage.data.set, remove: storage.data.remove };
+storage.data.get = (name) =>
+  name === 'superValueGift.terminal'
+    ? Promise.resolve(terminalDisk ? structuredClone(terminalDisk) : undefined)
+    : origDataIo.get(name);
+storage.data.set = (name, value) => {
+  if (name === 'superValueGift.terminal') terminalDisk = structuredClone(value);
+  return Promise.resolve();
+};
+storage.data.remove = (name) => {
+  if (name === 'superValueGift.terminal') terminalDisk = null;
+  return Promise.resolve();
+};
+
 /** @type {function():void|null} 当前用例的 hub 引用 */
 let detachHub = null;
 
@@ -147,6 +165,7 @@ beforeEach(() => {
   activities = [];
   sent = [];
   onSend = null;
+  terminalDisk = null;
   respond = (cmd, data) => {
     if (cmd === 841) return ret({ alist: structuredClone(activities) });
     if (cmd === 3103) {
@@ -1235,6 +1254,7 @@ test('联盟 BP 仅对完成任务发 3140，重查确认后不重复', async ()
   assert.equal(await runRound(), 1000);
   assert.deepEqual(sent, [
     { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 3103, data: { id: '201' }, protocol: 'send', gate: false },
     {
       cmd: 3140,
       data: { activityId: '201', targetIds: ['9007199254740993', 7, 't2'] },
@@ -1276,7 +1296,7 @@ test('1777 后按 3103 新快照领取联盟 BP 新完成任务', async () => {
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 1777, 3103, 3140, 3103],
+    [841, 1777, 3103, 3103, 3140, 3103],
   );
   assert.deepEqual(sent.find((item) => item.cmd === 3140).data, {
     activityId: '201',
@@ -1326,6 +1346,179 @@ test('1777 等待期间退盟后不继续发送联盟 BP 领取', async () => {
   );
 });
 
+test('3140 领取前 3103 复核失败时本轮不发写请求', async () => {
+  activities = [
+    activity('201', {
+      showUiType: 'ActivityAllianceBP',
+      task: [{ id: 't1', state: 1 }],
+    }),
+  ];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3103) return ret(null, 500);
+    return ret({});
+  };
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('3140 领取前 3103 显示任务已领时不再发送', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: [structuredClone(a)] });
+    if (cmd === 3103) {
+      const fresh = structuredClone(a);
+      fresh.task = [{ id: 't1', state: 2 }];
+      return ret(fresh);
+    }
+    return ret({});
+  };
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('3140 终态拒绝（本联盟活动已完成）抑制到活动结束，跨日不再重试', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+    endtime: NOW + 7 * 86400,
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: [structuredClone(a)] });
+    if (cmd === 3103) return ret(structuredClone(a));
+    if (cmd === 3140) return { ok: false, code: 3, data: null, reason: 'activity_30003_37' };
+    return ret({});
+  };
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3140],
+  );
+  // 抑制表落盘：解禁点 = 活动结束 + 1 秒（积分封顶后整个剩余活动期都不会恢复）。
+  assert.deepEqual(terminalDisk, { 201: a.endtime + 1 });
+
+  // 15 分钟业务退避早已失效，但终态抑制仍在：不再查 3103、不再发 3140。
+  sent = [];
+  now += 16 * 60;
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+
+  // 跨过游戏日 0 点不解禁：按日解禁只会每天再弹一次服务器提示。
+  sent = [];
+  now = NOW + 86400;
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('3140 终态抑制跨登录恢复：重启后不再重发必败的 3140', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+    endtime: NOW + 7 * 86400,
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: [structuredClone(a)] });
+    if (cmd === 3103) return ret(structuredClone(a));
+    if (cmd === 3140) return { ok: false, code: 3, data: null, reason: 'activity_30003_37' };
+    return ret({});
+  };
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3140],
+  );
+
+  // 模拟重新登录/刷新：内存全丢，只剩盘上的抑制表；首轮回读后不再发包。
+  gift.resetForTest();
+  sent = [];
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('活动关闭后终态抑制随活动移除并清盘', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+    endtime: NOW + 7 * 86400,
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3103) return ret(structuredClone(a));
+    if (cmd === 3140) return { ok: false, code: 3, data: null, reason: 'activity_30003_37' };
+    return ret({});
+  };
+  await runRound();
+  assert.ok(terminalDisk && terminalDisk['201']);
+
+  // 活动从开放列表消失（结束/换活动）：抑制条目清理并同步清盘。
+  activities = [];
+  sent = [];
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+  assert.equal(terminalDisk, null);
+});
+
+test('hub 首扫未回（快照为空）时不得清空终态表：刷新登录不再重发 3140', async () => {
+  const a = activity('201', {
+    showUiType: 'ActivityAllianceBP',
+    task: [{ id: 't1', state: 1 }],
+    endtime: NOW + 7 * 86400,
+  });
+  activities = [a];
+  // 上一次登录已把终态抑制落盘，刷新后内存全丢、只剩盘上这份。
+  terminalDisk = { 201: a.endtime + 1 };
+  gift.resetForTest();
+  if (detachHub) detachHub();
+  // 首扫 841 仍在飞：快照为空（真实时间线里 cycleRun 早于 841 应答，dashcam 12-04 04:39 实证）。
+  respond = (cmd) => (cmd === 841 ? new Promise(() => {}) : ret({}));
+  detachHub = activityHub.attach({ label: 'super-value-gift-test', scanIntervalMs: 0 });
+  await gift.cycleRun();
+  assert.deepEqual(terminalDisk, { 201: a.endtime + 1 }, '快照未就绪时终态表必须原样保留');
+  assert.ok(!sent.some((item) => item.cmd === 3140), '快照未就绪时不得发 3140');
+
+  // 841 落地后的下一轮：表仍保留，活动被挡在 claimableOpen 外，只扫不发。
+  respond = (cmd, data) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3103) {
+      const found = activities.find((item) => String(item.id) === String(data.id));
+      return ret(found ? structuredClone(found) : {});
+    }
+    return ret({});
+  };
+  sent = [];
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+  assert.deepEqual(terminalDisk, { 201: a.endtime + 1 });
+});
+
 test('3140 CODE_NOT_SENT 不重查、不伪标完成', async () => {
   activities = [
     activity('201', {
@@ -1333,12 +1526,16 @@ test('3140 CODE_NOT_SENT 不重查、不伪标完成', async () => {
       task: [{ id: 't1', state: 1 }],
     }),
   ];
-  respond = (cmd) =>
-    cmd === 841 ? ret({ alist: activities }) : cmd === 3140 ? ret(null, CODE_NOT_SENT) : ret({});
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: activities });
+    if (cmd === 3140) return ret(null, CODE_NOT_SENT);
+    if (cmd === 3103) return ret(structuredClone(activities[0]));
+    return ret({});
+  };
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 3140],
+    [841, 3103, 3140],
   );
 });
 
@@ -1415,7 +1612,7 @@ test('明确不在联盟时不请求联盟 BP 奖励，未知状态仍允许请�
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 3140, 3103],
+    [841, 3103, 3140, 3103],
   );
 });
 

@@ -19,7 +19,8 @@ import java.util.Locale
  * 与浏览器 popup 的约定保持一致：
  * - 凭证只读写游戏页 localStorage，零网络外发；
  * - 导出格式是扁平 JSON，值为裸 Base64 token；
- * - 导入接受 topwar_*_serverToken，但统一归一到 topwar_app_serverToken；
+ * - 导入接受扁平 token JSON、扩展单账号 .txt 与「导出全部」v2 .json；
+ *   统一归一到 topwar_app_serverToken，多账号文件选一个导入（游戏页只有一个回放位）；
  * - 写入后刷新页面，由 installAutoLogin 重放。
  *
  * 这里不记录 token 原文，只提示键名/数量/文件名。
@@ -148,7 +149,7 @@ class PccCredentials(
         return true
     }
 
-    /** 读取并校验文件，确认后写入 canonical key 并刷新游戏页。 */
+    /** 读取并校验文件：单账号直接确认，多账号先选一个，确认后写入 canonical key 并刷新。 */
     private fun importFile(uri: Uri) {
         val bytes = readLimited(uri)
         if (bytes == null) {
@@ -163,22 +164,57 @@ class PccCredentials(
         if (parsed == null) {
             showInfo(
                 "导入失败",
-                "没有找到形态合法的 topwar_*_serverToken，或 token 不是裸 Base64 串。",
+                "没有找到形态合法的登录凭证：支持本机导出的扁平 JSON、" +
+                    "扩展单账号 .txt 与「导出全部」.json。",
             )
             return
         }
+        // 最近登录的排前面；v2 聚合文件常含多个账号，与扩展列表同序更有辨识度
+        val accounts = parsed.accounts.sortedByDescending { it.lastLoginTime }
+        if (accounts.size == 1) {
+            confirmAndWrite(accounts[0], parsed.sourceKey)
+        } else {
+            chooseAccount(accounts) { picked -> confirmAndWrite(picked, null) }
+        }
+    }
+
+    /** 单个账号的覆盖确认与写入；sourceKey 仅扁平格式带出（提示键名归一）。 */
+    private fun confirmAndWrite(account: PccCredentialParser.ParsedAccount, sourceKey: String?) {
         hasCurrentToken { current ->
             if (disposed) return@hasCurrentToken
             val overwrite = if (current) "当前已有登录凭证，导入会覆盖。" else "导入后会刷新游戏页。"
-            val normalized = if (parsed.sourceKey == CANONICAL_KEY) {
-                ""
+            val normalized = if (sourceKey != null && sourceKey != CANONICAL_KEY) {
+                "键名将归一：$sourceKey → $CANONICAL_KEY。"
             } else {
-                "键名将归一：${parsed.sourceKey} → $CANONICAL_KEY。"
+                ""
             }
-            confirm("导入登录凭证", "$overwrite$normalized\n继续？") {
-                writeToken(parsed.token)
+            val who = if (account.name.isNotBlank()) "「${account.name}」" else ""
+            confirm("导入登录凭证", "将导入${who}凭证。\n$overwrite$normalized\n继续？") {
+                writeToken(account.token)
             }
         }
+    }
+
+    /** 多账号文件：按最近登录排序列一个单选表，导入其中一个。 */
+    private fun chooseAccount(
+        accounts: List<PccCredentialParser.ParsedAccount>,
+        onPick: (PccCredentialParser.ParsedAccount) -> Unit,
+    ) {
+        if (!ready()) return
+        dismiss()
+        dialog = AlertDialog.Builder(activity, DIALOG_THEME)
+            .setTitle("选择要导入的账号")
+            .setItems(accounts.map { it.label() }.toTypedArray()) { _, which -> onPick(accounts[which]) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** 选择列表行文案：备注名 · 区服；缺名时用 uid 后 6 位兜底（与扩展一致）。 */
+    private fun PccCredentialParser.ParsedAccount.label(): String {
+        val who = name.ifBlank {
+            if (uid.isNotEmpty()) "账号 ${uid.takeLast(6)}" else "未命名账号"
+        }
+        return if (serverId > 0) "$who · s$serverId" else who
     }
 
     /** 清除前确认；只清登录态键，不动 PocketCC 配置和 IndexedDB。 */

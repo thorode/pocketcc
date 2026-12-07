@@ -24,6 +24,7 @@
 import { gameData } from '../../../core/game-api.js';
 import { map } from '../../../core/map.js';
 import {
+  fieldGroupOf,
   groupTypeFor,
   resourceMeta,
   maxLevelForFamily,
@@ -60,7 +61,9 @@ var levelCache = {};
  * @returns {Promise<{x:number,y:number,level:number,itemId:number}|null>} itemId 即 RESOURCE 行 id（田位身份线索，记账本供反查）
  */
 async function probeLevel(family, level, taken, isBlocked) {
-  var gid = groupTypeFor(family, level);
+  // 双轴换算：family 是面板家族码（1 油/5 粮/7 金），906 的 groupType 要的是田组码
+  // （floor(itemId/100)：1 金/5 油/7 粮）——不换算会把「粮食」任务派去采石油田（实录实证）。
+  var gid = groupTypeFor(fieldGroupOf(family), level);
   if (!gid) {
     // 该族这一级在 RESOURCE 表里没有行（如雷神 4/5 级）：没发包、可预期分支，故留 debug；
     // 起搜档已由 familyMaxLevel 夹住族上界，这条只在「表中途就绪/逐档越界」时当哨兵用

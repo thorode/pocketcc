@@ -10,10 +10,148 @@
 // 两份脚本启动时会在 <html> 上写 data-pcc-at / data-pcc-main 标记（DOM 属性跨世界共享），
 // 本脚本读到标记就让位——支持 world:"MAIN" 的浏览器（桌面 Chrome/Edge）上行为与加兜底前完全一致；
 // 共享的幂等守卫（__pocketccAntiThrottleInited / __pocketccInited）再兜一道，保证任何时序下都不双跑。
+import { CRED_KEY } from './core/constants.js';
+
+
 (() => {
   // 幂等守卫：同一隔离世界里引导脚本只允许跑一份（扩展重载后新旧实例并存的竞态与 bridge 同口径）。
   if (window.__pccPageBootInited) return;
   window.__pccPageBootInited = true;
+
+  /** @type {string} 回放源真键（游戏 LocalStorageUtils 的真键带 topwar_ 前缀） */
+  const REPLAY_KEY = 'topwar_app_serverToken';
+
+  /** @type {string} 本标签目标 uid 的会话记忆键（sessionStorage 按标签隔离且刷新保留） */
+  const SESSION_UID_KEY = 'pocketcc.tabUid';
+
+  /**
+   * 清掉回放键、登录参数兜底键与形似别名键：库中无本次 URL uid 的凭证时必须做，否则远程体会重放
+   * 上一次登录账号的 token（串号）。
+   * loginFlowArgs 必须一起清：auto-login 在回放键为空时会取它的 serverInfoToken 兜底重放，
+   * 只清回放键等于没清。
+   * @returns {void}
+   */
+  function clearTokens() {
+    localStorage.removeItem(REPLAY_KEY);
+    localStorage.removeItem('topwar_app_loginFlowArgs');
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k !== REPLAY_KEY && /^topwar_.+_serverToken$/i.test(k)) localStorage.removeItem(k);
+    }
+  }
+
+  /**
+   * URL 驱动的 token 预置（哑执行器，不理解多账号）：
+   * 有 ?uid= → 按库预置该 uid 的角色级 token（token 自带区服/UID，远程体无需感知）；
+   * 库中无该 uid → 清 token，让游戏走正常登录（严格不串号）；无 ?uid= → 不动（旧行为）。
+   * @param {string} uid URL 上的账号 UID
+   * @returns {void}
+   */
+  function presetToken(uid) {
+    try {
+      chrome.storage.local.get(CRED_KEY, (res) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          // 读库失败按旧行为放行：宁可回退到上次 token，也不能把有效登录清掉
+          console.warn('[pocketcc page-boot] 凭证库读取失败：' + err.message);
+          return;
+        }
+        const doc = res && res[CRED_KEY];
+        const rec = doc && doc.entries && doc.entries[uid];
+        if (!rec || !rec.serverInfoToken) {
+          // 空串不是「无目标」而是「本 tab 明确未命中」：token-shim 会拦截读取并返回 null
+          document.documentElement.setAttribute('data-pcc-token', '');
+          clearTokens();
+          return;
+        }
+        // 供 MAIN world 的 token-shim 做每标签读取隔离（共享 localStorage 会被其它标签覆盖）
+        document.documentElement.setAttribute('data-pcc-token', rec.serverInfoToken);
+        // 游戏 LocalStorageUtils 落盘时包一层 JSON 壳，预置必须同口径
+        localStorage.setItem(REPLAY_KEY, JSON.stringify(rec.serverInfoToken));
+        // 旧登录参数含上一次账号的 serverInfoToken，留着会被兜底重放（auto-login 命中时本就会删）
+        localStorage.removeItem('topwar_app_loginFlowArgs');
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && k !== REPLAY_KEY && /^topwar_.+_serverToken$/i.test(k)) {
+            localStorage.removeItem(k);
+          }
+        }
+      });
+    } catch (e) {
+      console.warn('[pocketcc page-boot] 凭证预置跳过：' + String((e && e.message) || e));
+    }
+  }
+
+  /**
+   * 确保 URL 保留 ?uid=：游戏路由可能清 query，清掉后刷新就会回退「最后登录账号」。
+   * @param {string} uid 目标账号 UID
+   * @returns {void}
+   */
+  function keepUid(uid) {
+    try {
+      const url = new URL(location.href);
+      if (url.searchParams.get('uid') === uid) return;
+      url.searchParams.set('uid', uid);
+      history.replaceState(history.state, '', url.toString());
+    } catch (e) {
+      // URL 异常/不可写：留给下一次机会，不在加载期打扰用户
+    }
+  }
+
+  // 预置必须在游戏读 token 之前发起：document_start 的 storage 回调远早于游戏登录流程。
+  // 目标 uid 以 URL 为准；URL 没有时回退 sessionStorage 记忆——游戏登录成功后常整页跳转到不带
+  // query 的地址（真机实证：刷新时 URL 已无 ?uid=），若只认 URL，刷新就会重放共享存储里
+  // 最后登录账号的 token（串号/互踢）。sessionStorage 按标签隔离且刷新保留，正好承载
+  // 「这个标签属于哪个账号」。
+  let hasUrlUid = false;
+  let urlUid = '';
+  try {
+    const url = new URL(location.href);
+    hasUrlUid = url.searchParams.has('uid');
+    urlUid = url.searchParams.get('uid') || '';
+  } catch (e) {
+    // 解析失败按无 uid 处理（旧行为）
+  }
+
+  let wantedUid = '';
+  if (hasUrlUid && !/^\d+$/.test(urlUid)) {
+    // 非法 uid 不可能命中库：按未命中清 token，并清标签记忆，避免回退旧账号
+    try {
+      sessionStorage.removeItem(SESSION_UID_KEY);
+    } catch (e) {
+      // 存储被禁用时忽略
+    }
+    document.documentElement.setAttribute('data-pcc-token', '');
+    clearTokens();
+  } else {
+    if (hasUrlUid) {
+      wantedUid = urlUid;
+      try {
+        sessionStorage.setItem(SESSION_UID_KEY, urlUid);
+      } catch (e) {
+        // 存储被禁用时不影响本次预置
+      }
+    } else {
+      try {
+        const saved = sessionStorage.getItem(SESSION_UID_KEY) || '';
+        if (/^\d+$/.test(saved)) wantedUid = saved;
+      } catch (e) {
+        // 存储被禁用时按无 uid 处理
+      }
+    }
+    if (wantedUid) presetToken(wantedUid);
+  }
+
+  if (wantedUid) {
+    document.addEventListener('DOMContentLoaded', () => keepUid(wantedUid), { once: true });
+    window.addEventListener('load', () => keepUid(wantedUid), { once: true });
+    // 游戏路由可能在 load 之后才改写 query，再校验一次（越晚越可能撞上游戏自己的跳转）
+    window.addEventListener(
+      'load',
+      () => setTimeout(() => keepUid(wantedUid), 3000),
+      { once: true },
+    );
+  }
 
   /**
    * 取扩展内产物文本（隔离世界直取）。
@@ -173,7 +311,9 @@
 
   // 反节流必须尽早就位：给 manifest 的 document_start MAIN 注入留一个宏任务的先手——它同步执行并
   // 先置标记，支持 world 的浏览器上这里读到标记就跳过；不支持时（无标记）再补注入，早于游戏主包执行。
+  // token-shim 同理（先装读取隔离，再让反节流就位）。
   setTimeout(() => {
+    if (!started('data-pcc-shim')) boot('dist/token-shim.js', 'data-pcc-shim');
     if (started('data-pcc-at')) return;
     boot('dist/anti-throttle.js', 'data-pcc-at');
   }, 0);

@@ -7,7 +7,7 @@
  * 关闸前（deadline 进入阈值）由 index.js 把本场地排到决策顺序最前，先加速再修其它场地。
  */
 import { CMD_ARMY_CROSS_HEAL, CMD_ITEM_USE, CMD_SPEEDUP_CROSS_GOLD } from '../constants.js';
-import { estimateGold } from '../model/cost.js';
+import { hospitalGoldCost } from '../model/cost.js';
 import { KIND } from '../model/kinds.js';
 import { repairIncludes, cellMode, CSB_CODES } from '../model/schema.js';
 import { goldShortReason, itemSpeedParam, takeItem } from './shared.js';
@@ -80,9 +80,9 @@ function planCsbSpeed(snap, cfg, budget, actions, reasons) {
   }
   const ids = all.map((e) => e.id);
   if (mode === 'gold') {
-    const cc = estimateGold(leftTotal, snap.ratePerMin);
+    const cc = hospitalGoldCost(leftTotal, snap.hospitalPrice, false);
     if (!cc) {
-      reasons.push('csb: gold estimate unavailable (rate ' + snap.ratePerMin + ')');
+      reasons.push('csb: gold estimate unavailable (hospital price unset)');
     } else if (budget.gold < cc) {
       reasons.push(goldShortReason(budget.gold, cc, 'csb'));
     } else {

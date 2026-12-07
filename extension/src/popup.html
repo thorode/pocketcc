@@ -3,10 +3,10 @@
 
 <head>
     <meta charset="utf-8" />
-    <title>口袋控制中心 · 凭证</title>
+    <title>口袋控制中心 · 账号</title>
     <style>
         /* 视觉与面板同源（core/ui/panel-css.js）：中性白半透明描边 + #e8eef7 正文 + #cfe8ff 标题 + 蓝色高亮，
-         底承 welcome 的深色渐变。不复用 PANEL_CSS（那是 Shadow DOM 内的 .pc-* 类，popup 是独立文档）。 */
+         底承 welcome 的深色渐变。popup 固定 600px（Chrome 上限）：列唯一滚动，状态行与工具条常驻。 */
         :root {
             --fg: #e8eef7;
             --head: #cfe8ff;
@@ -15,6 +15,7 @@
             --line: rgba(255, 255, 255, 0.12);
             --line-strong: rgba(255, 255, 255, 0.2);
             --fill: rgba(255, 255, 255, 0.06);
+            --ok: #8fe3a8;
             --focus: rgba(120, 180, 255, 0.55);
             --err: #ff8a8a;
             /* 金色：只给「拖拽导入」这一块用，让它在一屏蓝色里成为唯一视觉焦点 */
@@ -22,11 +23,10 @@
             --gold-line: rgba(227, 192, 122, 0.72);
         }
 
-        /* 滚动条一律不出现、也不占位：它一出现就挤掉十几像素 → 文本重排 → 高度变化 → 滚动条又消失，
-           如此往复跳动；而且它给槽位留出的正是页面默认白底（就是那圈「白框」）。改成零占位隐藏后两件事一起
-           消失，内容超高时滚轮/触摸板仍能滚。底色画在 html 上并铺满画布，body 之外绝不露白。 */
+        /* 滚动条一律不出现、也不占位：一出现就挤掉十几像素 → 文本重排 → 高度变化 → 滚动条消失，
+           如此往复跳动；零占位隐藏后内容超高时滚轮/触摸板仍能滚。底色画在 html 上并铺满画布。 */
         html {
-            overflow-y: auto;
+            overflow: hidden;
             scrollbar-width: none;
             background: linear-gradient(160deg, #1c2433, #12161f);
         }
@@ -39,8 +39,8 @@
 
         body {
             width: 360px;
+            height: 600px;
             margin: 0;
-            padding: 14px;
             box-sizing: border-box;
             color: var(--fg);
             font:
@@ -53,6 +53,21 @@
                 'Noto Sans SC',
                 sans-serif;
             -webkit-font-smoothing: antialiased;
+            overflow: hidden;
+        }
+
+        .screen {
+            display: none;
+            flex-direction: column;
+            height: 100%;
+        }
+
+        .screen.on {
+            display: flex;
+        }
+
+        .pad {
+            padding: 12px 14px 0;
         }
 
         .head {
@@ -74,13 +89,12 @@
         /* 状态行：与面板 .pc-world 胶囊同款底/描边，只换圆角为方卡 */
         .status {
             font-size: 12px;
-            line-height: 1.55;
+            line-height: 1.5;
             color: #bfe3ff;
             background: rgba(70, 140, 220, 0.12);
             border: 1px solid rgba(120, 190, 255, 0.28);
             border-radius: 8px;
-            padding: 7px 10px;
-            margin-bottom: 10px;
+            padding: 6px 10px;
             word-break: break-all;
         }
 
@@ -90,39 +104,119 @@
             border-color: rgba(255, 150, 90, 0.42);
         }
 
-        .sec {
-            border-top: 1px dashed rgba(255, 255, 255, 0.14);
-            padding-top: 9px;
-            margin-bottom: 10px;
-        }
-
-        .sec-title {
-            font-size: 12px;
+        .status .ok {
+            color: var(--ok);
             font-weight: 600;
-            color: var(--head);
-            letter-spacing: 0.5px;
-            margin-bottom: 4px;
         }
 
-        .hint {
-            font-size: 11px;
-            line-height: 1.5;
-            color: var(--muted);
-            opacity: 0.9;
-            margin: 0 0 2px;
+        /* 账号列表：唯一滚动主体 */
+        .list {
+            flex: 1 1 auto;
+            overflow-y: auto;
+            padding: 8px 14px 6px;
+            min-height: 0;
         }
 
-        .row {
+        .acct {
             display: flex;
-            gap: 8px;
-            margin-top: 8px;
+            flex-direction: column;
+            gap: 5px;
+            padding: 8px 10px;
+            margin-bottom: 8px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--line);
         }
 
-        /* 按钮沿用面板 .pc-btn 观感：白半透明描边 + 半透明填充，主操作加一层蓝底提示 */
+        /* 当前账号行：左侧蓝竖条 + 更亮的边框与光晕 + 蓝色名字 + 绿色「当前」徽标，一眼可辨 */
+        .acct.cur {
+            position: relative;
+            border-color: rgba(120, 190, 255, 0.6);
+            background: rgba(70, 140, 220, 0.15);
+            box-shadow: 0 0 0 1px rgba(120, 190, 255, 0.28), 0 3px 12px rgba(20, 60, 130, 0.3);
+        }
+
+        .acct.cur::before {
+            content: '';
+            position: absolute;
+            left: -1px;
+            top: 10px;
+            bottom: 10px;
+            width: 3px;
+            border-radius: 0 2px 2px 0;
+            background: linear-gradient(180deg, #9ed8ff, #6cb6ea);
+        }
+
+        .acct-top {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #5c6d84;
+            flex: 0 0 auto;
+        }
+
+        /* 当前与在线（有打开标签）的账号：状态点同为绿色，一眼看出“这个号还活着” */
+        .acct.cur .dot,
+        .acct.on .dot {
+            background: var(--ok);
+            box-shadow: 0 0 6px rgba(143, 227, 168, 0.7);
+        }
+
+        .who {
+            flex: 1 1 auto;
+            min-width: 0;
+            cursor: text;
+        }
+
+        .name {
+            font-weight: 700;
+            color: var(--fg);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .acct.cur .name {
+            color: var(--accent);
+        }
+
+        .name .pen {
+            margin-left: 4px;
+            font-size: 11px;
+            opacity: 0.35;
+        }
+
+        .meta {
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .badge {
+            flex: 0 0 auto;
+            font-size: 10px;
+            font-weight: 700;
+            color: #0f1824;
+            background: linear-gradient(180deg, #b8f2c9, #6fd693);
+            border-radius: 5px;
+            padding: 1px 6px;
+        }
+
+        .acts {
+            display: flex;
+            gap: 6px;
+        }
+
         button {
             flex: 1;
-            padding: 6px 10px;
-            border-radius: 8px;
+            padding: 4px 8px;
+            border-radius: 7px;
             cursor: pointer;
             font: inherit;
             font-size: 12px;
@@ -149,17 +243,153 @@
             background: rgba(70, 140, 255, 0.36);
         }
 
+        /* 当前账号的「刷新」：与当前行边框/徽标同一蓝色系，描边蓝字，与「打开」的填充蓝区分 */
+        button.primary.refresh {
+            border-color: rgba(120, 190, 255, 0.55);
+            background: rgba(120, 190, 255, 0.12);
+            color: var(--accent);
+        }
+
+        button.primary.refresh:hover {
+            background: rgba(120, 190, 255, 0.22);
+        }
+
+        button.ghost {
+            flex: 0 0 auto;
+            padding: 4px 10px;
+        }
+
+        button.danger {
+            flex: 0 0 auto;
+            padding: 4px 10px;
+            border-color: rgba(255, 120, 120, 0.4);
+            background: rgba(190, 60, 60, 0.22);
+            color: #ffd7d7;
+        }
+
+        button:disabled {
+            opacity: 0.35;
+            cursor: default;
+        }
+
+        button:disabled:hover {
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        /* 底部工具条：始终可见，不随列表滚动 */
+        .toolbar {
+            flex: 0 0 auto;
+            display: flex;
+            gap: 8px;
+            padding: 8px 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(18, 22, 31, 0.55);
+        }
+
+        .toolbar button {
+            padding: 6px 8px;
+        }
+
+        .foot {
+            flex: 0 0 auto;
+            padding: 0 14px 10px;
+            font-size: 10.5px;
+            opacity: 0.4;
+        }
+
+        /* 导入第二屏 */
+        .back {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 10px 14px 2px;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--head);
+        }
+
+        .back button {
+            flex: 0 0 auto;
+            width: auto;
+            padding: 2px 8px;
+        }
+
+        .import-body {
+            flex: 1 1 auto;
+            overflow-y: auto;
+            padding: 6px 14px 12px;
+            min-height: 0;
+        }
+
+        .hint {
+            font-size: 11px;
+            line-height: 1.5;
+            color: var(--muted);
+            opacity: 0.9;
+            margin: 0 0 8px;
+        }
+
+        /* 拖放区：把账号文件从资源管理器拖进来（不弹原生对话框，popup 不会因失焦被销毁）。
+           命中区刻意做大（min-height + 宽松内边距 + 居中两行文案），金色描边区别于其余蓝色块。 */
+        .drop {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            box-sizing: border-box;
+            min-height: 88px;
+            padding: 12px;
+            border-radius: 10px;
+            border: 1.5px dashed var(--gold-line);
+            background: rgba(227, 192, 122, 0.07);
+            text-align: center;
+            cursor: copy;
+            transition:
+                border-color 0.15s,
+                background 0.15s;
+        }
+
+        .drop-t {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--gold);
+        }
+
+        .drop-s {
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        /* 内部文案不吃指针：否则拖拽掠过子节点会冒泡出 dragleave/dragenter，高亮态来回闪烁 */
+        .drop-t,
+        .drop-s {
+            pointer-events: none;
+        }
+
+        .drop:hover {
+            border-color: var(--gold);
+            background: rgba(227, 192, 122, 0.12);
+        }
+
+        .drop.over {
+            border-color: var(--gold);
+            border-style: solid;
+            background: rgba(227, 192, 122, 0.2);
+        }
+
         textarea {
             width: 100%;
             box-sizing: border-box;
-            height: 68px;
+            height: 120px;
             margin-top: 8px;
-            /* 不可拖大：拖大就会撑高内容→页内滚动条出现→整窗宽度被挤→高度跳动，且右下角把手多余 */
+            /* 不可拖大：拖大就会撑高内容 → 布局跳动，且右下角把手多余 */
             resize: none;
-            padding: 5px 7px;
-            border-radius: 6px;
+            padding: 6px 8px;
+            border-radius: 8px;
             font:
-                11px/1.5 Consolas,
+                11px/1.55 Consolas,
                 'Courier New',
                 monospace;
             color: var(--fg);
@@ -179,66 +409,21 @@
             opacity: 0.55;
         }
 
-        /* 拖放区：把凭证 JSON 文件从资源管理器拖进来（不弹原生对话框，popup 不会因失焦被销毁）。
-           命中区刻意做大（min-height + 宽松内边距 + 居中两行文案），金色描边区别于其余蓝色块。 */
-        .drop {
+        .row {
             display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 5px;
-            box-sizing: border-box;
-            min-height: 96px;
+            gap: 8px;
             margin-top: 8px;
-            padding: 18px 12px;
-            border-radius: 10px;
-            border: 1.5px dashed var(--gold-line);
-            background: rgba(227, 192, 122, 0.07);
-            text-align: center;
-            cursor: copy;
-            transition:
-                border-color 0.15s,
-                background 0.15s,
-                color 0.15s;
-        }
-
-        .drop-t {
-            font-size: 13px;
-            font-weight: 600;
-            color: var(--gold);
-        }
-
-        .drop-s {
-            font-size: 11px;
-            line-height: 1.45;
-            color: var(--muted);
-        }
-
-        /* 内部文案不吃指针：否则拖拽掠过子节点会冒泡出 dragleave/dragenter，高亮态来回闪烁（命中区仍为整个 .drop） */
-        .drop-t,
-        .drop-s {
-            pointer-events: none;
-        }
-
-        .drop:hover {
-            border-color: var(--gold);
-            background: rgba(227, 192, 122, 0.12);
-        }
-
-        .drop.over {
-            border-color: var(--gold);
-            border-style: solid;
-            background: rgba(227, 192, 122, 0.2);
-        }
-
-        .drop.over .drop-t {
-            color: #f2d9a4;
         }
 
         .result {
-            margin-top: 8px;
+            margin-top: 10px;
+            padding: 8px 10px;
+            border-radius: 8px;
             font-size: 12px;
             line-height: 1.5;
+            color: var(--accent);
+            background: rgba(70, 140, 220, 0.1);
+            border: 1px solid rgba(120, 190, 255, 0.22);
             white-space: pre-wrap;
             word-break: break-all;
         }
@@ -247,52 +432,146 @@
             display: none;
         }
 
-        .result.ok {
-            color: var(--accent);
-        }
-
         .result.err {
             color: var(--err);
+            background: rgba(190, 60, 60, 0.12);
+            border-color: rgba(255, 120, 120, 0.28);
         }
 
-        .foot {
+        .foot-note {
             margin-top: 10px;
-            font-size: 11px;
+            font-size: 10.5px;
+            line-height: 1.5;
             opacity: 0.45;
+        }
+
+        /* 空态卡片 */
+        .empty {
+            margin: 8px 0 4px;
+            padding: 22px 16px 18px;
+            text-align: center;
+            border: 1.5px dashed rgba(255, 255, 255, 0.18);
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        .empty-ico {
+            width: 40px;
+            height: 40px;
+            margin: 0 auto 10px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(120, 190, 255, 0.1);
+            border: 1px solid rgba(120, 190, 255, 0.3);
+            color: var(--accent);
+            font-size: 20px;
+            font-weight: 300;
+            line-height: 1;
+        }
+
+        .empty-t {
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--fg);
+            margin-bottom: 6px;
+        }
+
+        .empty-s {
+            font-size: 11.5px;
+            line-height: 1.6;
+            color: var(--muted);
+            margin: 0 auto 14px;
+            max-width: 260px;
+        }
+
+        .empty .primary {
+            width: 100%;
+            padding: 7px 8px;
+        }
+
+        /* 行内重命名编辑态：点名称区域进入，Enter/✓ 保存，Esc/✕ 取消，失焦保存 */
+        .who .edit-row {
+            display: none;
+        }
+
+        .who.editing .name,
+        .who.editing .meta {
+            display: none;
+        }
+
+        .who.editing .edit-row {
+            display: flex;
+            gap: 4px;
+            align-items: center;
+        }
+
+        .edit-row input {
+            flex: 1;
+            min-width: 0;
+            padding: 3px 6px;
+            border-radius: 6px;
+            border: 1px solid rgba(120, 190, 255, 0.45);
+            background: rgba(0, 0, 0, 0.25);
+            color: var(--fg);
+            font: inherit;
+            font-size: 12.5px;
+        }
+
+        .edit-row input:focus {
+            outline: none;
+            border-color: var(--focus);
+        }
+
+        .edit-row button {
+            flex: 0 0 auto;
+            width: auto;
+            padding: 3px 8px;
         }
     </style>
 </head>
 
 <body>
-    <div class="head">登录凭证<span class="sub">导入 / 导出</span></div>
-    <div class="status" id="status">正在探测游戏页…</div>
 
-    <div class="sec">
-        <div class="sec-title">导出</div>
-        <div class="hint">把游戏页 localStorage 里的登录 token 存成本地 JSON 文件，全程零外发。</div>
-        <div class="row">
-            <button id="btn-export-file" class="primary">导出为文件</button>
-            <button id="btn-export-copy">复制到剪贴板</button>
+    <!-- ===== 主屏：账号列表 ===== -->
+    <div class="screen on" id="screen-list">
+        <div class="pad">
+            <div class="head">账号管理<span class="sub">多标签多账号</span></div>
+            <div class="status" id="status">正在探测游戏页…</div>
+        </div>
+
+        <div class="list" id="list"></div>
+
+        <div class="toolbar">
+            <button id="btn-import" class="primary">导入账号…</button>
+            <button id="btn-export-all">导出全部（.json）</button>
+        </div>
+        <div class="foot" id="foot"></div>
+    </div>
+
+    <!-- ===== 第二屏：导入 ===== -->
+    <div class="screen" id="screen-import">
+        <div class="back"><button id="btn-back">← 返回</button>导入账号</div>
+        <div class="import-body">
+            <p class="hint">支持本工具导出文件（.json）、旧脚本账号文件（.txt）。导入不会删除现有账号，同 UID 以新凭证为准。</p>
+            <div class="drop" id="drop">
+                <div class="drop-t">把账号文件拖到这里…</div>
+                <div class="drop-s">.json / .txt · 松开即自动填入下方粘贴框</div>
+            </div>
+            <textarea id="paste" placeholder='{"v":2,"entries":{"14179309129759":{"name":"主号"}}}'
+                spellcheck="false"></textarea>
+            <div class="row">
+                <button id="btn-import-paste" class="primary">导入粘贴内容</button>
+            </div>
+            <div class="row">
+                <button id="btn-open-game" class="ghost">没有游戏页？打开游戏页</button>
+            </div>
+            <div class="result" id="result"></div>
+            <div class="foot-note">旧版扁平 JSON（仅含 token）会按 token 自述的 UID 直接入库，不刷新任何标签页。</div>
         </div>
     </div>
 
-    <div class="sec">
-        <div class="sec-title">导入</div>
-        <div class="hint">
-            把凭证 JSON 文件拖进下方虚线框（会自动填入粘贴框），或直接粘贴 JSON。写入成功后自动刷新游戏页，由免扫码链路重放登录。
-        </div>
-        <div class="drop" id="drop">
-            <div class="drop-t">把凭证 JSON 文件拖到这里…</div>
-            <div class="drop-s">松开即自动填入下方粘贴框</div>
-        </div>
-        <textarea id="paste" placeholder='{"topwar_app_serverToken":"…"}' spellcheck="false"></textarea>
-        <div class="row">
-            <button id="btn-import-paste" class="primary">导入粘贴内容</button>
-        </div>
-        <div class="result" id="result"></div>
-    </div>
-
-    <div class="foot" id="foot"></div>
     <!-- popup.html 与 popup.js 同在 dist/ 下：此处必须是同级相对路径（写成 dist/popup.js 会变成 dist/dist/… → 404，整页无脚本＝按钮全哑） -->
     <script src="popup.js"></script>
 </body>

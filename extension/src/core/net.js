@@ -600,7 +600,11 @@ export let netApi = null;
             runNativeCallback(ret, target, nativeCallback, cmd);
             const s = ret.s;
             const d = ret.d;
-            resolve(Ret.from(s, d));
+            const r = Ret.from(s, d);
+            // V1 拒绝应答把多语言文案键放在信封 d（成功时 d 才是业务载荷），s≠0 时保留供上层判读；
+            // 口径同 sendPB/sendPBV2 的 header.d，否则上层只看到 code，日志 reason 恒为 '-'。
+            if (s !== 0 && typeof d === 'string' && d) r.reason = d;
+            resolve(r);
           } catch (e) {
             reject(e);
           }
@@ -749,7 +753,7 @@ export let netApi = null;
     constructor(code, data) {
       this.code = code;
       this.data = data;
-      /** @type {string|null} PBV2 拒绝原因的多语言 key（落在 pbAckV2.header.d，与业务 data 不同位）；仅 s≠0 且带 key 时非空 */
+      /** @type {string|null} 业务拒绝原因的多语言 key：V1 send 落在信封 d，PB 落在 header.d；仅 s≠0 且带 key 时非空 */
       this.reason = null;
     }
 

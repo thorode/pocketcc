@@ -157,6 +157,9 @@ reactor.register({
   symbols: ['dataCenter'],
   // 只依赖服务器钟，不限定 homeland：秘境/战斗等场景到点也应执行用户要求的整页刷新。
   offInCombat: false,
+  // 秘境隔离（scene-watcher worldAllows 的 pab 分支）默认拦下所有未声明 pab 的 feat；本 feat 的语义
+  //   与地图无关，用 pabExempt 显式豁免，避免「注释说不限定场景、实际秘境里被门控 pause」的分裂态。
+  pabExempt: true,
   defaults: { enabled: false, daily: true, weekly: true },
   fields: [
     { key: 'daily', type: 'checkbox', label: '每日零点刷新' },

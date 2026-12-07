@@ -6,3 +6,15 @@
 
 /** @type {number} RequestId.GET_ORDER，收取主城建筑产出（V1 send，载荷 {id:建筑实例id}） */
 export const CMD_GET_ORDER = 102;
+
+/**
+ * @type {number} RequestId.MONEY_TREE_INFO_V1，金币收割机次数信息查询（JSON send，{}）
+ * 应答 {mTUFTV1:今日已用免费次数, mTUBTV1:已用付费次数, nowBaseCoin:本次到账金币}（游戏 getCollectionMachineInfo 同源）。
+ */
+export const CMD_MONEY_TREE_INFO = 1801;
+
+/**
+ * @type {number} RequestId.MONEY_TREE_CLICK_V1，金币收割机「立即收取」（JSON send，{}）
+ * 已用免费次数 < 上限时服务端 0 钻石结算；应答形态同 1801。
+ */
+export const CMD_MONEY_TREE_CLICK = 1802;

@@ -189,4 +189,27 @@ import { CACHE_KEY, PREF_KEY, STATE_KEY } from './core/update.js';
     }
     window.postMessage({ __ns: NS, dir: 'bridge->main', id, result, error }, '*');
   });
+
+  // 页面看门狗心跳：每 30s 向 background 报活（秘境标记与 webglcontextlost 时间戳均从 MAIN 侧
+  // dataset 读取，DOM 跨 world 共享）。页面冻死时心跳随一切 timer 停止，由 SW 侧 pcc-watchdog
+  // 判超时并 chrome.tabs.reload 兜底——这是保活 Worker 熔断后唯一的自愈通道。失败静默。
+  const WD_BEAT_MS = 30 * 1000;
+  setInterval(() => {
+    if (contextDead) return;
+    try {
+      const root = document.documentElement;
+      chrome.runtime.sendMessage(
+        {
+          type: 'pcc-wd-beat',
+          realm: root.dataset.pccRealm === '1',
+          webglLostAt: Number(root.dataset.pccWebglLost) || 0,
+        },
+        () => {
+          void chrome.runtime.lastError;
+        },
+      );
+    } catch (e) {
+      if (isContextGone(e)) contextDead = true;
+    }
+  }, WD_BEAT_MS);
 })();

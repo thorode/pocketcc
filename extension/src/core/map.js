@@ -428,8 +428,9 @@ export function pickSub(p, subs, keys) {
  * @param {number} y 请求中心 game y
  * @param {{k:number, width?:number, height?:number, viewLevel?:number, marchInfo?:boolean}} opts
  *   k=本服服号（务必 `UserData.ServerId|0`，而非 viewServerId——Home 态它会返回 -1 并致 status=3 空应答）
- * @returns {Promise<{ok:boolean, code:*, points:object[], marches:object[], err?:*>}>}
- *   ok=false 时 points/marches 均为空数组；marches=marchInfo:true 时的原始 marchList（未开启时为空）
+ * @returns {Promise<{ok:boolean, code:*, reason?:string|null, points:object[], marches:object[], err?:*}>}
+ *   ok=false 时 points/marches 均为空数组；reason=业务拒绝的多语言文案键（s≠0 时由 net 保留，
+ *   如 901 的 world_130512），网络异常/超时则为 null；marches=marchInfo:true 时的原始 marchList（未开启时为空）
  */
 export async function fetchWindow(net, x, y, opts) {
   opts = opts || {};
@@ -449,7 +450,15 @@ export async function fetchWindow(net, x, y, opts) {
   } catch (err) {
     return { ok: false, code: null, points: [], marches: [], err: err };
   }
-  if (!ret || !ret.ok) return { ok: false, code: ret && ret.code, points: [], marches: [] };
+  if (!ret || !ret.ok) {
+    return {
+      ok: false,
+      code: ret && ret.code,
+      reason: (ret && ret.reason) || null,
+      points: [],
+      marches: [],
+    };
+  }
   var d = parseData(ret.data) || {};
   var list = Array.isArray(d.pointList) ? d.pointList : [];
   var marches = Array.isArray(d.marchList) ? d.marchList : [];

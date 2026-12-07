@@ -81,12 +81,13 @@ test('cost：钻石估价 = ceil(秒/60×价) 且至少 1；费率不可用归 0
   assert.equal(estimateGold(3600, 2), 120);
 });
 
-test('cost：无双钻石 = 基价×模式倍率向下取整、至少 1；倍率≤0 按 1', () => {
-  assert.equal(estimateAvaGold(600, 10, 2), 200);
-  assert.equal(estimateAvaGold(60, 10, 1.5), 15);
-  assert.equal(estimateAvaGold(1, 1, 0), 1);
-  assert.equal(estimateAvaGold(0, 10, 2), 0);
-  assert.equal(estimateAvaGold(60, 0, 2), 0);
+test('cost：无双钻石 = 医院线性基价 p·C×模式倍率向下取整、至少 1；倍率≤0 按 1', () => {
+  assert.equal(estimateAvaGold(600, { c: 10 }, 2), 200);
+  assert.equal(estimateAvaGold(60, { c: 10 }, 1.5), 15);
+  assert.equal(estimateAvaGold(1, { c: 1 }, 0), 1);
+  assert.equal(estimateAvaGold(0, { c: 10 }, 2), 0);
+  assert.equal(estimateAvaGold(60, { c: 0 }, 2), 0);
+  assert.equal(estimateAvaGold(600, null, 2), 0);
 });
 
 test('cost：道具枚数 = min(ceil(秒/单枚秒), 持有, useMax)；要素非法归 0', () => {

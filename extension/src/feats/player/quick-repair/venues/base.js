@@ -15,7 +15,7 @@ import {
   CMD_ORDER_QUEUE_ING_DONE,
   CMD_ORDER_QUEUE_SPEED_UP,
 } from '../constants.js';
-import { estimateGold } from '../model/cost.js';
+import { hospitalGoldCost } from '../model/cost.js';
 import { KIND } from '../model/kinds.js';
 import { repairIncludes, cellSpeedMode } from '../model/schema.js';
 import { goldShortReason, itemSpeedParam, takeItem } from './shared.js';
@@ -111,9 +111,9 @@ function planBaseWhole(all, active, mode, leftTotal, snap, budget, actions, reas
   }
   const ids = all.map((e) => e.id);
   if (mode === 'gold') {
-    const lc = estimateGold(leftTotal, snap.ratePerMin);
+    const lc = hospitalGoldCost(leftTotal, snap.hospitalPrice, false);
     if (!lc) {
-      reasons.push('base: gold estimate unavailable (rate ' + snap.ratePerMin + ')');
+      reasons.push('base: gold estimate unavailable (hospital price unset)');
     } else if (budget.gold < lc) {
       reasons.push(goldShortReason(budget.gold, lc, 'base'));
     } else {
@@ -165,9 +165,9 @@ function planBaseWhole(all, active, mode, leftTotal, snap, budget, actions, reas
 function planBasePerQueue(group, mode, snap, budget, actions, reasons) {
   for (const e of group) {
     if (mode === 'gold') {
-      const gc = estimateGold(e.left, snap.ratePerMin);
+      const gc = hospitalGoldCost(e.left, snap.hospitalPrice, false);
       if (!gc) {
-        reasons.push('base: gold estimate unavailable (rate ' + snap.ratePerMin + ')');
+        reasons.push('base: gold estimate unavailable (hospital price unset)');
         return;
       }
       if (budget.gold < gc) {

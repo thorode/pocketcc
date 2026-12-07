@@ -4,7 +4,8 @@
  * T4（架构审查候选 1）：render 迁自 fields.js renderSelect，events 迁自 wire.js wireControls 的 select.pc-fsel 委托。
  * 值按 descriptor 的 option **原类型**回写：字符串档（如卡车「时段模板」、目标模式 random/specify）过去被 parseInt
  * 成 NaN → 静默回落 defaults，用户选完像没生效；没命中 option 才走旧的整数解析（保留非法值兜底）。
- * fd.options 支持数组与函数（开面板时现形现扫配置表），与 multiopts 同源口径。
+ * fd.options 支持数组与函数（开面板时现形现扫配置表），与 multiopts 同源口径；option 可带 disabled
+ * （如异能秘境「参赛场次」周日选项：本周期已参加过周六即置灰不可选），disabled 不影响 current 值显示。
  *
  * 双轨守卫：dispatcher 内联路径仅接「顶层」type:'select' 字段；tripick.parts / ctrlrow.cells 的子下拉
  *   （.pc-fsel.pc-ftri，data-key 是 part/cell.key，反查到的子描述符非顶层）仍走旧绑定（T5 迁），不被本 module 误吞。
@@ -29,7 +30,9 @@ function renderSelect(val, fd, c, fid) {
   const html = opts
     .map(
       (o) =>
-        `<option value="${o.value}"${String(o.value) === cur ? ' selected' : ''}>${o.label}</option>`,
+        `<option value="${o.value}"${String(o.value) === cur ? ' selected' : ''}${
+          o.disabled ? ' disabled' : ''
+        }>${o.label}</option>`,
     )
     .join('');
   return (

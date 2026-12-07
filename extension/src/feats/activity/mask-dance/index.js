@@ -50,7 +50,9 @@
  *      「901 实查该点基地带 cityReward」+「itemId 在 `mask_mystery_party` 有行」（代价仅一次 901 查询，不发包领取）；
  *   6) **跨服卡照查、转发卡不依赖 pid**——玩家会把**别人的**基地坐标卡转发出来，卡面 pid 不肯定向于城主人，
  *      所以 pid 未命中时回落按坐标认城（实录：卡面 S:4301 X:456 Y:420 与目标城点位逐等，而城 pid=15346158112973）；
- *      卡面服号（`extra.jumpServerId` / `p.z`）直接当 901 的 k——实录实证本服 4402 发 k=4301 能完整换回目标城及其 cityReward；
+ *      卡面服号（`extra.jumpServerId` / `p.z`）当 901 的 k 前须过段闸：只有 4 位 ServerId 段可寻址
+ *      （实录：本服 4402 / 跨服 4301、4158 成功；5 位世界号段 30412/30419/30424 一律 code=3 world_130512，
+ *      直接发只会让游戏 UI 弹 param error），段外的卡不发 901 直接跳过；
  *   7) **重复卡探针短路**——拉黑键是 instanceId、只有查完 901 才拿得到（实录：一天 62 次探针只覆盖 27 个唯一目标），
  *      故另记一份「目标服:坐标 → 上轮查到的实例与窗口末点」：那场仍 live 且已定局（已领/已拉黑）就不再白送 901；
  *      卡面 `extra.expireTime` 与记档末点不等即当作新一场放行重查，判据取不到也一律放行（宁可多查一次也不漏领）。
@@ -112,6 +114,15 @@ const PROBE_VIEW_LEVEL = 0;
  * @type {{width:number,height:number}}
  */
 const PROBE_WINDOW = { width: 20, height: 30 };
+
+/**
+ * 卡面服号可作 901 请求体 k 的上界（4 位 ServerId 段）。实录 20261205：jumpServerId=30412/30419/30424
+ * 属 5 位世界号段，直接当 k 服务器一律回 code=3（world_130512 param is error）；同会话 4 位段
+ * k=4402（本服）/4158（跨服）全部成功。段外的卡不发 901——发了只会让游戏 UI 弹 param error。
+ * 若未来出现可寻址的 5 位服号需重估此界。
+ * @type {number}
+ */
+const CARD_SID_MAX_ADDRESSABLE = 9999;
 
 /** @type {number} 队列排空/数据未就绪时的巡检间隔（毫秒） */
 const IDLE_TICK_MS = 1000 * 60 * 5;
@@ -715,7 +726,8 @@ function chatApiRef() {
  * @param {string} pid 目标开启者 pid；空串 = 卡片没给，改按坐标认城并反查 pid
  * @param {number} sid 901 请求体 k（目标服号：卡片声明的 jumpServerId/p.z，无声明时为本服服号）
  * @returns {Promise<{kind:string, loc?:{cr:object,x:number,y:number,pid:string}}>}
- *   `kind`：`ok`（带 loc）| `probe`（901 未成功，抖动可翻转、该重试）|
+ *   `kind`：`ok`（带 loc）| `probe`（901 无应答/网络异常，抖动可翻转、该重试）|
+ *   `rejected`（服务器明确业务拒绝，如不可寻址服号回 code=3 world_130512——确定结论，不重试）|
  *   `absent`（窗内没有目标城，可能坐标偏差/对方迁城，可重试）|
  *   `no-reward`（城在场但不带 cityReward——当日确定结论，重试无意义）
  */
@@ -730,6 +742,19 @@ async function locateCityReward(x, y, pid, sid) {
     height: PROBE_WINDOW.height,
   });
   if (!r.ok) {
+    // 有应答的明确业务拒绝是确定结论，不重试：重试只会让游戏 UI 每 20s 弹一次
+    // param error（实录 20261205：一张 304xx 跨服卡被放大成 4 次弹窗）。
+    if (!r.err && r.code != null) {
+      log.info(
+        '901 probe rejected. x=%d;y=%d;k=%d;code=%s;reason=%s',
+        x,
+        y,
+        sid | 0,
+        r.code,
+        rejectText(r) || '-',
+      );
+      return { kind: 'rejected' };
+    }
     log.debug(
       '901 probe not ok. x=%d;y=%d;k=%d;code=%s;data=%s',
       x,
@@ -784,11 +809,22 @@ async function claimOne(cand) {
   }
   // 卡片声明的目标服与本服不同：**照查**，把卡面服号直接当 901 的 k。
   // 旧版在此直接跳过（假设「901 的 k 只能查本服图」），已被实录证伪：本服 4402 发
-  // {x:456,y:420,k:4301} 完整换回了 4301 那座城及其 cityReward（游戏自己点跳卡就是这条请求），
-  // 竞对B 同口径（卡片 z → getTile serverId → 901 k）。「本服同坐标领到一座无关的城」的担忧
-  // 不成立——错领只在 k 拿错时发生，这里 k 就是卡面声明的服号。
+  // {x:456,y:420,k:4301} 完整换回了 4301 那座城及其 cityReward（游戏自己点跳卡就是这条请求）。
+  // 但跨服可查仅限 4 位 ServerId 段——5 位世界号段（jumpServerId=304xx）作 k 一律被服务器
+  // 回 code=3 world_130512（param is error），且每次拒绝游戏 UI 都弹 toast（实录 20261205），
+  // 故段外卡在此直接放弃、不发 901。
   var dst = cand.sid > 0 ? cand.sid : own;
   if (dst !== own) {
+    if (dst > CARD_SID_MAX_ADDRESSABLE) {
+      log.debug(
+        'card sid not addressable, skip. sid=%d;own=%d;x=%d;y=%d',
+        cand.sid,
+        own,
+        cand.x,
+        cand.y,
+      );
+      return;
+    }
     log.debug('cross-server scout. sid=%d;own=%d;x=%d;y=%d', cand.sid, own, cand.x, cand.y);
   }
   // 重复卡探针缓存：同一座城短时间内被多人反复分享（实录：一天 125 次探针只覆盖 80 个唯一坐标），
@@ -824,9 +860,10 @@ async function claimOne(cand) {
     : await locateCityReward(cand.x, cand.y, cand.pid, dst);
   if (!memo.hit && !aliveFn()) return;
   if (res.kind !== 'ok') {
-    // 只对「结论可翻转」的失败回填重试：`no-reward` 是确定结论（那城此刻就是没宝箱），
-    // 它是噪声聊天卡的常态；若也重试，等于把无效 901 的成本放大 CLAIM_RETRY_MAX 倍
-    if (res.kind !== 'no-reward' && requeue(cand)) return;
+    // 只对「结论可翻转」的失败回填重试：`no-reward`（那城此刻就是没宝箱）与 `rejected`
+    // （服务器明确业务拒绝）都是确定结论，重试只会把无效 901 放大 CLAIM_RETRY_MAX 倍、
+    // 让游戏 UI 连弹 param error
+    if (res.kind !== 'no-reward' && res.kind !== 'rejected' && requeue(cand)) return;
     log.debug(
       'no live cityReward at target. pid=%s;x=%d;y=%d;k=%d;kind=%s',
       cand.pid || '-',
@@ -971,8 +1008,8 @@ async function claimOne(cand) {
 
 /**
  * 只读探测失败后的回填重试（同一候选最多 CLAIM_RETRY_MAX 次）。
- * 只回填「结论可翻转」的早退（901 未成功 / 窗内未命中该城 / 2503 在途）；已领、过期、名额满、被拒、
- * 以及 `no-reward`（城在场就是没宝箱）这类当日确定结论不回填。
+ * 只回填「结论可翻转」的早退（901 无应答 / 窗内未命中该城 / 2503 在途）；已领、过期、名额满、被拒、
+ * 以及 `no-reward`（城在场就是没宝箱）、`rejected`（服务器明确业务拒绝）这类确定结论不回填。
  * @param {{key:string,pid:string,x:number,y:number,sid:number,exp:number,src:string,attempts:number}} cand 刚出队的候选
  * @returns {boolean} 是否已重新入队
  */

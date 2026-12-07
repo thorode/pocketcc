@@ -65,9 +65,11 @@
  * 依赖游戏运行时只「读 + 发包」，不调任何 Update/Delete 改写类方法（遵守 feat 只读+发包约束）。
  * 部分场景带面板态前置闸（spec.gate，按键瞬间只读复查）：游戏自己会拦的（如夺宝飞船「今日次数已用完」）
  * 不白发包，命中即一行 info 收摊，不发 902。
- * 门控（B 档，可行性报告 §7.2）：places:['base','world']（Home/NWorldMap 场景）+ kinds:['homeland','wushuang','kvk','csb']——
+ * 门控（B 档，可行性报告 §7.2）：places:['base','world']（Home/NWorldMap 场景）+ kinds:['homeland','wushuang','kvk','csb','adp_war']——
  * 基地内同样放行（面板卡片不置灰、在基地打开目标面板/从聊天链接跳到目标时同样可发兵）；跨服战场图里
- * 照样要打（marchApi.resolve 已按战场换算 marchType），秘境由 world 门的 kind===pab 隔离自动拦、征服者球体/盟决不在场。
+ * 照样要打（marchApi.resolve 已按战场换算 marchType），秘境由 world 门的 kind===pab 隔离自动拦、征服者球体不在场；
+ * 盟决（adp_war，换服重连到对手战区的大地图）同样放行——攻玩家城仍走 NWorldCityPopup→902，marchType=13 原样发
+ * （游戏 WorldUtils.dealMarchTypeWithSpecialMarch 只改写峡谷族/遗迹，盟决不换号），与游戏原生出征同包。
  * 属「战斗设置」：快捷战斗只在目标面板开着时按快捷键才发一波，是战斗时的手动辅助，
  * 故不声明 offInCombat（与日常行军自动化相反：战斗模式下仍照常生效）。挂钩对称可还原，功能停用即摘净。
  *
@@ -2406,7 +2408,7 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
- * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk','csb']（B 档，基地与大世界都放行），
+ * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk','csb','adp_war']（B 档，基地与大世界都放行），
  * 不声明 offInCombat（战斗设置本就是战斗时的手动辅助）。
  */
 reactor.register({
@@ -2423,10 +2425,10 @@ reactor.register({
     'formationAdv',
     'marchStorage',
   ],
-  // B 档（可行性报告 §7.2）：本服/无双峡谷/天梯战场图（KVK 三形态与 CSB 跨服天梯）都要能快捷攻击；
-  // 秘境由 world 门 kind===pab 隔离、征服者球体（place=sphere）与盟决（adp_war）不在本表放行范围。
-  // base 放行：基 地内卡片不置灰，基地里打开目标面板时同样可用（世界地图面板类晚加载由 retryHooks 惰性补齐） 。
-  kinds: ['homeland', 'wushuang', 'kvk', 'csb'],
+  // B 档（可行性报告 §7.2）：本服/无双峡谷/天梯战场图（KVK 三形态与 CSB 跨服天梯）/盟决（adp_war，换服重连敌对战区）都要能快捷攻击；
+  // 秘境由 world 门 kind===pab 隔离、征服者球体（place=sphere）不在本表放行范围。
+  // base 放行：基地内卡片不置灰，基地里打开目标面板时同样可用（世界地图面板类晚加载由 retryHooks 惰性补齐）。
+  kinds: ['homeland', 'wushuang', 'kvk', 'csb', 'adp_war'],
   places: ['base', 'world'],
   // 战斗设置类：不声明 offInCombat，战斗模式下依然生效（快捷战斗本就是战斗时的手动辅）
   defaults: {

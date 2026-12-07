@@ -6,6 +6,8 @@
  *   自带一个 createCycle。与 autoFarm/tower-scanner 的关系：tower-scanner 只**采集别人建的**机械田；
  *   本引擎接管**自己建塔**。两者共用行军队列，故同样靠 march.freeSlots() 闸门；本引擎**串行建造**：
  *   全引擎同时最多 1 条建造行军在飞（账本非空不派新单），一次只占 1 个行军队列，多族待建逐个排队。
+ *   悬赏下田子引擎（bounty-farm）与本引擎**共享同一个出征名额**（机械田优先）：本引擎经宿主注入的
+ *   peer.busy() 做「意图先行 + 双检」，并对外导出 busy()/wantsSlot()/kick() 供其让路与腾位衔接。
  *
  * 受「下田时段」控制（index.js 注入 gate 回调）：仅在「子功能勾选启用 且（未启用时段 或 落在下田时段内）」时才建；
  *   停用或时段外 → 不允许新建，**先拉到权威 1031 且确认成功**，再把**活表里确认 st=2** 的塔逐座 1032 TOWER_REMOVE
@@ -19,7 +21,7 @@
  * 玩法链路（实录报文实证：构建机械田趟的 4 次 1033 建造 + 行军状态全程 + 10182 推送、
  *   1031/1034 读侧趟、以及机械设施列表趟的 1031 权威列表）：
  *  ① 选地（规则 R2/R3）：不普查视口，改用 906（WORLD_SEARCH_MONSTER）服务端「按 (落点田组, 等级) 搜一个点」——
- *     与自动下田同源，只是把「田家族」取 mech-build 的 FIELD_GROUP_BY_FAMILY（面板家族→落点田组 floor(itemId/100)）。
+ *     与自动下田同源，只是把「田家族」先经 core/resource.js 的 fieldGroupOf 换算成落点田组（面板家族→田组 floor(itemId/100)）。
  *     靠「逐级降序」（RESOURCE_MAX_LEVEL→1，R3 等级最高优先）问服务端，首个通过 isFreeField（R2：pt=4 无主普通田，
  *     遗迹田 pt≠4/他人机械田 pt=24 天然排除）的落点即返回；等级起点带 TTL 缓存避免每拍空打满档。906 每级只回一个点，
  *     故同等级被拒后靠拉黑该坐标 + 降级重试（不保证同等级换第二个点，与建塔「一族一塔」的低频场景相符）。
@@ -94,6 +96,7 @@ import {
   CMD_PUSH_TOWER,
   CMD_PUSH_ALLIANCE_RECORD,
 } from './constants.js';
+import { tower } from './tower-scanner.js';
 
 /** @type {ReturnType<typeof createLog>} 模块日志器（tag=MECH-BUILD） */
 const log = createLog('MECH-BUILD');
@@ -129,8 +132,6 @@ const FAMILY_LABEL = { 7: '金矿', 5: '粮食', 1: '石油', 16: '雷神' };
 const TOWER_PREFIX_BY_FAMILY = { 7: 51, 5: 53, 1: 52, 16: 71 };
 /** @type {Object<number,number>} 塔 bid 前缀 → 家族码（TOWER_PREFIX_BY_FAMILY 反向） */
 const FAMILY_BY_TOWER_PREFIX = { 51: 7, 53: 5, 52: 1, 71: 16 };
-/** @type {Object<number,number>} 家族码 → 落点田 itemId 组（floor(r.itemId/100)）：1 金 / 7 粮 / 5 油 / 16 雷神 */
-const FIELD_GROUP_BY_FAMILY = { 7: 1, 5: 7, 1: 5, 16: 16 };
 /** @type {Object<number,number>} 家族码 → 机械大师职业 buffId（源码实证 NWorldResourcePopup 的 ResourceType 分支） */
 const BUFF_ID_BY_FAMILY = { 7: 1101001, 5: 1101003, 1: 1101002, 16: 1101072 };
 /**
@@ -182,8 +183,8 @@ const cfg = {
   recallRetryMs: 1000 * 30,
   /** 904 撤回被拒的冷却上限（毫秒）：同一 march 反复被拒按指数退避封顶（与 1032 取消同设计语言） */
   recallRetryMaxMs: 1000 * 60 * 5,
-  /** 10452 联盟记录推送唤醒的最小间隔（毫秒）：合并突发推送，防把 1031 全量重拉钉成高频（与宿主 autoFarm 同口径） */
-  pushWakeMinGapMs: 1000 * 4,
+  /** 10452 机械设施记录唤醒的最小间隔（毫秒）：合并设施记录成串（他盟成员连建多座塔）；无关记录已在 onAllianceRecordPush 按内容滤掉 */
+  pushWakeMinGapMs: 1000 * 30,
 };
 
 /** @type {function():boolean} 运行态探针（=宿主 autoFarm 的 aliveFn；install 注入，未注入前恒 false） */
@@ -257,6 +258,20 @@ var searchLevel = {};
 var rejectByPoint = {};
 /** @type {number} 上次推送唤醒的墙钟时刻（毫秒），合并突发（P4） */
 var lastPushWakeAt = 0;
+/**
+ * @type {boolean} 派建意图（freeSlots 闸后置位、写请求收尾后复位）：供对端 peer.busy() 双检看见，
+ * 与对端「先置 intent 再查 busy/wantsSlot」对称，跨引擎互斥无竞态。
+ */
+var dispatching = false;
+/**
+ * @type {boolean} 本轮 cyclePass 是否「有可派建家族、但名额未到手」（在飞建造不算）：
+ * 供 bounty-farm 的让路判据（mechBuild.wantsSlot）——真即悬赏本轮不派 / 持行军即撤。
+ */
+var lastWantsSlot = false;
+/** @type {function():boolean} 对端子引擎 busy 探针（宿主 install 注入 bountyFarm.busy；未注入恒 false） */
+var peerBusy = function () {
+  return false;
+};
 /** @type {Object<string, number>} bid → 塔存活时长秒缓存（MAP_BUILDING.duration；查不到存 0） */
 var lifeCache = {};
 
@@ -674,7 +689,7 @@ export function isFreeField(p, family) {
   var r = p.r;
   if (!r) return false;
   var itemId = Number(r.itemId) || 0;
-  if (!itemId || Math.floor(itemId / 100) !== FIELD_GROUP_BY_FAMILY[family]) return false;
+  if (!itemId || Math.floor(itemId / 100) !== resource.fieldGroupOf(family)) return false;
   var owner = r.ownerId == null ? '0' : String(r.ownerId);
   if (owner !== '0' && owner !== '') return false;
   var aid = r.aid == null ? '0' : String(r.aid);
@@ -704,7 +719,7 @@ function searchStartLevel(family) {
  */
 async function searchBuildPoint(family) {
   if (!net) return null;
-  var fieldGroup = FIELD_GROUP_BY_FAMILY[family];
+  var fieldGroup = resource.fieldGroupOf(family);
   var start = searchStartLevel(family);
   for (var lv = start; lv >= 1; lv--) {
     var gid = resource.groupTypeFor(fieldGroup, lv);
@@ -793,6 +808,8 @@ function sendBuild(family, bid, pt, data) {
 
 /**
  * 派建一个家族：职业等级 → 名额闸 → 906 选地 → 1033 → 记账本。
+ * 共享名额：freeSlots 闸后置 dispatching（意图先行）→ peer.busy() 闸 → 906 选地 → 发 1033 前二次复检，
+ * 保证与 bounty-farm 的互斥在跨引擎无竞态（机械田优先）。
  * @param {number} family 家族码
  * @returns {Promise<'built'|'rejected'|'noop'|'blocked'>} 本派结果（built=已发 1033 且成功）
  */
@@ -819,66 +836,87 @@ function dispatchBuild(family) {
     log.debug('no free march slot, skip family=%d', family);
     return Promise.resolve('noop');
   }
-  var data = new Battle().plan().minimal().build();
-  if (!data || !Array.isArray(data.armyListNew) || !data.armyListNew.length) {
-    log.info('no available single army, family=%d skipped', family);
-    return Promise.resolve('noop');
-  }
-  return searchBuildPoint(family).then(function (pt) {
-    if (!pt) return 'noop';
-    if (!aliveFn()) return 'noop'; // MA-6：选地是异步的，pause 后不得再发写请求
-    return sendBuild(family, bid, pt, data).then(function (ret) {
-      // MA-4：未发出（同号在途/发送异常）不是业务拒绝，不拉黑/不冷却/不计 streak，本拍让路下拍重试
-      if (ret && ret.code === CODE_NOT_SENT) {
-        log.debug('1033 not sent (in flight/failed to emit), family=%d retry next pass', family);
+  // 共享 1 个出征名额（bounty-farm）：意图先行——先置 dispatching，再查对端 busy；
+  // 发 1033 前二次复检。对端对称（先置 intent 再查 busy/wantsSlot），跨引擎互斥无竞态，机械田优先。
+  dispatching = true;
+  return Promise.resolve()
+    .then(function () {
+      if (peerBusy()) {
+        log.debug('peer (bounty-farm) busy, yield shared slot. family=%d', family);
         return 'noop';
       }
-      if (!ret || !ret.ok) {
-        registerRejectPoint(pt); // MA-5：同点反复被拒才持久拉黑，令下一拍 906 搜索跳过该坐标、降级重搜
-        familyCooldown[family] = Date.now() + cfg.familyCooldownMs;
-        rejectStreak++;
-        log.info(
-          'build rejected. family=%d(%s) bid=%d at (%d,%d) code=%s msg=%s streak=%d',
-          family,
-          FAMILY_LABEL[family],
-          bid,
-          pt.x,
-          pt.y,
-          ret && ret.code,
-          rejectHint(ret),
-          rejectStreak,
-        );
-        return 'rejected';
+      var data = new Battle().plan().minimal().build();
+      if (!data || !Array.isArray(data.armyListNew) || !data.armyListNew.length) {
+        log.info('no available single army, family=%d skipped', family);
+        return 'noop';
       }
-      var mi = (parseData(ret.data) || {}).marchInfo || {};
-      var marchId = mi.marchId == null ? '' : String(mi.marchId);
-      var item = (mi.target && mi.target.itemId) || 0;
-      ledger[String(family)] = {
-        family: family,
-        marchId: marchId,
-        bid: bid,
-        towerId: '', // 塔 id 由 10182/1031 推送按 (x,y) 认领；BL-4：认领超时见 reconcileLedger
-        x: pt.x,
-        y: pt.y,
-        dispatchedAt: Date.now(),
-        btime: Number(mi.gatherStartTime) || 0,
-        recalledAt: 0,
-      };
-      rejectStreak = 0;
-      persistLedger();
-      log.info(
-        'build dispatched. family=%s bid=%d at (%d,%d) marchId=%s target.itemId=%d arrive=%s',
-        FAMILY_LABEL[family],
-        bid,
-        pt.x,
-        pt.y,
-        marchId || '?',
-        item,
-        mi.marchArrive || 0,
-      );
-      return 'built';
+      return searchBuildPoint(family).then(function (pt) {
+        if (!pt) return 'noop';
+        if (!aliveFn()) return 'noop'; // MA-6：选地是异步的，pause 后不得再发写请求
+        if (peerBusy()) {
+          // 选地期间对端可能已抢到名额：发 1033 前二次复检（此时仍持 dispatching，对端不会反向插入）
+          log.debug('peer (bounty-farm) busy before 1033, yield. family=%d', family);
+          return 'noop';
+        }
+        return sendBuild(family, bid, pt, data).then(function (ret) {
+          // MA-4：未发出（同号在途/发送异常）不是业务拒绝，不拉黑/不冷却/不计 streak，本拍让路下拍重试
+          if (ret && ret.code === CODE_NOT_SENT) {
+            log.debug(
+              '1033 not sent (in flight/failed to emit), family=%d retry next pass',
+              family,
+            );
+            return 'noop';
+          }
+          if (!ret || !ret.ok) {
+            registerRejectPoint(pt); // MA-5：同点反复被拒才持久拉黑，令下一拍 906 搜索跳过该坐标、降级重搜
+            familyCooldown[family] = Date.now() + cfg.familyCooldownMs;
+            rejectStreak++;
+            log.info(
+              'build rejected. family=%d(%s) bid=%d at (%d,%d) code=%s msg=%s streak=%d',
+              family,
+              FAMILY_LABEL[family],
+              bid,
+              pt.x,
+              pt.y,
+              ret && ret.code,
+              rejectHint(ret),
+              rejectStreak,
+            );
+            return 'rejected';
+          }
+          var mi = (parseData(ret.data) || {}).marchInfo || {};
+          var marchId = mi.marchId == null ? '' : String(mi.marchId);
+          var item = (mi.target && mi.target.itemId) || 0;
+          ledger[String(family)] = {
+            family: family,
+            marchId: marchId,
+            bid: bid,
+            towerId: '', // 塔 id 由 10182/1031 推送按 (x,y) 认领；BL-4：认领超时见 reconcileLedger
+            x: pt.x,
+            y: pt.y,
+            dispatchedAt: Date.now(),
+            btime: Number(mi.gatherStartTime) || 0,
+            recalledAt: 0,
+          };
+          rejectStreak = 0;
+          persistLedger();
+          log.info(
+            'build dispatched. family=%s bid=%d at (%d,%d) marchId=%s target.itemId=%d arrive=%s',
+            FAMILY_LABEL[family],
+            bid,
+            pt.x,
+            pt.y,
+            marchId || '?',
+            item,
+            mi.marchArrive || 0,
+          );
+          return 'built';
+        });
+      });
+    })
+    .finally(function () {
+      dispatching = false;
     });
-  });
 }
 
 /**
@@ -1226,6 +1264,7 @@ async function cancelOneBuild(job) {
  * @returns {Promise<number>} 下一次睡眠毫秒（<=0 立即再跑）
  */
 async function cyclePass() {
+  lastWantsSlot = false; // 每拍重算：本拍是否「有可派建家族、但名额未到手」（供 bounty-farm 让路）
   // 时段/启用闸（宿主 autoFarm 的「下田时段」）：子功能关闭、或时段生效且当前不在时段内 → 不新建，
   // 并把所有在建塔（st=2）逐座 1032 取消；**已建成（st=3）塔显式跳过**，保留给联盟采集。
   var allowed = MCFG.enabled && (!gate.active() || gate.isIn());
@@ -1297,6 +1336,23 @@ async function cyclePass() {
   var plan = planFamilies(list, MCFG.families, ledger);
   var now = Date.now();
   var expiring = nextExpiryDelayMs(list, serverSec);
+  // 共享名额的「本轮想要名额」判据（bounty-farm 让路用）：无在飞建造（有则 busy() 已表达）、
+  // 存在未覆盖家族、且该族过职业 bid 闸 / 等级闸 / 冷却闸——与 dispatchBuild 本地闸同口径。
+  var wantSlot = false;
+  if (!hasInflight) {
+    var lvThr = Number(gameConf.dataConfig(BUILD_LEVEL_CFG_ID)) || 0;
+    if (!(lvThr && (gameData.level() | 0) < lvThr)) {
+      for (var wf = 0; wf < FAMILIES.length; wf++) {
+        var wfam = FAMILIES[wf];
+        var wp = plan[wfam];
+        if (!wp || wp.covered) continue;
+        if (familyCooldown[wfam] && familyCooldown[wfam] > now) continue;
+        if (!buildBidFor(wfam)) continue;
+        wantSlot = true;
+        break;
+      }
+    }
+  }
   // 有塔被本地钟判到期（延迟压到下限）却仍在活表：快照可能陈旧，作废 1031 TTL，
   // 下一拍强制重拉权威表确认塔是否已消失——补建只认「塔真没了」，不抢跑（服务器一族一座）
   if (expiring > 0 && expiring <= cfg.minExpiryDelayMs) towersLoadedAt = 0;
@@ -1336,6 +1392,9 @@ async function cyclePass() {
     }
     // BL-3：noop/blocked/rejected 一律 continue 试下一家族（单拍 1 发 1033 由 dispatched 闸保证），不 break 放弃后续家族。
   }
+  // 共享名额对外表达：本拍已发出 1033 则由 busy() 覆盖（名额已被自己占住）；全被本地闸挡回时仍为真，
+  // 让 bounty-farm 看到「机械田还等着名额」并让路。
+  lastWantsSlot = wantSlot && dispatched === 0;
   // 睡眠 = min(撤回复查, 到期补建, 派建后立即重排, 串行腾位衔接, idle 兜底)；连续被拒退避翻倍
   var delay = cfg.idleScanMs;
   if (dispatched) delay = Math.min(delay, 1000 * 10);
@@ -1428,9 +1487,10 @@ function cycleRun() {
 }
 
 /**
- * 安装（宿主 autoFarm 在 install 中调用）：注入网络底座、运行态探针 alive、宿主取消信号取值器、下田时段闸 gate。
+ * 安装（宿主 autoFarm 在 install 中调用）：注入网络底座、运行态探针 alive、宿主取消信号取值器、下田时段闸 gate，
+ * 以及共享名额对端探针 peer.busy（= bountyFarm.busy，机械田优先的互斥判据）。
  * 缺 net 即失败（不激活）；alive/gate 缺失时回退默认（恒不在场 / 全天在窗）。
- * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}}} o
+ * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}, peer?:{busy:function():boolean}}} o
  * @returns {boolean}
  */
 function install(o) {
@@ -1447,6 +1507,7 @@ function install(o) {
     if (typeof o.gate.isIn === 'function') gate.isIn = o.gate.isIn;
     if (typeof o.gate.msToStart === 'function') gate.msToStart = o.gate.msToStart;
   }
+  if (o.peer && typeof o.peer.busy === 'function') peerBusy = o.peer.busy; // 共享名额对端（bounty-farm）busy 探针
   installed = true;
   log.info('installed.');
   return true;
@@ -1514,18 +1575,43 @@ function onTowerPushEvent(ev) {
 }
 
 /**
- * 10452 联盟记录增量推送：只当「活表可能变了」的信号（建塔/毁塔事件），触发权威 1031 重拉。
- * P4：与宿主 autoFarm 同口径做时间去抖——战时联盟记录高频，合并突发防把 1031 全量重拉钉成每推必发
- * （TTL 作废只在真要唤醒时做；被合并掉的推送由 towerRefreshMs 兜底与 10182 推送接住）。
- * @param {object} _ev net 推送事件
+ * 10452 推送载荷 → 记录数组（容错外层结构：数组 / {ret:[]} / {record:{}} / 单条记录）。
+ * @param {object} ev net 推送事件
+ * @returns {Array<object>}
  */
-function onAllianceRecordPush(_ev) {
+function pushRecords(ev) {
+  var d = ev && ev.data;
+  if (!d) return [];
+  if (Array.isArray(d)) return d;
+  if (Array.isArray(d.ret)) return d.ret;
+  if (d.record && typeof d.record === 'object') return [d.record];
+  return [d];
+}
+
+/**
+ * 10452 联盟记录增量推送：只当「设施可能变了」的信号，触发权威 1031 重拉。
+ * 10452 是整条联盟记录流（联盟科技/烟花/入盟等高频记录也走它，实录 spec 25/35/40/58），
+ * 故先按内容闸只留「提到机械设施」的记录（tower.isFacilityRecord）——无关记录到场不重拉不唤醒
+ * （本人塔状态跃迁由 10182 即时推送，漏推由 towerRefreshMs 兜底）；命中记录再按 pushWakeMinGapMs
+ * 合并突发（TTL 作废只在真要唤醒时做，被合并掉的推送由 towerRefreshMs 与 10182 接住）。
+ * @param {object} ev net 推送事件
+ */
+function onAllianceRecordPush(ev) {
   if (!aliveFn()) return;
+  var recs = pushRecords(ev);
+  var hit = false;
+  for (var i = 0; i < recs.length; i++) {
+    if (tower.isFacilityRecord(recs[i])) {
+      hit = true;
+      break;
+    }
+  }
+  if (!hit) return;
   var wall = Date.now();
   if (wall - lastPushWakeAt < cfg.pushWakeMinGapMs) return;
   lastPushWakeAt = wall;
   towersLoadedAt = 0; // 作废 TTL，让本拍真正重打 1031
-  kick('10452 alliance record push');
+  kick('10452 facility record push');
 }
 
 /**
@@ -1549,5 +1635,22 @@ export function familyOptions() {
   return out;
 }
 
+/**
+ * 是否占着共享出征名额：自有建造账本非空 或 派建意图（dispatching）在飞。
+ * 供宿主人 bounty-farm 的 peer.busy()，与 wantsSlot() 一起构成 bounty 的让路判据。
+ * @returns {boolean}
+ */
+export function busy() {
+  return Object.keys(ledger).length > 0 || dispatching;
+}
+
+/**
+ * 本轮是否「有可派建家族、但名额未到手」（在飞建造不算）：bounty-farm 见真即让路 / 本轮不派。
+ * @returns {boolean}
+ */
+export function wantsSlot() {
+  return lastWantsSlot;
+}
+
 /** 供宿主 autoFarm 转发的子引擎生命周期接口（共用 autoFarm 的 reactor ctx 与 alive 门控，自带一个 cycle） */
-export const mechBuild = { install, configure, run, pause };
+export const mechBuild = { install, configure, run, pause, busy, wantsSlot, kick };

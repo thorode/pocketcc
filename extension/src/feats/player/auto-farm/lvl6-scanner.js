@@ -114,8 +114,9 @@ const STORE_VER = 3;
 /** @type {string} 6 级田开田邮件标题（国服中文实证文案；竞品B 同口径字面比较） */
 const MAIL_TITLE = '遗迹区域刷新';
 /**
- * RESOURCE 表 resource_type（游戏 ResourceType 枚举）→ 本 feat 面板资源家族编码（面板码 = floor(RESOURCE.id/100)）。
- * ❗两套编号不同源、**不是恒等**：resource_type 真值 1=Coin(金) / 5=Oila(石油) / 7=Soil(粮食) / 20=ThorElements(雷神)；
+ * RESOURCE 表 resource_type（游戏 ResourceType 枚举）→ 本 feat 面板资源家族编码（面板码：1 油 / 5 粮 / 7 金 / 16 雷神）。
+ * ❗三套编号不同源、**不是恒等**：resource_type 真值 1=Coin(金) / 5=Oila(石油) / 7=Soil(粮食) / 20=ThorElements(雷神)；
+ *   面板码与田组码 floor(RESOURCE.id/100) 在金/油/粮三族错位（田组 1 金 / 5 油 / 7 粮），换算真相在 core/resource.js。
  *   报文实证 index.2dd40.js 战斗图标分支直接拿该字段比枚举，GameDefine.ResourceNameConst 亦证 5→「石油」、7→「粮食」。
  * 6 级田的 r.itemId（1514/1515…）不是 groupType id，floor(id/100)=15 会拒掉全部真田 → 家族只认 resource_type 再换算。
  * @type {Object<number,number>}

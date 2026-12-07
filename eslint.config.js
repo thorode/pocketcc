@@ -17,11 +17,13 @@ export default [
       //   warroom/        —— 独立 Node 分析子工程（自带 package.json + node_modules），各有工具链；
       //   .reviewtmp/     —— 本地评审/迁移草稿目录（已 .gitignore），内容多为产物快照与一次性脚本。
       //   .replaytmp/     —— 本地仿真/对拍草稿目录（已 .gitignore），Node 一次性脚本不适用浏览器 globals。
+      //   .tools/         —— 本地逆向取证目录（游戏 bundle 转储等，数十 MB 单行文件），非交付物，扫入只会 OOM 与刷噪声。
       'warroom/**',
       '.reviewtmp/**',
       '.replaytmp/**',
       //   mobile/android/ —— 手机壳的 Gradle 工程与生成资产（assets 由 mobile/scripts/build.mjs 产出）。
       'mobile/android/**',
+      '.tools/**',
     ],
   },
   js.configs.recommended,

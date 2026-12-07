@@ -91,12 +91,13 @@ const {
   MT_ASSIST,
   MT_HELP,
   MT_RALLY,
+  MT_ATTACK_RADAR_RALLY,
   RALLY_WAIT_TIME,
 } = C;
 
 /** 雷达专属行军类型集（区别于普通打野/采集的 902）：只有这几型才归本 feat 判据管 */
-const RADAR_MT = new Set([MT_MONSTER, MT_TREASURE, MT_ASSIST, MT_HELP]);
-/** 零部队型（feat 直发八键 body）；MT_MONSTER 带兵走 march.attack canonical */
+const RADAR_MT = new Set([MT_MONSTER, MT_TREASURE, MT_ASSIST, MT_HELP, MT_ATTACK_RADAR_RALLY]);
+/** 零部队型（feat 直发八键 body）；MT_MONSTER/MT_ATTACK_RADAR_RALLY 带兵走 march.attack canonical */
 const ZERO_MT = new Set([MT_TREASURE, MT_ASSIST, MT_HELP]);
 /** feat sendZeroMarch 的八键实证形态（20261106T002310）：多一键少一键都是 FAIL */
 const ZERO_KEYS = [
@@ -480,10 +481,16 @@ export default {
           continue;
         }
         const want = def.action;
-        // 期望的线上形态：rally → 1201；attack/zero → 902 + 该 type 的 marchType
+        // 期望的线上形态：rally → 1201；attack/zero → 902 + 该 type 的 marchType。
+        // 例外：type 202 黑暗军团据点的完成方式由面板下拉 darkAction 决定（离线录制不携带该配置），
+        //   故两种合法产出都接受：集结（1201 mt8）或 单人攻打（902 mt66 ATTACK_RADAR_RALLY_MONSTER，
+        //   报文实证 rec/11819197501063/dashcam-rec-20261203T191015-据点攻击.ndjson）。mt65/mt67 等错型仍判 FAIL。
         const ok =
           want.act === 'rally'
-            ? cmd === CMD_CREATE_RALLY
+            ? cmd === CMD_CREATE_RALLY ||
+              (type === 202 &&
+                cmd === CMD_MARCH_POINT &&
+                Number(w.body.marchType) === MT_ATTACK_RADAR_RALLY)
             : cmd === CMD_MARCH_POINT && Number(w.body.marchType) === want.marchType;
         if (ok) pass++;
         else {

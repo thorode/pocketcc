@@ -137,7 +137,7 @@ export function safeStringify(v) {
  * code≠0 时 data（原始应答报文）常携带错误文案——旧 JSON 链路被拒态本是
  * `'<文案键,参数,...>'` 裸文本键，PB 链路可能是对象——只打 code 无法定位病因，
  * 故拒绝类日志应以 `data=%s` 带上本函数结果。
- * 优先级：PBV2 拒绝原因的多语言 key（net 已归一到 `ret.reason`，落在 header.d，
+ * 优先级：业务拒绝原因的多语言 key（net 已归一到 `ret.reason`：V1 取信封 d，PB 取 header.d，
  * 才能识别「次数耗尽」等语义）> `ret.data`（经 safeStringify，对象序列化为 JSON，
  * 避免 l10n/模板内部 String() 得 [object Object]）。
  * @param {object|null} ret net.Ret 或同形状结果对象

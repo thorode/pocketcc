@@ -7,7 +7,8 @@
  *      `[from, to) → N 枚` 的规则（to=0 表示不封顶，N=0 表示该段不捐）。型号不同，所需碎片差得很远，
  *      固定枚数要么白捐要么不够，所以配的是区间规则而不是一个数；
  *      首日第一枚走「免费捐」（count:0），其余从背包扣；碎片不够就本轮放弃，不做部分捐赠；
- *   2) 能打就派预设部队（1-8）打一次——不论战斗期还是损毁期，本轮（同一 bossId，当日）只成功发起一次；
+ *   2) 能打就派预设部队（1-8）：战斗期（1）与损毁期（4）都可出手，节奏完全由 1163 的攻击冷却
+ *      （回包 time = 下一刀允许时刻）决定——冷却到点就打，玩家侧没有次数上限；
  *   3) 脚本加载时多半已错过状态推送，故 run 点火先主动查一次（本地未被填充时用 1160 取全量）。
  *
  * 区间规则的匹配键 num 来自 Alliance_Boss[bossId].num（游戏 AllianceBossPanel 判进度/剩余用的就是它），
@@ -23,14 +24,18 @@
  *   读本地：碎片持有 item.amount(3200001)（经 core/item.js 唯一入口）；每日上限与入盟门槛走 gameConf.dataConfig(25008/25009)；
  *   必须发包：todayTime / todayFree —— 这俩由 AllianceBossData.updateData 的 `null != e.todayTime` 守卫单独维护，
  *     而 push 10435 载荷里没有（只有 allianceBoss 一块），未开过面板时恒为构造默认 0 → 判免费只能问 1160。
- *   必须自建：「本轮是否已攻打」——游戏侧无此口径（FinishedIds 只喂 _passIdPool 做型号解锁，
- *     不是玩家攻打记录：抓包里 bossId=1003 已在 FinishedIds 却照样发出了 902），故本机按 bossId 记账。
+ *   必须自建：「本轮刀数 / 上次出手 / 冷却到期」——FinishedIds 只喂 _passIdPool 做型号解锁，不是
+ *     玩家攻打记录（抓包 bossId=1003 已在 FinishedIds 却照样发出 902）；记账只服务排程与面板展示，
+ *     能否出手以 1163 为准。
  *
- * 三条协议（均旧 JSON NET.send，应答 data 为 JSON 串需 parse）：
+ * 四条协议（均旧 JSON NET.send，应答 data 为 JSON 串需 parse）：
  *   1) ALLIANCE_BOSS_GET_INFO(1160) {} → {allianceBoss:{state,bossId,x,y,exp,hp,endTime,expireTime,pointSid,…},todayTime,todayFree}；
  *   2) ALLIANCE_BOSS_DONATE(1161) {count} → {ret,reward,bossInfo:{allianceBoss,todayTime,todayFree},count}；
  *      count:0 = 免费捐一枚（不扣碎片），count:n = 扣 n 枚碎片；
- *   3) MARCH_WORLD_POINT(902) {marchType:18,x,y,armyList…} → 派兵攻打，坐标取本地 allianceBoss.x/y。
+ *   3) ALLIANCE_BOSS_CD(1163) {} → {time}：下一刀允许时刻（服务器秒；0/过去 = 可打）。
+ *      这是唯一的出手闸门——玩家侧没有攻击次数上限，每次出手后由服务端锁定一段时间；
+ *      （报文实证 dashcam 20261120T080916：击杀瞬间那刀仍锁到损毁期结束 +2s，说明击杀不清零冷却）
+ *   4) MARCH_WORLD_POINT(902) {marchType:18,x,y,armyList…} → 派兵攻打，坐标取本地 allianceBoss.x/y。
  *      载荷构造与「快捷攻击」「战争之源」同源：Battle().plan().preset(1..8).adjust().build()（见 core/battle.js）。
  *
  * marchType 18 不漂移（源码实证，同 298 的处置）：WorldUtils.dealMarchTypeWithSpecialMarch 只改写
@@ -40,13 +45,14 @@
  * 触发（不靠轮询硬撑）：
  *   - run 点火即查一次（脚本加载时大概率已错过 10435，本地 state 未填充则补发 1160 取全量）；
  *   - 收到 push 10435（state/坐标/exp 变化）即刻查一轮；
- *   - 有活可干时按 BUSY_TICK 慢查；state=3（预约中）按 summonTime、state=1 按 endTime 精准到点唤醒，
- *     补「状态自然翻转服务器不再推」这段；无事可干退到 IDLE_TICK。
+ *   - 可攻打时按 1163 的 time 精准到点唤醒（冷却中不发 902），没有冷却信息才走 90 秒盲查；
+ *   - 捐献期按 BUSY_TICK 慢查；state=3（预约中）按 summonTime 唤醒，补「状态自然翻转服务器不再推」这段。
  *
  * 闸门（对齐游戏 AllianceBossPanel）：在盟 && JoinTime + DataConfig(25009) <= ServerTime（老版 24h 门槛，
  *   不足游戏提示 allianceMachine037）→ 捐献还需 state=0 且 exp < Alliance_Boss[bossId].num，
  *   且该型号当日未捐满区间档位配的枚数；
- *   攻打还需行军槽 >= 1、902/1161 不在途（NetMgr 按 cmd 频控，连发同 cmd 会被吞）。
+ *   攻打还需行军槽 >= 1、902/1161 不在途（NetMgr 按 cmd 频控，连发同 cmd 会被吞），
+ *   且 1163 的 time 已过（冷却中只排到点唤醒，不发 902）。
  *
  * 生命周期由 reactor 托管：install/configure/run 三钩子，places 限 base/world（Home/NWorldMap），战斗模式暂停。
  *   单飞闸门 / 触发合并 / 择时重排收口到 core/cycle；pause 后 alive()=false 让 cycle 自然停摆，resume 重新 kick。
@@ -68,6 +74,7 @@ import {
   CMD_PUSH_ALLIANCE_BOSS,
   CMD_GET_INFO,
   CMD_DONATE,
+  CMD_ALLIANCE_BOSS_CD,
   CMD_MARCH_WORLD_POINT,
 } from './constants.js';
 
@@ -104,6 +111,25 @@ const IDLE_TICK_MS = 1000 * 60 * 15;
 /** @type {number} 状态自然翻转（预约→战斗、战斗→损毁）的唤醒余量（毫秒），避开服务器换态延迟 */
 const STATE_FLIP_BUFFER_MS = 1000 * 30;
 
+/** @type {number} 902 成功后的短保持（秒）：等战斗结算落库，也防同一秒被两次 kick 重复派兵 */
+const POST_HIT_HOLD_SEC = 45;
+
+/** @type {number} 把唤醒钉在 1163 冷却到期后的余量（秒）：避开服务器整秒边界 */
+const CD_WAKE_BUFFER_SEC = 10;
+
+/** @type {number} 1163 未给出有效 time 时的重试间隔（秒）：不瞎打，稍后再问 */
+const CD_UNKNOWN_RETRY_SEC = 180;
+
+/** @type {number} 902 被拒后的退避（秒）：体力/兵力/时序类拒绝，避免高频重试撞频控 */
+const REJECT_BACKOFF_SEC = 120;
+
+/** @type {number} 无冷却信息时的盲查间隔（毫秒）：损毁窗口 30 分钟，90 秒最多损失 5% */
+const ATTACK_BLIND_TICK_MS = 1000 * 90;
+
+/** @type {number} 单轮刀数自保上限（防 1163 异常恒返回可打时死循环）：按最短冷却 5 分钟算，
+ * 战斗期 60 分钟 + 损毁期 30 分钟满打满也不超过 18 刀，这里取 24 兜底；正常节奏由 1163 与行军位自然收敛 */
+const MAX_HITS_PER_CYCLE = 24;
+
 /** @type {number} 冷启动连续查不到时的退避间隔（毫秒）：本服/本联盟没玩这套时不每 15 分钟空发一次 1160 */
 const COLD_BACKOFF_MS = 1000 * 60 * 60;
 
@@ -131,13 +157,15 @@ var ctxRef = null;
 var coldMisses = 0;
 
 /**
- * 当日持久态：{ date:'YYYY-MM-DD', donated:{<bossId>:number}, attacked:{<bossId>:{ok:1}}, }
+ * 当日持久态：{ date:'YYYY-MM-DD', donated:{<bossId>:number}, attack:Object|null }
  * donated 按型号记「本机今日对该型号已代捐枚数」（含免费那枚）——同一天联盟可能换型号，
- * 记总成一个数会让新型号被旧型号的额度误判为已捐满；attacked 记「本机已对该型号成功发起过攻打」。
+ * 记总成一个数会让新型号被旧型号的额度误判为已捐满。
+ * attack 是本轮攻打记账（见 attackRecOf）：{bossId,phase,endTime,hits,lastAt,lockUntil}，
+ * 只用于排程与面板展示；能不能出手以 1163 的 time 为准，不拿它当次数上限。
  * 读回完成前不落盘（内存 0 很可能是假象，整块写回会覆掉盘上真值），见 persistDaily。
- * @type {{date:string, donated:Object<string,number>, attacked:Object<string,object>}}
+ * @type {{date:string, donated:Object<string,number>, attack:Object|null}}
  */
-var dailyState = { date: '', donated: {}, attacked: {} };
+var dailyState = { date: '', donated: {}, attack: null };
 /** @type {boolean} 持久态是否已读回 */
 var dailyStateLoaded = false;
 
@@ -162,7 +190,7 @@ function rollToday() {
   if (dailyState.date !== today) {
     dailyState.date = today;
     dailyState.donated = {};
-    dailyState.attacked = {};
+    dailyState.attack = null;
   }
 }
 
@@ -178,8 +206,8 @@ async function loadDaily() {
     if (saved && typeof saved === 'object' && saved.date === dailyState.date) {
       // 旧结构 donated 是单个数字，按型号记账后不再适用；非对象一律忽略（当日最多按规则重捐，服务器 25008 上限兜底）
       dailyState.donated = saved.donated && typeof saved.donated === 'object' ? saved.donated : {};
-      dailyState.attacked =
-        saved.attacked && typeof saved.attacked === 'object' ? saved.attacked : {};
+      // 旧 attacked（按 bossId 的一次性标记）不再使用：同一 bossId 现在允许连打，无需迁移
+      dailyState.attack = saved.attack && typeof saved.attack === 'object' ? saved.attack : null;
     }
   } catch (err) {
     log.warn('daily state load failed, retry next run. %s', err && err.message);
@@ -195,7 +223,7 @@ function persistDaily() {
       storage.data.set(DAILY_STATE_NAME, {
         date: dailyState.date,
         donated: dailyState.donated,
-        attacked: dailyState.attacked,
+        attack: dailyState.attack,
       }),
     ).catch(function (err) {
       log.warn('daily state save failed.', err);
@@ -205,23 +233,37 @@ function persistDaily() {
 }
 
 /**
- * 该型号本轮是否已攻打（本地记账，服务器无此口径）
- * @param {number} bossId 机甲型号 id
- * @returns {boolean}
+ * 本轮攻打记账（惰性建/换轮）。以 bossId + 相位 + endTime 识别一轮：
+ *   同一轮 1→4（机甲被击败进损毁期）沿用同一份记账并携带刀数；
+ *   换型号、其余换相、同相 endTime 变化（重新召唤/重新击杀）都视为新一轮。
+ * 记账只服务排程与面板展示：能否出手由 1163 的 time 决定，不在这里设次数上限。
+ * @param {object} boss 归一化快照（含 state/bossId/endTime）
+ * @returns {{bossId:number, phase:number, endTime:number, hits:number, lastAt:number, lockUntil:number}}
  */
-function hasAttacked(bossId) {
+function attackRecOf(boss) {
   rollToday();
-  return !!(dailyState.attacked && dailyState.attacked[String(bossId)]);
-}
-
-/**
- * 标记某型号本轮已攻打
- * @param {number} bossId 机甲型号 id
- */
-function markAttacked(bossId) {
-  rollToday();
-  dailyState.attacked[String(bossId)] = { ok: 1, at: Date.now() };
-  persistDaily();
+  var rec = dailyState.attack;
+  if (rec && typeof rec === 'object') {
+    if (rec.bossId !== boss.bossId) rec = null;
+    else if (rec.phase !== boss.state) {
+      if (rec.phase === STATE.FIGHTING && boss.state === STATE.BROKEN) {
+        rec.phase = STATE.BROKEN;
+        rec.endTime = boss.endTime;
+      } else rec = null;
+    } else if (rec.endTime !== boss.endTime) rec = null;
+  } else rec = null;
+  if (!rec) {
+    rec = {
+      bossId: boss.bossId,
+      phase: boss.state,
+      endTime: boss.endTime,
+      hits: 0,
+      lastAt: 0,
+      lockUntil: 0,
+    };
+    dailyState.attack = rec;
+  }
+  return rec;
 }
 
 /**
@@ -262,18 +304,31 @@ function formatTodayDonate() {
 }
 
 /**
- * 面板展示的「本轮攻打」：已打则给型号与时刻，否则提示未攻打
- * （值列只有一百多 px，不带「型号」二字、时刻到分，否则会被省略号截断）
+ * 秒数转 mm:ss（面板值列窄，不带小时段）
+ * @param {number} sec 剩余秒数
+ * @returns {string}
+ */
+function mmss(sec) {
+  var s = Math.max(0, sec | 0);
+  var m = Math.floor(s / 60);
+  s -= m * 60;
+  return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+/**
+ * 面板展示的「本轮攻打」：本轮刀数 + 冷却倒计时（冷却以 1163 的 time 为准）
+ * （值列只有一百多 px，不带「型号」二字，否则会被省略号截断）
  * @returns {string}
  */
 function formatAttack() {
   if (!dailyStateLoaded) return '-';
-  var keys = Object.keys(dailyState.attacked || {});
-  if (!keys.length) return '未攻打';
-  var last = keys[keys.length - 1];
-  var rec = dailyState.attacked[last] || {};
-  var t = rec.at ? new Date(rec.at) : null;
-  return '已打 ' + last + (t ? ' · ' + t.toTimeString().slice(0, 5) : '');
+  var snap = gameData.allianceBoss();
+  if (!snap || !snap.bossId) return '未攻打';
+  var rec = attackRecOf(snap);
+  if (!rec.hits) return '未攻打';
+  if (!isAttackable(snap.state)) return '本轮 ' + rec.hits + ' 刀';
+  var left = rec.lockUntil - nowSec();
+  return '本轮 ' + rec.hits + ' 刀 · ' + (left > 0 ? '冷却 ' + mmss(left) : '可打');
 }
 
 // ── 本地数据与闸门 ────────────────────────────────────────────────────
@@ -355,7 +410,7 @@ function donateProgressFull(boss, need) {
 
 /**
  * 是否还能打：战斗期(1) 与损毁期(4) 都可派兵（游戏 onFightClick 的 [1,4] 口径）。
- * 「只打一次」由本地记账保证，两期共用同一 bossId 键，故损毁期不会二次派兵。
+ * 两期都能多次出手，节奏由 1163 的攻击冷却决定（见 attackFlow）。
  * @param {number} state 机甲状态
  * @returns {boolean}
  */
@@ -385,22 +440,36 @@ function flipDelayMs() {
   if (!snap) return null;
   var at = 0;
   if (snap.state === STATE.RESERVED) at = snap.summonTime;
-  else if (snap.state === STATE.FIGHTING && !hasAttacked(snap.bossId)) at = snap.endTime;
+  else if (snap.state === STATE.FIGHTING && !attackRecOf(snap).hits) at = snap.endTime;
   if (!at) return null;
   var ms = (at - nowSec()) * 1000 + STATE_FLIP_BUFFER_MS;
   return ms > 0 ? Math.min(ms, IDLE_TICK_MS * 8) : null;
 }
 
 /**
- * 下一拍间隔：有活可干走慢查档；状态翻转点（summonTime/endTime）精准到点唤醒；
- * 其余退到巡检档，连续冷启动补查失败达 3 次（coldMisses）退到更长冷启档。决策留 feat，交 cycle 择时。
+ * 下一拍间隔：攻打支线优先钉在「出手后的短保持 / 1163 冷却到期」上，没有冷却信息才走 90 秒盲查；
+ * 捐献期走慢查档；状态翻转点（summonTime/endTime）精准到点唤醒；其余退巡检档。
+ * 连续冷启动补查失败达 3 次（coldMisses）退到更长冷启档。决策留 feat，交 cycle 择时。
  * @returns {number} 毫秒
  */
 function nextTickDelay() {
   var snap = gameData.allianceBoss();
-  var working =
-    (snap && snap.state === STATE.DONATING && hasDonateWork(snap.bossId)) ||
-    (snap && isAttackable(snap.state) && cfg.preset > 0 && !hasAttacked(snap.bossId));
+  var now = nowSec();
+
+  // 攻打支线：冷却中不发 902，只按 1163 给的时刻睡（超过 IDLE_TICK 就分段醒来复核一次）；
+  // 没有冷却信息才走 90 秒盲查
+  if (snap && isAttackable(snap.state) && cfg.preset > 0) {
+    var rec = attackRecOf(snap);
+    if (rec.hits < MAX_HITS_PER_CYCLE) {
+      var holdLeft = rec.lastAt + POST_HIT_HOLD_SEC - now;
+      if (holdLeft > 0) return holdLeft * 1000;
+      if (rec.lockUntil > now)
+        return Math.min((rec.lockUntil - now + CD_WAKE_BUFFER_SEC) * 1000, IDLE_TICK_MS);
+      return ATTACK_BLIND_TICK_MS;
+    }
+  }
+
+  var working = snap && snap.state === STATE.DONATING && hasDonateWork(snap.bossId);
   return working
     ? BUSY_TICK_MS
     : flipDelayMs() || (coldMisses >= 3 ? COLD_BACKOFF_MS : IDLE_TICK_MS);
@@ -487,6 +556,23 @@ async function requestInfo() {
   var boss = d && normalizeBoss(d.allianceBoss);
   if (!boss) return null;
   return { boss: boss, todayTime: Number(d.todayTime) || 0, todayFree: Number(d.todayFree) || 0 };
+}
+
+/**
+ * 查攻击冷却（1163）：{time} = 下一刀允许时刻（服务器秒；0 或过去 = 立即可打）。
+ * 这是唯一的出手闸门——玩家侧没有攻击次数上限，每次出手后由服务端锁定一段时间。
+ * @returns {Promise<number|null>} 允许时刻（秒）；应答缺失/非数值返回 null（未知不瞎打）
+ */
+async function requestAttackCd() {
+  var ret = await ask(CMD_ALLIANCE_BOSS_CD, {});
+  if (!ret.ok) {
+    log.debug('1163 not ok. code=%d;data=%s', ret.code, rejectText(ret) || '-');
+    return null;
+  }
+  var d = payloadOf(ret);
+  if (!d || d.time == null) return null;
+  var t = Number(d.time);
+  return isFinite(t) && t >= 0 ? t : null;
 }
 
 /**
@@ -672,21 +758,15 @@ function normalizeRules(list) {
 }
 
 /**
- * 攻打流程：闸门（预设/入盟/地块归属/坐标/记账/本轮已打）→ 行军槽 → 构造部队 → 派 902，成功发起一次即收手。
+ * 攻打流程：闸门（预设/入盟/坐标/本服/行军位）→ 1163 冷却 → 派 902。
+ * 玩家侧没有攻击次数上限：战斗期(1) 与损毁期(4) 都可出手，只由 1163 的 time 卡节奏；
+ * 冷却中不发包，把唤醒点记到 lockUntil，由 nextTickDelay 精准到点重试。
  * @param {object} boss 归一化快照
  * @returns {Promise<void>}
  */
 async function attackFlow(boss) {
   if (cfg.preset <= 0) return;
   if (!passJoinGate()) return;
-  if (hasAttacked(boss.bossId)) {
-    log.debug(
-      'already attacked this boss today, skip. bossId=%d;state=%d',
-      boss.bossId,
-      boss.state,
-    );
-    return;
-  }
   if (!(boss.x > 0 && boss.y > 0)) {
     log.debug('boss has no tile yet, skip. state=%d', boss.state);
     return;
@@ -706,6 +786,39 @@ async function attackFlow(boss) {
   }
   if (net.isSending(CMD_MARCH_WORLD_POINT)) return;
 
+  var rec = attackRecOf(boss);
+  if (rec.hits >= MAX_HITS_PER_CYCLE) {
+    log.debug('hit guard reached, skip. bossId=%d;hits=%d', boss.bossId, rec.hits);
+    return;
+  }
+  var now = nowSec();
+  if (now - rec.lastAt < POST_HIT_HOLD_SEC) {
+    log.debug('just attacked %ds ago, wait.', now - rec.lastAt);
+    return;
+  }
+
+  // 1163：唯一的出手闸门（回包 time 为下一刀允许时刻）
+  var cd = await requestAttackCd();
+  if (!aliveFn()) return;
+  if (cd == null) {
+    rec.lockUntil = nowSec() + CD_UNKNOWN_RETRY_SEC;
+    persistDaily();
+    log.debug('attack cd unknown, retry in %ds. bossId=%d', CD_UNKNOWN_RETRY_SEC, boss.bossId);
+    return;
+  }
+  if (cd > nowSec()) {
+    rec.lockUntil = cd;
+    persistDaily();
+    log.debug(
+      'attack in cd, wake at %d (+%ds). bossId=%d;state=%d',
+      cd,
+      cd - nowSec(),
+      boss.bossId,
+      boss.state,
+    );
+    return;
+  }
+
   // 预设部队 → armyListNew/heroList/trapList/formationV2/extraArmy（已按可派额度与军阵状态过滤）
   var plan = new Battle().plan().preset(cfg.preset).adjust().build();
   if (!plan.armyListNew.length) {
@@ -721,19 +834,24 @@ async function attackFlow(boss) {
   if (!aliveFn()) return;
 
   if (ret.ok) {
-    // 一次即收：不论战斗期还是损毁期，同一型号当日只成功发起一次
-    markAttacked(boss.bossId);
+    rec.hits += 1;
+    rec.lastAt = nowSec();
+    rec.lockUntil = rec.lastAt + POST_HIT_HOLD_SEC;
+    persistDaily();
     log.info(
-      'attack sent. bossId=%d;state=%d;preset=%d;armies=%d;x=%d;y=%d',
+      'attack sent. bossId=%d;state=%d;hits=%d;preset=%d;armies=%d;x=%d;y=%d',
       boss.bossId,
       boss.state,
+      rec.hits,
       cfg.preset,
       plan.armyListNew.length,
       boss.x,
       boss.y,
     );
   } else {
-    // 被拒不落账：多半是行军槽/体力/服务器换态瞬间的时序问题，下轮再补；持续失败由慢查档自然收敛
+    // 被拒：体力/兵力不足或服务器刚好换态。短退避后再问 1163，不累计刀数
+    rec.lockUntil = nowSec() + REJECT_BACKOFF_SEC;
+    persistDaily();
     log.info(
       'attack rejected. bossId=%d;x=%d;y=%d;code=%d;data=%s',
       boss.bossId,

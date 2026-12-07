@@ -43,7 +43,7 @@ netApi.secondaryStatus(); // 'pending' | 'ok' | 'missing' —— 次通道挂点
 netApi.reprobeSecondary(); // 改版当天清负缓存重探，无需刷页
 netApi.setLog(bool) / isLogging(); // 发送 hook + 入站打印总开关
 netApi.collecting() / stream; // 采集环形缓冲 / 流式观测
-// Ret：{ code, data, ok(code===0), reason(PBV2 拒绝多语言 key，仅 s≠0 带 key 时非空) }
+// Ret：{ code, data, ok(code===0), reason(拒绝文案键：V1 信封 d / PB header.d，仅 s≠0 带键时非空) }
 ```
 
 **订阅一律经 `ctx.on.push/resp/req`**（退订由 reactor 托管）：`ctx.on.req` 内部走 `netApi.onReq` 按需拉起发送 hook，直接 `bus.on('net.req.…')` 会订到一条永不派发的空事件。

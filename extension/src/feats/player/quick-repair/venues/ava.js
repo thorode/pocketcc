@@ -16,7 +16,7 @@ import { goldShortReason, takeItem } from './shared.js';
 
 /**
  * 无双场地一轮决策（修理 + 加速，累加进调用方容器）。
- * @param {object} snap 快照（avaReadOk / avaWait / avaRepair / avaMode / ratePerMin / avaGoldMult）
+ * @param {object} snap 快照（avaReadOk / avaWait / avaRepair / avaMode / hospitalPrice / avaGoldMult）
  * @param {object} cfg 归一后的模块配置
  * @param {{cure:number, speed:number}} cmds 当前模式的 cure/speed 命令号
  * @param {object} budget 共享预算
@@ -130,9 +130,9 @@ function planAvaSpeedOne(snap, cmds, mode, ids, leftSec, tag, budget, actions, r
   if (!ids.length || !(leftSec > 0)) return;
   const suffix = tag === 'thor' ? '-thor' : '';
   if (mode === 'gold') {
-    const gc = estimateAvaGold(leftSec, snap.ratePerMin, snap.avaGoldMult);
+    const gc = estimateAvaGold(leftSec, snap.hospitalPrice, snap.avaGoldMult);
     if (!gc) {
-      reasons.push('ava: gold estimate unavailable (rate ' + snap.ratePerMin + ')');
+      reasons.push('ava: gold estimate unavailable (hospital price unset)');
       return;
     }
     if (budget.gold < gc) {

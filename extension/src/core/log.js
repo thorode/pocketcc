@@ -18,7 +18,7 @@
 //      · 启动/停止/安装/关键动作完成
 //      · 服务器对已成形请求返回 code≠0：限额/已满/阶段锁/目标被抢/时序竞争/活动未开
 //        （必带 code，并以 `data=%s` 带上应答载荷文案——用 core/util.js 的 rejectText(ret)：
-//         优先 PBV2 多语言键 ret.reason，否则 safeStringify(ret.data)；被拒态 data 常是关键错误文案，只打 code 无法定位病因）
+//         优先业务拒绝文案键 ret.reason（V1 信封 d / PB header.d），否则 safeStringify(ret.data)；被拒态 data 常是关键错误文案，只打 code 无法定位病因）
 // ── 4) debug = 调度细节 + 循环态不可动作（随资源回收自愈的跳过：no free slot、材料不足、门控不过、退避中）
 //
 // ── debug 故障可诊断条款 ──

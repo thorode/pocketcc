@@ -48,7 +48,7 @@
  *   - **秘境隔离**：core/scene-watcher.js 的 world 门对 kind===pab 收口——秘境图内除显式声明 kinds:['pab'] 的
  *     本 feat 外一律 pause，故本 feat 无需声明 offInCombat，日常/战斗类 feat 也不用逐个声明。
  *
- * 分层：index.js 装配 + 七地图引擎（capture/pickup/heal/boss/shop/pilot/scout）+ 组队引擎 + constants.js 协议字典；
+ * 分层：index.js 装配 + 七地图引擎（capture/pickup/heal/boss/shop/pilot/scout）+ 组队引擎（team.js，写包前过 session.js 场次闸）+ constants.js 协议字典；
  *   feats 间不互 import。
  */
 import { reactor } from '../../../core/reactor.js';
@@ -65,6 +65,7 @@ import { PilotEngine } from './pilot.js';
 import { PLANS, planIds } from './plans.js';
 import { ScoutEngine } from './scout.js';
 import { TeamEngine, sanitizeTeamUids, sanitizeTeamPresets } from './team.js';
+import { sunLocked, sessionStatusText } from './session.js';
 import {
   CMD_MARCH_MOVE,
   TABLE_ITEM,
@@ -122,19 +123,24 @@ var offWorld = null;
  *     on=拾取渠道、shop=商店补货渠道（仅货表在售道具可勾）、max=两渠道共用的目标持有量 T；
  *   pickOrder=拖拽得到的池 key 序（下标即优先级，未排过序为空数组）；pickRank=它的反查表 `{key: idx}`（引擎用）；
  *   buffEffects=要拿的增益类（effect_buff 数组，默认三类；空=不限即六类全要）；
- *   boss=BOSS 攻打固定档 BOSS_AUTO（无面板开关）：攻打/投喂/石头恒开、轮次无限、就近选档、
- *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；仅队长可发（引擎内 isTeamLeader 已闸）；
+ *   boss=BOSS 攻打档 {enabled,order,maxRounds,stone,relocate,feed,smallBossMode,progress}：攻打/投喂/石头恒开、轮次无限、就近选档、
+ *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；smallBossMode=面板「小BOSS 攻打」
+ *     （0=不打 / 1=只打一只（就近，一局锁一次）/ 2=两只都打（左上先 1 刀→右下打到底））；
+ *     progress=运行时进度账（leftHits 左上已成行刀数、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
+ *     场次键变化即清零，pilot 只读同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
  *   shop=商店补货派生总闸 {enabled}（enabled 非用户勾选，而是 pickItems 是否存在 shop=1 项的派生态；且**只在队伍已停靠 161 商店点时**补货，见 shop.js；
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
  *   drive=自动驾驶 {enabled,warnStand,shopDwellMs,hopMaxSec,petLevel,planeLeadSec,drivePlan}（enabled=面板 driveEnabled 总闸（默关）；warnStand=driveWarnStand 攻击警告硬刚到底（缺省 false=验真后立即转移，勾=全点位原地应战不自动撤离，仅队长自动驾驶生效）；BOSS 窗上平台/大BOSS 前定点商店勤务归开车方案（plans.js 含 BOSS 档即上平台、default 方案 shopErrand 旗标即勤务）；战败复活/连输 2 场即逃为系统默认行为（无子闸）；shopDwellMs=到店驻留毫秒（面板秒×1000，默认 25000）；hopMaxSec=巡航单跳车程上限秒（面板 driveHopSec，默认 10；超限不长途直冲、就近资源/平台/野怪作跳板，见 pilot.js）；petLevel=drivePetLevel 抓宠等级 select（0=不抓宠：全程不去 172、已在 172 立即撤出且 capture 拒拍普通野宠窗；1~4=至少 N 星，喂给 #objective('beast') 的 minQ，见 pilot.js/plans.js beastOff）；planeLeadSec=drivePlaneLeadSec 大BOSS 开台前预置挪台窗口秒（夹 [0,600]，缺省 60=1 分钟，见 pilot.js #bossWindow lead 档）；drivePlan=开车方案 id（缺省 'default'，§15.8），见 pilot.js）。
  *   侦察无 modCfg 键：scout.js 直读 drive.enabled && drive.petLevel>0 派生闸（选抓宠即默认先侦察确认星级）。
- * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}}
+ * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,autoGo:boolean,goDelayMin:number,presets:number[]}}}
  */
 /**
- * BOSS 攻打固定档（面板不给开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
+ * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
- * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean}}
+ *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
+ *   （leftHits 记左上已成行刀数——两只都打时打满 1 刀即转右下；soloPick/soloHits 供只打一只锁定就近一只）。
+ * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean,smallBossMode:number}}
  */
 const BOSS_AUTO = Object.freeze({
   enabled: true,
@@ -143,6 +149,7 @@ const BOSS_AUTO = Object.freeze({
   stone: true,
   relocate: false,
   feed: true,
+  smallBossMode: 0,
 });
 
 var modCfg = {
@@ -150,7 +157,9 @@ var modCfg = {
   pickOrder: [],
   pickRank: {},
   buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
-  boss: BOSS_AUTO,
+  boss: Object.assign({}, BOSS_AUTO, {
+    progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+  }),
   shop: { enabled: false },
   drive: {
     enabled: false,
@@ -161,7 +170,15 @@ var modCfg = {
   },
   leave: { enabled: false },
   scout: { enabled: false },
-  team: { mode: 'leader', uids: [], autoMarch: false, presets: [1, 0, 0] },
+  team: {
+    mode: 'leader',
+    day: 'sat',
+    uids: [],
+    autoMarch: false,
+    autoGo: false,
+    goDelayMin: 0,
+    presets: [1, 0, 0],
+  },
 };
 
 /**
@@ -706,9 +723,20 @@ function sanitizeDrive(raw) {
 }
 
 /**
+ * 面板「小BOSS 攻打」→ boss.smallBossMode：只认 0=不打 / 1=只打一只（就近）/ 2=两只都打，其余回 0。
+ *   位置由本体坐标归属固定锚点（constants.pabSmallBossPick），与每场轮换的 bossId 无关。
+ * @param {*} v 面板原值
+ * @returns {number}
+ */
+function sanitizeSmallBossMode(v) {
+  const n = Math.floor(Number(v));
+  return n === 1 || n === 2 ? n : 0;
+}
+
+/**
  * 面板配置 → 模块配置（registry 侧 toModuleCfg 的**唯一**归一化入口；configure 直接整体接收本函数产物，
  *   绝不再调一次，否则嵌套产物会被当成面板平铺配置二次归一，见 configure 的踩坑注释）。
- * 物品拾取/增益井/拍宠物/编队治疗无开关（恒生效），故只归一可配置子项 pickItems / pickOrder / buffEffects / boss / shop / drive。
+ * 物品拾取/增益井/拍宠物/编队治疗无开关（恒生效），故只归一可配置子项 pickItems / pickOrder / buffEffects / boss / shop / drive / team。
  * `pickRank` 由 pickOrder 预先摊平成 `{池 key: 下标}`：拾取排序每批候选都要查序，不在热路径上做 indexOf。
  * @param {object} c 面板原配置
  * @returns {{pickItems:object, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:object}}
@@ -724,14 +752,23 @@ function buildModuleCfg(c) {
     pickOrder: order,
     pickRank: rank,
     buffEffects: sanitizeBuffEffects(c && c.buffEffects, BUFF_SLOT_MAX),
-    boss: BOSS_AUTO,
+    // boss.smallBossMode：面板「小BOSS 攻打」三档（0=不打 / 1=只打一只（就近）/ 2=两只都打）；
+    // progress 每次新对象（leftHits/soloPick/soloHits 由 boss.js 运行时记账、pilot 只读）。
+    boss: Object.assign({}, BOSS_AUTO, {
+      smallBossMode: sanitizeSmallBossMode(raw.smallBossMode),
+      progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+    }),
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
     drive: sanitizeDrive(pickDriveRaw(raw)),
     team: {
       mode: raw.teamMode === 'member' ? 'member' : 'leader',
+      // 参赛场次：周六=本周期第一场、周日=第二场；旧档无此键时由 defaults 补 sat
+      day: raw.teamDay === 'sun' ? 'sun' : 'sat',
       uids: sanitizeTeamUids(raw.teamUids),
       autoMarch: raw.teamAutoMarch === true,
+      autoGo: raw.teamAutoGo === true,
+      goDelayMin: Math.max(0, Math.min(60, Math.floor(Number(raw.teamGoDelayMin) || 0))),
       presets: sanitizeTeamPresets([
         raw.teamMarchPreset1,
         raw.teamMarchPreset2,
@@ -900,14 +937,19 @@ reactor.register({
     drivePetLevel: 4,
     drivePlaneLeadSec: 60,
     drivePlan: 'default',
+    smallBossMode: 1,
+    teamDay: 'sat',
     teamMode: 'leader',
     teamUids: [],
     teamAutoMarch: false,
+    teamAutoGo: false,
+    teamGoDelayMin: 0,
     teamMarchPreset1: 1,
     teamMarchPreset2: 0,
     teamMarchPreset3: 0,
   },
   // 配置版本 v3：组队模式/UID/三槽派兵字段；v2 的抓宠与侦察迁移仍保留。
+  // teamDay（参赛场次）为后加键：读盘时 assignDefaults 先给存量档补默认值，无需升版本。
   version: 3,
   /**
    * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)；v3 增加组队字段。
@@ -923,6 +965,8 @@ reactor.register({
     out.teamMode = out.teamMode === 'member' ? 'member' : 'leader';
     out.teamUids = sanitizeTeamUids(out.teamUids);
     out.teamAutoMarch = out.teamAutoMarch === true;
+    out.teamAutoGo = out.teamAutoGo === true;
+    out.teamGoDelayMin = Math.max(0, Math.min(60, Math.floor(Number(out.teamGoDelayMin) || 0)));
     out.teamMarchPreset1 = sanitizeTeamPresets([out.teamMarchPreset1])[0];
     out.teamMarchPreset2 = sanitizeTeamPresets([out.teamMarchPreset2])[0];
     out.teamMarchPreset3 = sanitizeTeamPresets([out.teamMarchPreset3])[0];
@@ -940,6 +984,34 @@ reactor.register({
     return out;
   },
   fields: [
+    {
+      key: '_teamSession',
+      type: 'text',
+      label: '本周期场次',
+      section: '自动组队',
+      get: function () {
+        return sessionStatusText(secretRealm.activitySnapshot(), Date.now());
+      },
+    },
+    {
+      key: 'teamDay',
+      type: 'select',
+      label: '参赛场次',
+      section: '自动组队',
+      options: function () {
+        // 周日置灰 = 周六场已开战且服务端没把报名顺延到周日（sunLocked 与写包闸同口径）：
+        // 已参加过周六的号服务端不会再允许参加周日（FAQ23），此时候选只剩周六（已过则等下周期）。
+        return [
+          { value: 'sat', label: '周六（第一场）' },
+          {
+            value: 'sun',
+            label: '周日（第二场）',
+            disabled: sunLocked(secretRealm.activitySnapshot(), Date.now()),
+          },
+        ];
+      },
+      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写（未报名请先在游戏内选场次）。周日置灰=本周期已无法参加周日（周六场已开战且报名未顺延到周日）。',
+    },
     {
       key: 'teamMode',
       type: 'select',
@@ -964,7 +1036,7 @@ reactor.register({
     {
       key: 'teamAutoMarch',
       type: 'checkbox',
-      label: '入队后自动派兵',
+      label: '自动派兵',
       section: '自动组队',
       hint: '默认关。仅给本人尚未派兵的队伍派出下面三槽预设；不自动准备、不开始战斗、不退出队伍。三槽共享兵力/英雄/军阵额度。',
     },
@@ -991,6 +1063,25 @@ reactor.register({
         hint: '三槽按顺序派出，可选同一预设；0=空槽。派兵前一次性重算三槽共享额度。',
       };
     }),
+    {
+      key: 'teamAutoGo',
+      type: 'checkbox',
+      label: '自动出发',
+      section: '自动组队',
+      hint: '默认关。开战后（战斗阶段）由队长自动发「出发」全队进战场；仅队长生效、需全员已派兵；手动出发过不会重复发。',
+    },
+    {
+      key: 'teamGoDelayMin',
+      type: 'number',
+      label: '延迟出发(分钟)',
+      section: '自动组队',
+      min: 0,
+      step: 1,
+      showIf: function (cfg) {
+        return !!(cfg && cfg.teamAutoGo);
+      },
+      hint: '从开战时刻起延迟多少分钟发「出发」（0~60，默认 0=开战立即发）。',
+    },
     {
       key: 'pickItems',
       type: 'itemlist',
@@ -1028,7 +1119,7 @@ reactor.register({
     {
       key: 'driveEnabled',
       type: 'checkbox',
-      label: '自动驾驶（自动开往资源点/BOSS/商店）',
+      label: '自动驾驶（异能井/商店/BOSS）',
       section: '自动驾驶',
       hint: '默认关（风险最高）：开启后自动驾驶统一决定去向——受击逃营帐、BOSS 窗上平台、缺料去商店、空闲巡航资源/掉落箱。仅队长生效。',
     },
@@ -1072,7 +1163,7 @@ reactor.register({
       label: '抓宠等级',
       section: '自动驾驶',
       options: [
-        { value: 0, label: '不抓宠' },
+        { value: 0, label: '不抓' },
         { value: 1, label: '至少1星' },
         { value: 2, label: '至少2星' },
         { value: 3, label: '至少3星' },
@@ -1081,12 +1172,24 @@ reactor.register({
       showIf: function (cfg) {
         return !!(cfg && cfg.driveEnabled);
       },
-      hint: '不抓宠=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，未侦察按 2 星计。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
+      hint: '不抓=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，未侦察按 2 星计。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
+    },
+    {
+      key: 'smallBossMode',
+      type: 'select',
+      label: '小BOSS 攻打',
+      section: '自动驾驶',
+      options: [
+        { value: 0, label: '不打' },
+        { value: 1, label: '只打一只' },
+        { value: 2, label: '两只都打' },
+      ],
+      hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
     },
     {
       key: 'drivePlaneLeadSec',
       type: 'number',
-      label: '大BOSS 开台前提前到场(秒)',
+      label: '大BOSS提前到场(秒)',
       section: '自动驾驶',
       min: 0,
       max: 600,

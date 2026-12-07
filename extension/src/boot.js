@@ -31,6 +31,7 @@ import { showWelcome } from './core/ui/welcome.js';
 import { revision } from './core/update.js';
 import { askRemoteConfig, installUpdateMirror, runSource } from './core/update-client.js';
 import { startSceneWatcher, getCurrentScene } from './core/scene-watcher.js';
+import { worldState } from './core/world/state.js';
 import { installModeGate } from './core/mode.js';
 import { installRemoteConfig } from './remote-config.js';
 
@@ -91,6 +92,33 @@ import { installRemoteConfig } from './remote-config.js';
   }
 
   /**
+   * 页面看门狗信号：把「是否在秘境」与「WebGL 上下文丢失时刻」发布到 documentElement.dataset，
+   * 供 bridge（隔离世界）心跳携带给 background。选 DOM 而非 postMessage：读写 O(1)、不建监听；
+   * 主线程冻结时这里停更、bridge 心跳同样停摆——判活语义与冻结事实一致。
+   * webglcontextlost 不冒泡，用捕获阶段监听（事件目标是 canvas）。
+   */
+  function startWatchdogSignals() {
+    try {
+      document.addEventListener(
+        'webglcontextlost',
+        function () {
+          document.documentElement.dataset.pccWebglLost = String(Date.now());
+          logCore.warn('webgl context lost, rendering may freeze until reload (watchdog armed).');
+        },
+        true,
+      );
+    } catch (e) {
+      /* DOM 不可用时静默：看门狗退化为主线程心跳判活 */
+    }
+    setInterval(function () {
+      try {
+        const realm = worldState.current().kind === worldState.KIND.pab;
+        document.documentElement.dataset.pccRealm = realm ? '1' : '0';
+      } catch (e) {}
+    }, 5000);
+  }
+
+  /**
    * 启动：等 cocos 引擎与场景就绪后再安装 hook、监听、挂载 UI。
    * 配置按 UID 隔离：先等 UID 就绪（超时降级用默认配置，不阻断自动重连），
    * 首个 UID 确定时把旧全局键迁入命名空间，再读盘填充 configs。
@@ -99,6 +127,7 @@ import { installRemoteConfig } from './remote-config.js';
   function start() {
     installUpdateMirror();
     startSceneWatcher();
+    startWatchdogSignals();
     installModeGate();
     installAutoLogin();
     startPlayerWatch();
@@ -132,6 +161,16 @@ import { installRemoteConfig } from './remote-config.js';
       if (window.pocketccAntiThrottle) window.pocketccAntiThrottle.downshift();
       configsReady.then(() => {
         startFeatures();
+        // 反节流熔断自检：心跳不可用时保活实际已失效（面板仍显示开着），留一条可检索的 warn 进日志上送。
+        const at = window.pocketccAntiThrottle;
+        if (at && typeof at.status === 'function') {
+          try {
+            if (at.status().broken)
+              logCore.warn(
+                'anti-throttle heartbeat ticker is broken; keep-alive inactive until reload.',
+              );
+          } catch (e) {}
+        }
         mountUI();
         // 欢迎页只同步挂载，不进启动链：等它的那份 promise 由用户的手速决定，不该压在功能与面板之前
         showWelcome();

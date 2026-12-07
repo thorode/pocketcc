@@ -101,9 +101,48 @@ test('attach 首扫 841，String(id) 索引，detach 清空', async function () 
   assert.equal(s.hub.get('2').type, 336);
   assert.equal(s.hub.getByType(335).id, 1);
   assert.equal(s.hub.getByUiType('Y').id, '2');
+  assert.ok(s.hub.stats().lastScanOkAt > 0, '全量 841 成功后必须有成功时刻');
   s.detach();
   assert.equal(s.hub.stats().activities, 0);
   assert.equal(s.hub.stats().refs, 0);
+  assert.equal(s.hub.stats().lastScanOkAt, 0, 'stop 后不再声称持有全量快照');
+});
+
+test('首扫 841 在飞/失败时 lastScanOkAt 保持 0，成功后置位', async function () {
+  const bus = makeBus();
+  let release;
+  const net = makeNet({
+    841: function () {
+      return new Promise(function (resolve) {
+        release = resolve;
+      });
+    },
+  });
+  const hub = createActivityHub({
+    getBus: function () {
+      return bus;
+    },
+    getNet: function () {
+      return net;
+    },
+    log: quiet,
+    scanMinGapMs: 0,
+    refreshMinGapMs: 0,
+  });
+  const detach = hub.attach({ label: 'test' });
+  await flush();
+  assert.equal(hub.list().length, 0);
+  assert.equal(hub.stats().lastScanAt > 0, true, '已发起扫描');
+  assert.equal(hub.stats().lastScanOkAt, 0, '应答未到不能声称拥有全量快照');
+  release({ ok: true, code: 0, data: { alist: [{ id: 9 }] } });
+  await flush();
+  assert.deepEqual(
+    hub.list().map((a) => a.id),
+    [9],
+  );
+  assert.ok(hub.stats().lastScanOkAt > 0);
+  detach();
+  assert.equal(hub.stats().lastScanOkAt, 0);
 });
 
 test('10912 命中快照：合并 extra 并分发', async function () {

@@ -26,6 +26,12 @@
     },
     {
       "matches": ["https://warh5.rivergame.net/*"],
+      "js": ["dist/token-shim.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://warh5.rivergame.net/*"],
       "js": ["dist/anti-throttle.js"],
       "run_at": "document_start",
       "world": "MAIN"
@@ -45,7 +51,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["dist/anti-throttle.js", "dist/remote.js"],
+      "resources": ["dist/token-shim.js", "dist/anti-throttle.js", "dist/remote.js"],
       "matches": ["https://warh5.rivergame.net/*"]
     }
   ]

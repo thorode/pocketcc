@@ -37,6 +37,11 @@ function readAvailable(r) {
  */
 export function availabilityOf(spec) {
   if (!spec) return OK;
+  // 引擎级开关（reconnect/keepAlive/日志/录制，descriptor.internal=true）不依赖场景：
+  //   它们经 registry.applyFeature 直接 apply，从不进 reactor 的 world 门控。若照常走下面的
+  //   scene 判据，秘境（kind=pab）会把它们一并置灰——面板显示「当前场景/地图不适用」，
+  //   用户会误以为保活/重连在秘境里被停用（实际仍在工作），也无法在此场景确认/调整。
+  if (spec.internal === true) return OK;
   if (typeof spec.available === 'function') {
     let r;
     try {

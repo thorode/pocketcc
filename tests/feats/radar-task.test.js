@@ -55,13 +55,13 @@ const {
   RALLY_WAIT_TIME,
 } = mod;
 
-test('normalize：只产出 {preset, minStamina}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界', () => {
-  assert.deepEqual(normalize({}), { preset: 0, minStamina: 0 });
+test('normalize：产出 {preset, minStamina, darkAction}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界；darkAction 仅认 attack、其余含缺省归 rally', () => {
+  assert.deepEqual(normalize({}), { preset: 0, minStamina: 0, darkAction: 'rally' });
 
   // 旧存档里的四个开关字段不再回传（UI 已无开关，残留值不参与决策）
   assert.deepEqual(
     normalize({ doDaily: false, doEvents: false, doMarch: false, doDefend: false, preset: '5' }),
-    { preset: 5, minStamina: 0 },
+    { preset: 5, minStamina: 0, darkAction: 'rally' },
   );
   // 越界/非数一律 0（防把非法值当预设号发给 Battle）
   assert.equal(normalize({ preset: 9 }).preset, 0);
@@ -81,6 +81,11 @@ test('normalize：只产出 {preset, minStamina}（四类任务恒定开启、�
   );
   // 钳完的值不得大于实测体力池上限 pointMax=275（否则体力闸永不放行）
   assert.ok(normalize({ minStamina: 1e6 }).minStamina <= 275);
+  // darkAction：只认字符串 'attack'（单人攻打），其余（'rally'/未给/非法/大小写不符）一律回落 'rally'
+  assert.equal(normalize({ darkAction: 'attack' }).darkAction, 'attack');
+  assert.equal(normalize({ darkAction: 'rally' }).darkAction, 'rally');
+  assert.equal(normalize({ darkAction: 'Attack' }).darkAction, 'rally');
+  assert.equal(normalize({ darkAction: 1 }).darkAction, 'rally');
 });
 
 test('applyEventTo：只 upsert 报文带来的字段，state 缺省不动；id/taskId 缺一不入账', () => {
@@ -179,6 +184,22 @@ test('actionFor：type×state 分派表与录制实证一致（201/202/203/205 �
   });
   assert.deepEqual(actionFor({ state: 1, taskId: 10002 }, 202), {
     act: 'rally',
+    needsTroops: true,
+  });
+  // 202 黑暗军团据点：面板下拉「攻击」→ 单人攻打 902 mt66（带兵）；「集结」/无 mcfg → 维持 1201 mt8（回归护栏）
+  assert.deepEqual(actionFor({ state: 1, taskId: 10001 }, 202, { darkAction: 'attack' }), {
+    act: 'attack',
+    marchType: 66,
+    needsTroops: true,
+  });
+  assert.deepEqual(actionFor({ state: 1, taskId: 10001 }, 202, { darkAction: 'rally' }), {
+    act: 'rally',
+    needsTroops: true,
+  });
+  // 其它类型的分派不受 darkAction 影响（仅 202 分支读它）
+  assert.deepEqual(actionFor({ state: 1, taskId: 10004 }, 201, { darkAction: 'attack' }), {
+    act: 'attack',
+    marchType: 62,
     needsTroops: true,
   });
   assert.deepEqual(actionFor({ state: 1, taskId: 10005 }, 203), { act: 'zero', marchType: 64 });
@@ -342,6 +363,25 @@ test('pickCandidate：211 求援在 state=3 才可选（state=1 时等游戏推�
   ).pick;
   assert.equal(picked.task.id, 'h');
   assert.deepEqual(picked.act, { act: 'zero', marchType: 200 });
+});
+
+test('pickCandidate：202 据点按 mcfg.darkAction 分派「集结 / 单人攻打 mt66」，且两法都受 preset 闸门（无预设→gated 不选）', () => {
+  const resolve = (t) => ({ type: TASK_TYPES[t.taskId] || 0, quality: 0 });
+  const legion = [task({ id: 'l', taskId: 10001, state: 1, x: 430, y: 422 })];
+  // 默认（无 darkAction）→ 集结 1201 mt8
+  assert.deepEqual(pickCandidate(legion, { preset: 1 }, resolve, null).pick.act, {
+    act: 'rally',
+    needsTroops: true,
+  });
+  // darkAction:'attack' → 单人攻打 902 mt66，act 带 marchType 66 供 dispatch 透传 march.attack
+  assert.deepEqual(
+    pickCandidate(legion, { preset: 1, darkAction: 'attack' }, resolve, null).pick.act,
+    { act: 'attack', marchType: 66, needsTroops: true },
+  );
+  // 攻打同样是占兵动作：无预设 → gated、不产出 pick
+  const noPreset = pickCandidate(legion, { preset: 0, darkAction: 'attack' }, resolve, null);
+  assert.equal(noPreset.pick, null);
+  assert.equal(noPreset.gated, true);
 });
 
 test('staminaGate：体力低于下限即暂停；面板配 0 也强制至少 1 点（耗尽必停不可误关）；镜像读不到走 mirror', () => {

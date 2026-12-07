@@ -7,12 +7,15 @@
  *   每日拦截次数（lootNum 已用 / loot_num_max_daily 上限）耗尽即全线停检；服务器 0 点刷新次数
  *   （nextRefreshLootNumTime 毫秒时间戳到点，或推 21551 主动下发新计数），届时自动恢复。
  *
- * 刷新节奏（静态时刻表）：游戏日（以 daily.refreshMs 为 0 点）切成 24 个等长小时格，「时段模板」给每格一个次数占比，
- *   「今日刷新上限 cap」按占比分到各格（最大余数法，保证 Σ=cap），格内间隔 = 1h / 该格次数；
- *   每次只查表取“下一个格点”（落点须领先当前时刻一个 reloadGap，同一格点至多消费一次），错过的格点不补刷——
- *   cap 与刷新频率单调对应（调大变密、调小变疏）。
- *   长睡按 hopCap 分段：分段醒只重查表（6486/999）、不出列表也不计配额，否则格内间隔 > hopCap 的稀疏格会每格点吃两次 cap；
- *   格内间隔 < reloadGap 的极端密格则改为跳点欠耗——两面夹住后「一天实测 ≈ Σ=cap」才是真不变量。
+ * 刷新节奏（扫描时段表）：时段就是策略的直接表达——没有「今日刷新上限」，也没有「时段模板」，
+ *   一天扫多少次完全由各段间隔决定。三种策略（面板「扫描时段」）：
+ *     默认     = 内置推荐时段（9 段：0 点后 30min 高频 4s，早晚高峰 5s，深夜 30s，平峰 10~15s，覆盖 00:00–24:00 无缝）；
+ *     全天固定 = 一个间隔铺满全天；
+ *     自定义   = 逐行 [起 ~ 止 ▶ 间隔]，未覆盖时间不扫，开始≥结束视为跨午夜。
+ *   每个时段的拍点锚定在该段起点（起点 + k×间隔，k≥1）：跨入新时段即从新段起点重新计时；
+ *   间隔下限 4 秒（6474 重随机节流 reloadGap 3s + 1s 往返余量，避免隔拍被自身节流吞掉），错过的拍点不补、进度严格单调——
+ *   以「已消费拍点 lastPointMs」兜底，服务器时钟秒级截断导致的早醒不会把同一拍点算两次。
+ *   长睡按 hopCap 分段：分段醒只重查表（6486/999）、不出列表也不计刷新次数，醒来按最新日帧重算下一拍。
  *
  * 协议族（NRequestIdV2 实证，均走 net.sendPBV2 新 PB 链路，ret.data 已是解码对象）：
  *   6473 ESCORT_TRUCK_LOOT_TRUCK_VIEW_OPEN {funcType, localServerDisable:1} → {funcType, lootNum, lootTruckViewList:[LootTruckView]}；
@@ -130,52 +133,52 @@ const cfg = {
 };
 
 /**
- * 刷新调度：静态时刻表（24 格 × 占比权重 × cap 分配）。
- *   把游戏日（以 daily.refreshMs 为服务器 0 点锚定）切成 24 个等长格，每格一个刷新次数占比；
- *   cap 按占比分到各格（最大余数法，保证 Σ=cap），格内间隔 = 1h / 该格次数，格点绝对时刻 = 格起点 + k×间隔。
- *   格等长（各 1h）⇒「次数占比」与「密度占比」等价，cap 直接等于一天的计划刷新总数：调大整体变密、调小整体变疏，无地板吞预算。
- *   面板只暴露「时段模板（三档内置）+ 今日刷新上限」，占比表内置防误调。
- * @type {{capDefault:number, slotMs:number, hopCap:number, presetDefault:string}}
+ * 扫描时段调度常量。
+ *   游戏日仍以 daily.refreshMs 回推 24h 为 0 点；时段表用的是「日内的秒偏移」，与日帧无关。
+ * @type {{dayMs:number, minIv:number, hopCap:number}}
  */
-export const REFRESH = {
-  capDefault: 300, // 今日刷新上限默认值（面板可改）
-  slotMs: 3600000, // 一格 = 1 小时
-  hopCap: 1000 * 60 * 10, // 长睡分段上限：分段醒只重查表（cycleRun 据 plannedPointMs 判别，不消耗 cap），兼防刷新点被推正后睡过头
-  presetDefault: 'normal',
+export const SCHED = {
+  dayMs: 86400000,
+  // 扫描间隔下限（秒）：必须 > 6474 的重随机节流 reloadGap(3s)。doScan 每拍先等 6486+999 两个往返、
+  // lastReloadAt 又记在 6474 应答返回之后，间隔与 reloadGap 同值时两拍判据差恒 < reloadGap → 每拍都被
+  // 自身节流吞掉、名义 3s 实际退化为 6s（隔拍成功）。抬到 4s 留 1s 往返余量，保证每拍都放行。
+  minIv: 4,
+  hopCap: 1000 * 60 * 10, // 长睡分段上限：分段醒只重查表（cycleRun 据 plannedPointMs 判别），兼防刷新点被推正后睡过头
 };
 
 /**
- * 三档内置时段模板：数组下标即游戏日第几小时（0 = 00:00–00:59…），值为该格的刷新次数占比（相对量纲，无需归一）。
- *   热点（00:10–02:00 玩家集中发车）最密、白天居中、深夜最稀；「省心」把 20 点后压到 0（该档当晚不刷，睡到次日）。
- * @type {Object<string, number[]>}
+ * 内置推荐时段（「默认」策略；没有模板档位概念，就这一套）。
+ *   凌晨 0 点整段高频（4s = minIv，留出 6474 往返余量）捕首班车，随后按发车密度分档：深夜 30s、早晚高峰 5s、平峰 10~15s。
+ *   覆盖全天 00:00–24:00 无缝：末段写成 end:'00:00'（跨午夜语义），展开后止于 86400s。
+ * @type {Array<{start:string, end:string, iv:number}>}
  */
-export const REFRESH_PRESETS = {
-  /** 密集：全天都盯，深夜也不归零 */
-  dense: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+export const DEFAULT_SCAN_SEGS = [
+  { start: '00:00', end: '00:30', iv: 4 },
+  { start: '00:30', end: '03:00', iv: 5 },
+  { start: '03:00', end: '07:00', iv: 30 },
+  { start: '07:00', end: '09:00', iv: 5 },
+  { start: '09:00', end: '11:00', iv: 15 },
+  { start: '11:00', end: '14:00', iv: 5 },
+  { start: '14:00', end: '17:00', iv: 15 },
+  { start: '17:00', end: '20:00', iv: 10 },
+  { start: '20:00', end: '00:00', iv: 15 },
+];
 
-  /** 正常（默认）：热点密·白天中·深夜稀 */
-  normal: [9, 9, 1, 1, 1, 1, 1, 1, 4, 4, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1],
-
-  /** 省心：只盯热点与上午，20 点后不刷（Σ=54） */
-  calm: [6, 6, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0],
-};
-
-/** 模板档位的面板文案（值 = select 选项 label） */
-const PRESET_LABELS = {
-  dense: '密集（全天高频，深夜也刷）',
-  normal: '正常（热点密·白天中·深夜稀）',
-  calm: '省心（只盯热点与上午，20 点后不刷）',
-};
-
-/** @type {number} 今日刷新次数上限（configure 从面板写入，<=0 回退默认） */
-var refreshCap = REFRESH.capDefault;
-/** @type {string} 当前时段模板档位 */
-var refreshPreset = REFRESH.presetDefault;
-/** @type {number[]} 当前生效的 24 格刷新次数分配（configure 按 cap × 占比重算，Σ=cap） */
-var slotCounts = allocateSlots(REFRESH_PRESETS[REFRESH.presetDefault], REFRESH.capDefault);
 /**
- * @type {number} 本轮排程要打的格点（绝对时刻 ms，由 planNextRefresh 写入；0 = 非格点出口或人工/推送 kick）。
- *   cycleRun 靠它判别「grid-hop 分段醒」：分段醒只重查表（6486/999），不打列表——分段是防睡错日界的保险，不该是配额消费者。
+ * @type {{mode:string, fixedIv:number, segs:Array<{start:string,end:string,iv:number}>}}
+ *   面板配置（configure 从 toModuleCfg 写入）；mode = default | fixed | custom。
+ */
+var scanCfg = sanitizeScan(null);
+/** @type {Array<{s:number, e:number, iv:number}>} 当日秒偏移的展开区间（跨午夜已拆成两段，configure 重算） */
+var scanSegs = expandScanSegs(effectiveScanSegs(scanCfg));
+/**
+ * @type {number} 最近一次真正出列表所消费的拍点（绝对时刻 ms；0 = 尚未消费）。
+ *   服务器时钟是秒级截断，早醒时 nextScanTickAbs 可能再次命中同一拍点——以它为下限保证「同一拍点至多消费一次」。
+ */
+var lastPointMs = 0;
+/**
+ * @type {number} 本轮排程要打的拍点（绝对时刻 ms，由 planNextRefresh 写入；0 = 非拍点出口或人工/推送 kick）。
+ *   cycleRun 靠它判别「tick-hop 分段醒」：分段醒只重查表（6486/999），不打列表——分段是防睡错日界的保险，不该是刷新次数消费者。
  */
 var plannedPointMs = 0;
 
@@ -236,7 +239,7 @@ var blocked = { day: '', trucks: [] };
 
 /**
  * 当日计数快照（跨日归零，落 storage.data）：
- * refreshUsed=今日已刷列表次数（对 refreshCap）；tried/win/fail=真发 6476 且拿到 isWin 的战斗尝试/胜/负；rejected=被服务器硬拒（未打）。
+ * refreshUsed=今日已刷列表次数（面板计数，不再有上限）；tried/win/fail=真发 6476 且拿到 isWin 的战斗尝试/胜/负；rejected=被服务器硬拒（未打）。
  * @type {{day:string, refreshUsed:number, tried:number, win:number, fail:number, rejected:number}}
  */
 var stats = { day: '', refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
@@ -293,21 +296,13 @@ function configure(partial) {
   ratio.counter = rc > 0 ? rc : RATIO_DEFAULT.counter;
   ratio.same = rms > 0 ? rms : RATIO_DEFAULT.same;
   ratio.countered = rr > 0 ? rr : RATIO_DEFAULT.countered;
-  // 今日刷新上限 + 时段模板：面板可调（非数/非法档回退默认）；cap 按模板占比分到 24 格，直接决定各格间隔
-  var nextCap = Math.max(
-    1,
-    Math.floor(Number(partial && partial.refreshCap) || REFRESH.capDefault),
-  );
-  var nextPreset = REFRESH_PRESETS[partial && partial.refreshPreset]
-    ? partial.refreshPreset
-    : REFRESH.presetDefault;
-  if (nextCap !== refreshCap || nextPreset !== refreshPreset) {
-    refreshCap = nextCap;
-    refreshPreset = nextPreset;
-    slotCounts = allocateSlots(REFRESH_PRESETS[refreshPreset], refreshCap);
-    // 时刻表变了：kick 立即跑一轮落到新表（睡眠中被打断、在飞时合并为 pending，本轮尾返 0 补扫）；
-    // 格点仍幂等——nextGridPointAbs 只取领先 reloadGap 的未来格点、不回填已错过点，故这次即时刷至多多一次往返，
-    // 由 refreshUsed≥cap 总闸封顶（改 cap/模板是人工动作，一天数次量级，不为其加特判）。
+  // 扫描时段表：面板可调（非法值在 sanitizeScan 里收敛）；表变了立即 kick 一轮落到新节奏。
+  //   拍点仍幂等——nextScanTickAbs 只取未来拍点、不回填已错过的点，故这次即时刷至多多一次往返。
+  var nextScan = sanitizeScan(partial && partial.scan);
+  if (safeStringify(nextScan) !== safeStringify(scanCfg)) {
+    scanCfg = nextScan;
+    scanSegs = expandScanSegs(effectiveScanSegs(scanCfg));
+    lastPointMs = 0; // 新表重开相位：旧拍点不再作为下限
     if (aliveFn()) kickNow();
   }
   rankMap = new Map();
@@ -916,8 +911,8 @@ async function lootFlow(cand) {
 /**
  * 刷一轮：同步配额 → 配额闸门 → 拉列表（首发 6473/后续 6474，reloadGap 节流）→ 过滤可打候选（命中勾选物品 + 通过校验 + 未被拒拉黑）
  *   → 按优先级升序排 → 整批替换 queue → 交消费。永不 reject。
- * @param {boolean} [resyncOnly] grid-hop 分段醒口径：只做重查表（6486 同步配额/刷新点 + 999 我方快照）就返回，
- *   不出列表请求、不推 refreshUsed（分段是防睡错日界的保险，不是配额消费者）
+ * @param {boolean} [resyncOnly] tick-hop 分段醒口径：只做重查表（6486 同步配额/刷新点 + 999 我方快照）就返回，
+ *   不出列表请求、不推 refreshUsed（分段是防睡错日界的保险，不是刷新次数消费者）
  * @returns {Promise<void>}
  */
 async function doScan(resyncOnly) {
@@ -927,10 +922,10 @@ async function doScan(resyncOnly) {
     if (threatOn) await probeSelf(); // 解耦：每轮一进来先探我方快照（不依赖配额/新列表），保证面板展示与后续判定都有数据
     if (resyncOnly) {
       log.debug(
-        'grid-hop wake: table re-synced, list reload skipped (point in %ds).',
+        'tick-hop wake: table re-synced, list reload skipped (point in %ds).',
         Math.round((plannedPointMs - serverNowMs()) / 1000),
       );
-      return; // 分段醒：刷新点可能已被推正，planNextRefresh 会按新日帧重算格点
+      return; // 分段醒：刷新点可能已被推正，planNextRefresh 会按新日帧重算拍点
     }
     if (daily.maxDaily <= 0) {
       log.warn('escort_truck_func_type row unavailable, skip scan.');
@@ -1110,110 +1105,224 @@ function serverNowMs() {
 }
 
 /**
- * 本游戏日的 0 点绝对时刻（ms）：以 daily.refreshMs（下一个刷新点）回推 24h。
- * 刷新点尚未被 6486/21551 推正（已过期）时向后滚整日，保证 dayStart ≤ now < dayStart+24h——纯服务器时钟口径，不受浏览器时区干扰。
- * @param {number} nowMs
+ * 本游戏日的 0 点绝对时刻（ms）：服务器本地墙钟 0 点（UTC 16:00 日界，口径见 gameData.serverDayStartMs），
+ * 由服务器钟直接换算——不依赖 daily.refreshMs 是否已同步。旧实现以刷新点回推 24h，未同步（refreshMs=0）
+ * 时会退化成 UTC 日界，面板时间条游标整体偏 8 小时（实测白线 18:52 vs 本地 02:52）。
+ * @param {number} nowMs 服务器钟绝对 ms
+ * @returns {number} 绝对 ms；时钟不可用（0）返回 0
+ */
+export function dayStartMs(nowMs) {
+  return gameData.serverDayStartMs(nowMs);
+}
+
+// ── 扫描时段表：解析 / 展开 / 择拍（纯函数，单测直驱）────────────────────
+/**
+ * HH:MM → 当日秒偏移；非法返回 null（格式/越界都算非法，宁可丢行也不猜）。
+ * @param {*} v 形如 '08:30'
+ * @returns {number|null}
+ */
+function hmToSec(v) {
+  var m = /^(\d{1,2}):(\d{2})$/.exec(String(v == null ? '' : v).trim());
+  if (!m) return null;
+  var h = parseInt(m[1], 10);
+  var mi = parseInt(m[2], 10);
+  if (!isFinite(h) || !isFinite(mi) || h > 23 || mi > 59) return null;
+  return h * 3600 + mi * 60;
+}
+
+/**
+ * 秒偏移 → HH:MM（取模 24h，跨午夜端显示成次日钟点）。
+ * @param {number} sec
+ * @returns {string}
+ */
+function secToHM(sec) {
+  var s = ((Math.round(sec) % 86400) + 86400) % 86400;
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+}
+
+/**
+ * 间隔钳制：非法/<=0 取兜底，随后抬到 SCHED.minIv 下限。
+ * @param {*} v
+ * @param {number} dflt
  * @returns {number}
  */
-function dayStartMs(nowMs) {
-  var d = daily.refreshMs - 86400000;
-  while (d + 86400000 <= nowMs) d += 86400000;
-  return d;
-}
-
-/** 当前时刻落在第几格（-1 = 尚未同步到刷新点） */
-function curSlotOf(nowMs) {
-  return daily.refreshMs ? Math.floor((nowMs - dayStartMs(nowMs)) / REFRESH.slotMs) : -1;
+function clampIv(v, dflt) {
+  var n = Math.floor(Number(v));
+  if (!isFinite(n) || n <= 0) n = dflt;
+  return Math.max(SCHED.minIv, n);
 }
 
 /**
- * 把 cap 按 24 格占比分配为整数次数（最大余数法）：先按比例取整，剩下名额按小数部分降序补齐（同分按格序）。
- * 保证 Σ = cap，且不因逐项 floor 把小占比格整天吐掉。占比全 0 / cap<=0 → 全 0（当天不排刷新）。
- * @param {number[]} weights 24 格占比（相对量纲）
- * @param {number} cap 今日刷新总数
- * @returns {number[]} 24 格各自的刷新次数
+ * 面板扫描配置 → 运行时口径（纯函数）：模式收敛、间隔钳制、自定义行剔除非法时刻并限量。
+ * @param {object|null} raw {mode, fixedIv, segs}
+ * @returns {{mode:string, fixedIv:number, segs:Array<{start:string,end:string,iv:number}>}}
  */
-export function allocateSlots(weights, cap) {
-  var ws = [],
-    sum = 0,
-    i;
-  for (i = 0; i < 24; i++) {
-    var w = Math.max(0, Number(weights[i]) || 0);
-    ws.push(w);
-    sum += w;
-  }
-  if (sum <= 0 || cap <= 0) return new Array(24).fill(0);
-  var counts = [],
-    fracs = [],
-    used = 0;
-  for (i = 0; i < 24; i++) {
-    var exact = (cap * ws[i]) / sum,
-      n = Math.floor(exact);
-    counts.push(n);
-    fracs.push({ slot: i, frac: exact - n });
-    used += n;
-  }
-  fracs.sort(function (a, b) {
-    return b.frac - a.frac || a.slot - b.slot;
+export function sanitizeScan(raw) {
+  var r = raw && typeof raw === 'object' ? raw : {};
+  var mode = r.mode === 'fixed' || r.mode === 'custom' ? r.mode : 'default';
+  var segs = [];
+  (Array.isArray(r.segs) ? r.segs : []).slice(0, 24).forEach(function (row) {
+    var start = hmToSec(row && row.start);
+    var end = hmToSec(row && row.end);
+    if (start == null || end == null) return;
+    segs.push({ start: secToHM(start), end: secToHM(end), iv: clampIv(row.iv, 60) });
   });
-  // 余数 = Σfrac且每项 <1 → 正小数的个数必 >= 余数，逐个 +1 即可补齐（最多 23 轮）
-  for (var k = 0; k < 24 && used < cap; k++) {
-    if (fracs[k].frac <= 0) break;
-    counts[fracs[k].slot]++;
-    used++;
-  }
-  return counts;
+  return {
+    mode: mode,
+    fixedIv: clampIv(r.fixedIv, 30),
+    segs: segs,
+  };
 }
 
 /**
- * 下一格点（纯函数，单测直驱）：本格内取第一个「领先 nowMs 至少 minLeadMs」的点（k = ceil((nowMs+minLeadMs-格起点)/格内间隔)），
- * 本格点位已走完就顺延到后面第一个有配额的格——错过的格点不补刷，天然实现「已流逝时间扣掉对应次数」。
- * 格边界安全：上一格末点（3600-step）距下一格首点恰为一个格内间隔，不会扎堆。找不到返回 null。
- *
- * minLeadMs 是本格的回归红线（历史事故：cap=5000 在一个游戏日 14 小时就烧光）：格点数学用 serverNowMs()（秒级截断、与本地
- * 时钟两套口径），休眠却走本地 setTimeout → 唤醒常落在格点前零点几秒。若只取「不早于 now」的点，本轮 doScan/consume 结束后
- * ceil 会**重新命中同一个格点**、delay 落到亚秒级，再被抬到 reloadGap 地板 → 3s 后又打一次真实列表往返；而地板值恰等于
- * doScan 的同名节流闸门（3000ms），补刷刚好越过闸门照计 refreshUsed → 一个格点吃两次配额（实测 1.34~1.71 次/格点）。
- * 要求落点领先 now 一个 reloadGap 后，同一格点不可能被命中两次，进度严格单调；step < reloadGap 的极端密格改为「跳点欠耗」
- * （略少于计划），而不是贴地板超支——cap 再大也不会失控。
- * @param {number} nowMs 当前时刻（与 dayStart 同一时钟口径）
- * @param {number[]} counts 24 格刷新次数（allocateSlots 产物）
- * @param {number} dayStart 本游戏日 0 点绝对时刻（ms）
- * @param {number} minLeadMs 落点须领先 nowMs 的最小毫秒数（调用方传 cfg.reloadGap；0 = 退化为旧口径，仅供对照）
- * @returns {number|null} 下一个格点（绝对 ms）；今日格点走完返回 null
+ * 三种策略 → 生效时段表（未展开的分钟级区间）。
+ *   默认 = 内置推荐；全天固定 = 全天一段；自定义 = 面板行。
+ *   自定义开始=结束视为全天，起>止视为跨午夜。
+ * @param {object} scan sanitizeScan 产物
+ * @returns {Array<{start:string, end:string, iv:number}>}
  */
-export function nextGridPointAbs(nowMs, counts, dayStart, minLeadMs) {
-  var probe = nowMs + Math.max(0, minLeadMs | 0); // 探测时刻带领先量：杜绝同格点二次命中
-  for (var i = 0; i < 24; i++) {
-    var n = counts[i] | 0;
-    if (n <= 0) continue; // 0 占比格：整小时不刷
-    var start = dayStart + i * REFRESH.slotMs,
-      step = REFRESH.slotMs / n;
-    var k = Math.ceil((probe - start) / step);
-    if (k < 0) k = 0; // 尚未开始的格：取其首点
-    if (k >= n) continue; // 本格点位已全部走过：顺延
-    return start + k * step;
+export function effectiveScanSegs(scan) {
+  var cfgScan = sanitizeScan(scan);
+  if (cfgScan.mode === 'default')
+    return DEFAULT_SCAN_SEGS.map(function (r) {
+      return { start: r.start, end: r.end, iv: r.iv };
+    });
+  if (cfgScan.mode === 'fixed') return [{ start: '00:00', end: '00:00', iv: cfgScan.fixedIv }];
+  return cfgScan.segs.length
+    ? cfgScan.segs.map(function (r) {
+        return { start: r.start, end: r.end, iv: r.iv };
+      })
+    : [];
+}
+
+/**
+ * 重叠归一（纯函数）：同一时刻被多行覆盖时取其中最细（最小）的间隔，切成不重叠区段。
+ *   expandScanSegs 末尾套一层，保证 segAt（面板展示/决策日志）与 nextScanTickAbs（拍点）同源：
+ *   重叠行若只按「取排序后第一段」展示，实际拍点是各段并集、密度高于面板声明值；
+ *   旧「刷新上限」护栏移除后唯一刹车就是 reloadGap 节流，不能依赖重叠行自行保守。
+ * @param {Array<{s:number, e:number, iv:number}>} segs 已展开并排序的时段表
+ * @returns {Array<{s:number, e:number, iv:number}>} 不重叠且按起点排序的时段表
+ */
+export function normalizeScanSegs(segs) {
+  if (!Array.isArray(segs) || segs.length < 2) return Array.isArray(segs) ? segs : [];
+  var bounds = [];
+  segs.forEach(function (x) {
+    bounds.push(x.s, x.e);
+  });
+  bounds = bounds
+    .filter(function (v, i, arr) {
+      return arr.indexOf(v) === i;
+    })
+    .sort(function (a, b) {
+      return a - b;
+    });
+  var out = [];
+  for (var i = 0; i < bounds.length - 1; i++) {
+    var mid = (bounds[i] + bounds[i + 1]) / 2;
+    var iv = 0;
+    for (var j = 0; j < segs.length; j++) {
+      if (mid >= segs[j].s && mid < segs[j].e && (!iv || segs[j].iv < iv)) iv = segs[j].iv;
+    }
+    if (!iv) continue; // 空档（无任何段覆盖的边界区间）不产出
+    var prev = out[out.length - 1];
+    if (prev && prev.e === bounds[i] && prev.iv === iv) prev.e = bounds[i + 1];
+    else out.push({ s: bounds[i], e: bounds[i + 1], iv: iv });
+  }
+  return out;
+}
+
+/**
+ * 时段表 → 当日 [0,86400) 秒偏移区间：跨午夜拆两段，起=止视为全天，非法行丢弃；按起点排序，重叠已归一。
+ * @param {Array<{start:string, end:string, iv:number}>} segs
+ * @returns {Array<{s:number, e:number, iv:number}>}
+ */
+export function expandScanSegs(segs) {
+  var out = [];
+  (Array.isArray(segs) ? segs : []).forEach(function (r) {
+    var s = hmToSec(r && r.start);
+    var e = hmToSec(r && r.end);
+    if (s == null || e == null) return;
+    var eAbs = e;
+    if (eAbs === s)
+      eAbs = s + 86400; // 起=止 = 全天
+    else if (eAbs < s) eAbs += 86400; // 跨午夜
+    var iv = clampIv(r.iv, 60);
+    if (s < 86400 && eAbs > s) out.push({ s: s, e: Math.min(eAbs, 86400), iv: iv });
+    if (eAbs > 86400) out.push({ s: 0, e: eAbs - 86400, iv: iv });
+  });
+  return normalizeScanSegs(
+    out
+      .filter(function (x) {
+        return x.e > x.s;
+      })
+      .sort(function (a, b) {
+        return a.s - b.s;
+      }),
+  );
+}
+
+/**
+ * 当前时刻落在哪一段（当日秒偏移；展开表已归一，不重叠）。
+ * @param {Array<{s:number, e:number, iv:number}>} segs 展开后的时段表
+ * @param {number} sec 当日秒偏移
+ * @returns {{s:number, e:number, iv:number}|null}
+ */
+export function segAt(segs, sec) {
+  if (!Array.isArray(segs)) return null;
+  for (var i = 0; i < segs.length; i++) {
+    if (sec >= segs[i].s && sec < segs[i].e) return segs[i];
   }
   return null;
 }
 
 /**
- * 择时下拍（纯函数，单测直驱）：把四道闸门 + 格点夹取收在一处，便于离线断言。
- *   ① 成功配额耗尽 → 睡到服务器刷新点(+缓冲)；② 实际往返次数触 cap → 防失控，睡到下一刷新点；
- *   ③ 未同步到刷新点 → 退化 activeRefresh；④ 今日格点走完（占比全 0 或已过完）→ 睡到日界；
- *   ⑤ 正常格点：delay = 格点 - now；超过 hopCap 则夹成 hopCap 分段（reason=grid-hop，point 仍返回原格点）。
- * 出口 delay 恒 >0（cycle 对 delay<=0 会立即再跑，变成不计数但持续发包的空转）；grid 出口天然 >= 领先量，
- *   所以这里只兜一个 1ms 下限作异常路护栏，**不是** reloadGap 地板（地板与 doScan 节流闸门同值会把同一格点的
- *   二次往返放进来，双倍吃掉 cap——见 nextGridPointAbs 注释）。
- * @param {number} nowMs 当前时刻（与 dayStart 同一口径，运行时传 serverNowMs()）
- * @param {number[]} counts 24 格刷新次数（allocateSlots 产物）
- * @param {number} dayStart 本游戏日 0 点（ms）
- * @param {{refreshUsed:number, cap:number, maxDaily:number, dailyLeft:number, refreshMs:number, activeRefresh:number, idleRefresh:number, flipBuffer:number}} st 运行时状态快照
- * @param {number} leadMs 格点领先量（运行时传 cfg.reloadGap；缺省也取 cfg.reloadGap——漏传不得静默退化为旧口径）
- * @returns {{delay:number, reason:string, point:number}} point = 本轮排程要打的格点（绝对 ms）；非格点出口为 0
+ * 下一拍（纯函数，单测直驱）：拍点锚定在段起点（起点 + k×间隔，k≥1），因此跨入新时段会从新段起点重新计时。
+ *   依次扫描当日与次日的展开区间，取所有「严格晚于 max(nowMs, lastPointMs)」的候选拍点里最早的一个；
+ *   段内剩余不足一拍就由下一段的首拍接上，未覆盖时间与错过的拍点都不补。找不到（表为空）返回 null。
+ * @param {number} nowMs 当前服务器时刻（绝对 ms）
+ * @param {Array<{s:number, e:number, iv:number}>} segs expandScanSegs 产物
+ * @param {number} dayStart 本游戏日 0 点绝对时刻（ms）
+ * @param {number} [lastPointMs] 最近一次已消费的拍点（防止秒级时钟早醒重命中同一点）
+ * @returns {number|null}
  */
-export function planRefresh(nowMs, counts, dayStart, st, leadMs) {
-  var lead = leadMs == null ? cfg.reloadGap : leadMs; // 领先量是择点的不变量，缺省即安全口径（lead=0 会让 ceil 重命中同一格点）
+export function nextScanTickAbs(nowMs, segs, dayStart, lastPointMs) {
+  if (!Array.isArray(segs) || !segs.length) return null;
+  var floorMs = Math.max(nowMs, Number(lastPointMs) || 0);
+  var best = null;
+  for (var i = 0; i < segs.length; i++) {
+    var sg = segs[i];
+    var ivMs = sg.iv * 1000;
+    for (var day = 0; day < 2; day++) {
+      var start = dayStart + day * SCHED.dayMs + sg.s * 1000;
+      var end = start + (sg.e - sg.s) * 1000;
+      if (end <= floorMs) continue; // 整段已过（含次日兜底）
+      var k = Math.floor((floorMs - start) / ivMs) + 1;
+      if (k < 1) k = 1;
+      var t = start + k * ivMs;
+      if (t < end && (best == null || t < best)) best = t;
+    }
+  }
+  return best;
+}
+
+/**
+ * 择时下拍（纯函数，单测直驱）：闸门 + 拍点夹取收在一处，便于离线断言。
+ *   ① 成功配额耗尽 → 睡到服务器刷新点(+缓冲)；② 未同步到刷新点 → 退化 activeRefresh；
+ *   ③ 时段表为空 → 睡到日界；④ 正常拍点：delay = 拍点 - now；超过 hopCap 则夹成 hopCap 分段
+ *   （reason=tick-hop，point 仍返回原拍点，醒来按最新日帧重算）。
+ * 出口 delay 恒 >0（cycle 对 delay<=0 会立即再跑，变成持续发包的空转）；不在出口处再抬 reloadGap 地板——
+ *   地板与 doScan 节流闸门同值，会把同一拍点的二次往返放进来；同一拍点只消费一次的保证在 nextScanTickAbs
+ *   的 lastPointMs 下限里。
+ * @param {number} nowMs 当前时刻（运行时传 serverNowMs()）
+ * @param {Array<{s:number, e:number, iv:number}>} segs 展开后的时段表
+ * @param {number} dayStart 本游戏日 0 点（ms）
+ * @param {{maxDaily:number, dailyLeft:number, refreshMs:number, activeRefresh:number, idleRefresh:number, flipBuffer:number}} st 运行时状态快照
+ * @param {number} [lastPointMs] 最近一次已消费的拍点
+ * @returns {{delay:number, reason:string, point:number}} point = 本轮排程要打的拍点（绝对 ms）；非拍点出口为 0
+ */
+export function planRefresh(nowMs, segs, dayStart, st, lastPointMs) {
   /** @type {function(number, string, number=): object} 统一兜底：delay 保证 >0，point 缺省 0（绝不用 |0 截：绝对 epoch 毫秒走 Int32 会回绕成分段醒错判） */
   function fin(delay, reason, point) {
     return { delay: delay > 0 ? delay : 1, reason: reason, point: point == null ? 0 : point };
@@ -1223,41 +1332,35 @@ export function planRefresh(nowMs, counts, dayStart, st, leadMs) {
     var ms = st.refreshMs - nowMs + st.flipBuffer;
     return fin(ms > 0 ? ms : st.idleRefresh, ms > 0 ? 'quota' : 'idle-fallback');
   }
-  if (st.refreshUsed >= st.cap) {
-    // ② 实际往返次数触顶（手动/异常放大兼底）
-    var m2 = st.refreshMs - nowMs;
-    return fin(m2 > 0 ? m2 : st.idleRefresh, m2 > 0 ? 'budget' : 'idle-fallback');
-  }
-  if (!st.refreshMs) return fin(st.activeRefresh, 'no-refresh-point'); // ③ 未同步到刷新点：时刻表无从对齐
-  var next = nextGridPointAbs(nowMs, counts, dayStart, lead);
+  if (!st.refreshMs) return fin(st.activeRefresh, 'no-refresh-point'); // ② 未同步到刷新点：日帧无从对齐
+  var next = nextScanTickAbs(nowMs, segs, dayStart, lastPointMs);
   if (next == null) {
-    // ④ 今日格点走完：睡到日界重开
+    // ③ 时段表为空（自定义未配置）：睡到日界，等面板改表后 kick
     var m3 = st.refreshMs - nowMs;
-    return fin(m3 > 0 ? m3 : st.idleRefresh, m3 > 0 ? 'day-done' : 'idle-fallback');
+    return fin(m3 > 0 ? m3 : st.idleRefresh, m3 > 0 ? 'no-scan' : 'idle-fallback');
   }
-  // ⑤ 格点就位；长睡按 hopCap 分段（醒来只重查表，不消耗配额，见 cycleRun 的分段醒判据）
+  // ④ 拍点就位；长睡按 hopCap 分段（醒来只重查表，不消耗刷新次数，见 cycleRun 的分段醒判据）
   var delay = next - nowMs;
-  if (delay > REFRESH.hopCap) return fin(REFRESH.hopCap, 'grid-hop', next);
-  return fin(delay, 'grid', next);
+  if (delay > SCHED.hopCap) return fin(SCHED.hopCap, 'tick-hop', next);
+  return fin(delay, 'tick', next);
 }
 
 /**
- * 下一轮刷新间隔：查静态时刻表取下一个格点（cap 定总量、模板定各小时占比，间隔与 cap 单调相关）。
+ * 下一轮刷新间隔：按时段表取下一拍（拍点锚定段起点，跨段即从新段起点重新计时）。
  *   闸门与夹取均在纯函数 planRefresh 里（单测直驱）；本函数只取数、记 plannedPointMs、输出一条决策日志。
- *   格点一律带 reloadGap 领先量（nextGridPointAbs），故此处不再需要「delay 不足就抬到 reloadGap」的地板。
- *   长睡按 hopCap 分段：分段醒只重查表（格点幂等、不补刷、不出列表），兼防 refreshMs 被推正后还睡在旧日帧上。
- * 长期运行排查：各出口收敛为一条 debug 决策日志，reason 定位闸门、slot/step 展示本格计划密度。
+ *   同一拍点只消费一次的保证在 nextScanTickAbs 的 lastPointMs 下限里，此处不再抬 reloadGap 地板。
+ *   长睡按 hopCap 分段：分段醒只重查表（拍点幂等、不补拍、不出列表），兼防 refreshMs 被推正后还睡在旧日帧上。
+ * 长期运行排查：各出口收敛为一条 debug 决策日志，reason 定位闸门、seg/iv 展示当前段节奏。
  * @returns {number} 毫秒
  */
 function planNextRefresh() {
   var nowMs = serverNowMs();
+  var dayStart = dayStartMs(nowMs);
   var p = planRefresh(
     nowMs,
-    slotCounts,
-    dayStartMs(nowMs),
+    scanSegs,
+    dayStart,
     {
-      refreshUsed: stats.refreshUsed,
-      cap: refreshCap,
       maxDaily: daily.maxDaily,
       dailyLeft: dailyLeft(),
       refreshMs: daily.refreshMs,
@@ -1265,34 +1368,35 @@ function planNextRefresh() {
       idleRefresh: cfg.idleRefresh,
       flipBuffer: cfg.flipBuffer,
     },
-    cfg.reloadGap,
+    lastPointMs,
   );
-  plannedPointMs = p.point; // 0 = 非格点出口；grid/grid-hop 记下本轮要打的格点，供 cycleRun 判别分段醒
-  var slot = curSlotOf(nowMs),
-    step = slot >= 0 && (slotCounts[slot] | 0) > 0 ? REFRESH.slotMs / (slotCounts[slot] | 0) : 0;
+  plannedPointMs = p.point; // 0 = 非拍点出口；tick/tick-hop 记下本轮要打的拍点，供 cycleRun 判别分段醒
+  var seg = segAt(scanSegs, (nowMs - dayStart) / 1000);
   log.debug(
-    'next refresh in %ds. reason=%s; slot=%d step=%ds; refreshUsed=%d/%d; dailyLeft=%d',
+    'next scan in %ds. reason=%s; seg=%s; iv=%ds; refreshUsed=%d; dailyLeft=%d',
     Math.round(p.delay / 1000),
     p.reason,
-    slot,
-    Math.round(step / 1000),
+    seg ? secToHM(seg.s) + '-' + secToHM(seg.e) : 'none',
+    seg ? seg.iv : 0,
     stats.refreshUsed,
-    refreshCap,
     dailyLeft(),
   );
   return p.delay;
 }
 
 /**
- * cycle 单轮：doScan → consume → 若期间攒下推触就立即补扫，否则按时刻表 planNextRefresh 择下拍。
+ * cycle 单轮：doScan → consume → 若期间攒下推触就立即补扫，否则按时段表 planNextRefresh 择下拍。
  * doScan/consume 内部已自吞异常；cycle 另兜一层 fallback(activeRefresh) 作为停摆护栏。
  * @returns {Promise<number>} 下拍 delay（毫秒）；0 = 立即再跑（alive=false 或 pending 补扫）。
  */
 async function cycleRun() {
-  // grid-hop 分段醒：还没到本轮排程的格点，就只重查表不出列表（否则 step > hopCap 的稀疏格每格点吃 2 次配额）。
+  // tick-hop 分段醒：还没到本轮排程的拍点，就只重查表不出列表（否则拍点间隔 > hopCap 的白天/深夜段每拍吃 2 次刷新次数）。
   //   consume 照旧跑，保住 lootFlow 返回 'notsent'（在途收手、留待下轮）那批候选的重试路径。
   var hopWake = plannedPointMs !== 0 && serverNowMs() + cfg.reloadGap < plannedPointMs;
+  var point = hopWake ? 0 : plannedPointMs;
   await doScan(hopWake);
+  // 真正出过列表的这一拍记账：即使本轮被 reloadGap 节流跳过，也把该拍点算“已消费”——宁可欠一拍，绝不粘在同一点重试。
+  if (point) lastPointMs = Math.max(lastPointMs, point);
   if (!aliveFn()) return 0;
   await consume();
   if (!aliveFn()) return 0;
@@ -1345,6 +1449,7 @@ function run(ctx) {
   ctxRef = ctx;
   listOpened = false;
   lastReloadAt = 0;
+  lastPointMs = 0;
   powerCache = 0;
   powerAge = 0;
   powerFp = '';
@@ -1358,7 +1463,7 @@ function run(ctx) {
 }
 
 /**
- * 立即唤醒一轮并保证这一轮一定出列表：清掉 plannedPointMs，使 cycleRun 不把这次当作 grid-hop 分段醒。
+ * 立即唤醒一轮并保证这一轮一定出列表：清掉 plannedPointMs，使 cycleRun 不把这次当作 tick-hop 分段醒。
  *   kick 的语义都是「人工改了表 / 推送说有新机会 / 冷启动」，落到分段醒判据上会被误判成"还没到点"而跳过列表，故必须先清标记。
  */
 function kickNow() {
@@ -1367,9 +1472,34 @@ function kickNow() {
 }
 
 /**
+ * 当前刷新频率（面板 text 字段）：当前所处时段的扫描间隔 + 频档（分界与面板热力条图例同源）。
+ *   时段分布/当前时刻由热力条表达，这里只给一个可直接读的秒数；空档/时钟不可用给直白说明。
+ * @returns {string}
+ */
+function scanRateText() {
+  var nowMs = serverNowMs();
+  if (!nowMs) return '未同步';
+  var dayStart = dayStartMs(nowMs);
+  var seg = segAt(scanSegs, (nowMs - dayStart) / 1000);
+  if (!seg) return '空档不扫描';
+  var label = seg.iv <= 5 ? '极高频' : seg.iv <= 12 ? '高频' : seg.iv <= 20 ? '中频' : '低频';
+  return '每 ' + seg.iv + 's（' + label + '）';
+}
+
+/**
+ * 今日计数（面板 text 字段）：`刷新次数 - 已拦截次数/每日上限`（一行紧凑）。
+ *   X=今日已刷新列表次数（本端计数）；Y=今日已拦截成功次数（服务器配额记账 lootNum，与「今日拦截」同源）；
+ *   Z=每日拦截上限（服务器配额，未同步给 —）。
+ * @returns {string}
+ */
+function scanCountText() {
+  return stats.refreshUsed + ' - ' + daily.used + '/' + (daily.maxDaily > 0 ? daily.maxDaily : '—');
+}
+
+/**
  * 向 reactor 注册本功能说明书：场景 Home/NWorldMap；6476 派兵出征 → offInCombat:true。
  *   面板两字段——目标物品 sortlist（勾选=参与、拖拽=优先级，checkable）+ 攻击部队 select(1-8)；
- *   刷新/间距/池为内置常量，funcType 恒 1 不进配置。
+ *   扫描节奏用复合字段 scansched（默认/全天固定/自定义时段），其余间隔/池为内置常量，funcType 恒 1 不进配置。
  */
 var presetOptions = [1, 2, 3, 4, 5, 6, 7, 8].map(function (i) {
   return { value: i, label: '预设部队 ' + i };
@@ -1393,8 +1523,26 @@ reactor.register({
     ratioCounter: RATIO_DEFAULT.counter,
     ratioSame: RATIO_DEFAULT.same,
     ratioCountered: RATIO_DEFAULT.countered,
-    refreshCap: REFRESH.capDefault,
-    refreshPreset: REFRESH.presetDefault,
+    scanMode: 'default',
+    scanFixedIv: 30,
+    scanSegs: DEFAULT_SCAN_SEGS.map(function (r) {
+      return { start: r.start, end: r.end, iv: r.iv };
+    }),
+  },
+  version: 4,
+  // v1（24 格 × 占比 × cap）→ v2（扫描时段表）：旧键直接丢弃，新表按默认推荐时段起。
+  // v2 → v3：全天固定取消静默时段概念，删 quiet* 残留键（读数已在 sanitizeScan 里忽略）。
+  // v3 → v4：克制三档战力比上限的默认值丢失（存档空串/0/负数）→ 回填 1.5 / 1.2 / 0.8。
+  migrate: function (c) {
+    delete c.refreshCap;
+    delete c.refreshPreset;
+    delete c.scanQuietOn;
+    delete c.scanQuietStart;
+    delete c.scanQuietEnd;
+    if (!(Number(c.ratioCounter) > 0)) c.ratioCounter = RATIO_DEFAULT.counter;
+    if (!(Number(c.ratioSame) > 0)) c.ratioSame = RATIO_DEFAULT.same;
+    if (!(Number(c.ratioCountered) > 0)) c.ratioCountered = RATIO_DEFAULT.countered;
+    return c;
   },
   fields: [
     {
@@ -1433,52 +1581,36 @@ reactor.register({
       },
     },
     {
-      key: 'refreshPreset',
-      type: 'select',
-      section: '刷新策略',
-      label: '时段模板',
-      options: Object.keys(REFRESH_PRESETS).map(function (k) {
-        return { value: k, label: PRESET_LABELS[k] };
-      }),
-      hint: '一天内哪些小时多刷（游戏日 24 格占比）；占比低的格自然变疏，归零格不刷',
-    },
-    {
-      key: 'refreshCap',
-      type: 'number',
-      section: '刷新策略',
-      label: '今日刷新上限',
-      min: 1,
-      step: 10,
-      hint: '一天计划刷卡车列表的总次数，按模板占比铺到 24 小时（越大越密）。收益瓶颈是服务器每日可掠夺上限（个位数），调上千基本空转。',
-    },
-    {
-      key: 'refreshState',
-      label: '今日刷新 / 今日攻击',
-      section: '刷新策略',
-      type: 'text',
-      multiline: true,
-      inline: true,
-      get: function () {
-        var slot = curSlotOf(serverNowMs()),
-          n = slot >= 0 ? slotCounts[slot] | 0 : 0;
-        var per = slot < 0 ? '—' : n > 0 ? Math.round(REFRESH.slotMs / n / 1000) + 's' : '不刷'; // — = 尚未同步到刷新点，时刻表无从对齐
-        return (
-          '刷新 ' +
-          stats.refreshUsed +
-          '/' +
-          refreshCap +
-          ' · 本小时间隔 ' +
-          per +
-          '\n尝试 ' +
-          stats.tried +
-          ' · 胜 ' +
-          stats.win +
-          ' · 负 ' +
-          stats.fail +
-          ' · 拒 ' +
-          stats.rejected
-        );
+      key: 'scanMode',
+      type: 'scansched',
+      section: '扫描节奏',
+      label: '扫描时段',
+      // 时间条数据源：与调度同源的展开段表 + 服务器本地墙钟的当日秒偏移（游标基准）。
+      // nowSec 经 dayStartMs 由服务器钟直算，不依赖 daily.refreshMs 是否已同步（否则未同步时会退化成
+      // UTC 日界、游标偏 8 小时）；时钟不可用给 null，面板不画游标。
+      // atMs 是本次渲染时刻的本地钟 Date.now()：mountTrackTicker 按 Date.now() 差值推进游标。
+      track: function () {
+        var nowMs = serverNowMs();
+        return {
+          segs: scanSegs,
+          nowSec: nowMs ? (nowMs - dayStartMs(nowMs)) / 1000 : null,
+          atMs: Date.now(),
+        };
       },
+    },
+    {
+      key: 'refreshRate',
+      label: '当前刷新频率',
+      section: '扫描节奏',
+      type: 'text',
+      get: scanRateText,
+    },
+    {
+      key: 'dailyCount',
+      label: '今日计数',
+      section: '扫描节奏',
+      type: 'text',
+      get: scanCountText,
     },
     {
       key: 'threat',
@@ -1559,8 +1691,11 @@ reactor.register({
       ratioCounter: Number(c.ratioCounter) || RATIO_DEFAULT.counter,
       ratioSame: Number(c.ratioSame) || RATIO_DEFAULT.same,
       ratioCountered: Number(c.ratioCountered) || RATIO_DEFAULT.countered,
-      refreshCap: Number(c.refreshCap) || REFRESH.capDefault,
-      refreshPreset: REFRESH_PRESETS[c.refreshPreset] ? c.refreshPreset : REFRESH.presetDefault,
+      scan: {
+        mode: c.scanMode,
+        fixedIv: c.scanFixedIv,
+        segs: Array.isArray(c.scanSegs) ? c.scanSegs : [],
+      },
     };
   },
   install: install,

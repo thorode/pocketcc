@@ -71,6 +71,8 @@ const {
   prunePendingByExit,
   prunePendingConfirmed,
   estimateGold,
+  hospitalGoldCost,
+  parseHospitalPrice,
   parseRepairCost,
   parseResourceShort,
   affordableUnits,
@@ -649,6 +651,7 @@ function snapOf(over) {
       goldCap: 0,
       goldBudgetKnown: true,
       ratePerMin: 2,
+      hospitalPrice: { a: 2, b: 2, c: 2 },
       speedItem: null,
       mcfg: normalize({}),
       avaMode: null,
@@ -736,7 +739,7 @@ test('planBase speed 钻石（同档一致）：一笔 151 全量，估价扣预
   assert.ok(goldPlannedFor(actions, false));
 });
 
-test('planBase speed 钻石余额不足 → 记 reason 不发包；rate 不可用同理', () => {
+test('planBase speed 钻石余额不足 → 记 reason 不发包；医院价目不可用同理', () => {
   const snap = snapOf({
     gold: 1,
     baseRepair: [{ id: '1', arm: 'land', tier: 'normal', left: 600 }],
@@ -758,7 +761,7 @@ test('planBase speed 钻石余额不足 → 记 reason 不发包；rate 不可�
   planBase(
     snapOf({
       gold: 999,
-      ratePerMin: 0,
+      hospitalPrice: null,
       baseRepair: [{ id: '1', arm: 'land', tier: 'normal', left: 60 }],
     }),
     normalize({ repairBase: { 1: 3, 2: 0, 3: 3, 4: 0, 5: 3, 6: 0 } }),
@@ -1230,12 +1233,39 @@ test('avaEntries（录制形态）：state 分集、orderId="0" 空槽跳过；�
   assert.equal(sumLeft(avaEntries(AVA_LIST_REC, 0, unitOf).repairing), 0);
 });
 
-test('estimateAvaGold：基价 ceil(秒/60×rate) × 倍率后 floor、至少 1；rate 不可用回 0；倍率非法按 1', () => {
-  assert.equal(estimateAvaGold(3600, 2, 3), 360);
-  assert.equal(estimateAvaGold(90, 2, 1.5), Math.max(1, Math.floor(Math.ceil(1.5 * 2) * 1.5)));
-  assert.equal(estimateAvaGold(3600, 0, 3), 0);
-  assert.equal(estimateAvaGold(3600, 2, 0), 120);
-  assert.equal(estimateAvaGold(0, 2, 3), 0);
+test('parseHospitalPrice：DATACONFIG 5031 `A|B|C` 拆分，缺段补 0；空/不可解回 null', () => {
+  assert.deepEqual(parseHospitalPrice('1|2|3'), { a: 1, b: 2, c: 3 });
+  assert.deepEqual(parseHospitalPrice('5'), { a: 5, b: 0, c: 0 });
+  assert.deepEqual(parseHospitalPrice('2|2|2'), { a: 2, b: 2, c: 2 });
+  assert.equal(parseHospitalPrice(''), null);
+  assert.equal(parseHospitalPrice(null), null);
+  assert.equal(parseHospitalPrice(undefined), null);
+});
+
+test('hospitalGoldCost：源码 getCDGold 医院口径——本地/跨服阶梯价封顶 1000、无双线性 p·C 不封顶；价目缺失回 0', () => {
+  // 阶梯（a=1,b=2,c=3）：p<60 → p·A；60≤p<1440 → 60A+(p-60)B；p≥1440 → 60A+1380B+(p-1440)C
+  assert.equal(hospitalGoldCost(1800, { a: 1, b: 2, c: 3 }, false), 30); // p=30 → 30×1
+  assert.equal(hospitalGoldCost(7200, { a: 1, b: 2, c: 3 }, false), 180); // p=120 → 60+60×2
+  assert.equal(hospitalGoldCost(180000, { a: 1, b: 2, c: 3 }, false), 1000); // p=3000 阶梯 7500 → 封顶 1000
+  // 同系数 a=b=c → 阶梯塌缩为线性（与旧 estimateGold(·,2) 等价，向后兼容小样本）
+  assert.equal(hospitalGoldCost(120, { a: 2, b: 2, c: 2 }, false), 4); // p=2 → 4
+  assert.equal(hospitalGoldCost(600, { a: 2, b: 2, c: 2 }, false), 20); // p=10 → 20
+  // 无双线性 p·C、不封顶
+  assert.equal(hospitalGoldCost(3600, { c: 5 }, true), 300); // p=60×5
+  assert.equal(hospitalGoldCost(180000, { c: 5 }, true), 15000); // 不封顶
+  // fail-closed：价目 null / 三系数全 0 / leftSec≤0 → 0
+  assert.equal(hospitalGoldCost(3600, null, false), 0);
+  assert.equal(hospitalGoldCost(3600, { a: 0, b: 0, c: 0 }, true), 0);
+  assert.equal(hospitalGoldCost(0, { a: 2, b: 2, c: 2 }, false), 0);
+});
+
+test('estimateAvaGold：医院线性基价 p·C × 倍率后 floor、至少 1；价目不可解回 0；倍率非法按 1', () => {
+  assert.equal(estimateAvaGold(3600, { c: 2 }, 3), 360); // ceil(60×2)=120×3
+  assert.equal(estimateAvaGold(90, { c: 2 }, 1.5), Math.max(1, Math.floor(Math.ceil(1.5 * 2) * 1.5)));
+  assert.equal(estimateAvaGold(3600, { c: 0 }, 3), 0);
+  assert.equal(estimateAvaGold(3600, { c: 2 }, 0), 120); // 倍率≤0 按 1
+  assert.equal(estimateAvaGold(0, { c: 2 }, 3), 0);
+  assert.equal(estimateAvaGold(3600, null, 3), 0);
 });
 
 test('speedItemNum：ceil(秒/para1) 受持有量与单次上限双封顶；非法要素回 0', () => {

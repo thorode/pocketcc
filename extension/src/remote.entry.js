@@ -13,6 +13,7 @@ import './feats/activity/titan-blessing/index.js';
 import './feats/alliance/alliance-help/index.js';
 import './feats/activity/domain-treasure/index.js';
 import './feats/player/mine-cave/index.js';
+import './feats/player/hero-recruit/index.js';
 import './feats/activity/launch-silo/index.js';
 import './feats/activity/secret-realm/index.js';
 import './feats/activity/cs-hunt/index.js';

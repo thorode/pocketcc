@@ -141,7 +141,7 @@ adb install -r mobile/out/android/snapshot/pocketcc.apk
 
 | 快捷方式     | 行为                                                                                                                                                                                                            |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 凭证导入导出 | 导出全部 `topwar_*_serverToken`（剥掉 localStorage 的 JSON 壳）到 `下载/PocketCC/pocketcc-credentials-*.json`；导入接受扁平 JSON，统一归一为 `topwar_app_serverToken`，写入后刷新页面由 `installAutoLogin` 重放 |
+| 凭证导入导出 | 导出全部 `topwar_*_serverToken`（剥掉 localStorage 的 JSON 壳）到 `下载/PocketCC/pocketcc-credentials-*.json`；导入接受扁平 JSON、扩展单账号 `.txt` 与「导出全部」v2 `.json`（多账号时选一个），统一归一为 `topwar_app_serverToken`，写入后刷新页面由 `installAutoLogin` 重放 |
 | 清除账号登录 | 只清 `topwar_*_serverToken` 与登录流程键（`loginFlowArgs` / `gameServer` / `code` / `webgameqqCode`），不动 PocketCC 配置与 IndexedDB                                                                           |
 | 导出排障记录 | 把 `files/dashcam/{rec,log}` 的 ndjson 打包成 zip 写下载目录；取最近 50 个文件、原始总量 ≤32 MiB，包含轮转出的 `.1` 旧档                                                                                        |
 | 检查更新     | 仅 `snapshot`/`release` 包：自动（12h 节流）或手动拉 `mobile/<通道>/apk.json`，判新后下载 APK、校验 sha256/包名/签名，拉起系统安装器；首次需在系统设置里允许「安装未知应用」 |
@@ -211,7 +211,7 @@ mobile/android/<channel>/pocketcc-<ver>-<sha8>.apk.bin   # snapshot 发布件（
 - **下拉菜单（原生 select 替换）**：Android WebView 的 `<select>` 弹窗是系统控件，字体/字号/配色/缩放都不受页面 CSS 控制，大视口下与已缩小的面板明显不一致。`mobile-ui.js` 在 shadowRoot 上拦截 select 的 touchstart/mousedown、阻止系统弹窗，改为自绘列表：字体栈与字号沿用 `.pc-panel` 的同一套值（字号同源乘字号补偿与当前面板 scale，与面板内文字同档），配色/圆角/阴影同面板；选中后写值并冒泡 `change`，面板委托逻辑（按 option 原类型回写 + 热更）无感知。仅影响 App 内的游戏页，桌面扩展仍用原生 select 弹窗。
 - **外链 / 登录唤起**：`shouldOverrideUrlLoading` 只放行 `warh5.rivergame.net`；其它 `http/https`、`intent://`、`weixin://`、`qq://` 等一律转 `Intent.ACTION_VIEW`（`intent://` 解析失败时读 `browser_fallback_url`），由系统 App 接管；`file:` 直接拒绝并提示。
 - **UA 未覆写（有意）**：当前用 WebView 默认 UA（含 `; wv`）。游戏目前不按 UA 分流；没有证据前不改 UA，避免触发未验证的桌面/移动分支。若日后需要，在 `MainActivity` 里改 `settings.userAgentString`。
-- **凭证导入导出**：已从 popup 移植为原生长按菜单（见 [长按桌面图标](#长按桌面图标app-shortcuts)）；导入只认扁平 JSON，不解析浏览器扩展的完整配置备份。
+- **凭证导入导出**：已从 popup 移植为原生长按菜单（见 [长按桌面图标](#长按桌面图标app-shortcuts)）；导入认扁平 JSON 与浏览器扩展导出的单账号 `.txt` / v2 聚合 `.json`，多账号文件选一个导入（游戏页只有一个回放位），同 UID 以 token 自述为准。
 - **APK 自更新**：见 [APK 在线更新](#apk-在线更新)。`dev` 包不检查更新；`snapshot`/`release` 的判据、清单与发布纪律与远程体同源，但清单独立（`mobile/android/<通道>/apk.json`）。
 - **正式签名**：`npm run key:init` 生成的 `android/keystore/` 与 `android/keystore.properties` 只在本机，已 gitignore；丢失后无法覆盖安装旧包，务必离线备份。Gradle 从根 `package.json` 取 `version/versionCode`，`snapshot`/`release` 默认 `assembleRelease`。
 

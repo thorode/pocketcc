@@ -196,6 +196,36 @@ export default [
     ],
   },
   {
+    cmd: 861,
+    dir: 'C2S',
+    note: '英雄招募免费态权威读（HERO_GET_DATA，V1 send）',
+    src: '',
+    fields:
+      'req {}（V1 send）→ resp d.{hero1FreeTodayNum,hero1FreeEndTime,hero2FreeEndTime,heroSkillFreeTodayNum,heroSkillFreeEndTime,…}（扁平对象，无 header）',
+    usages: [
+      {
+        name: 'CMD_HERO_GET_DATA',
+        feat: 'hero-recruit',
+        file: 'feats/player/hero-recruit/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 862,
+    dir: 'C2S',
+    note: '英雄招募免费单抽（HERO_RECRUIT，V1 send）',
+    src: '',
+    fields:
+      'req {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}（extractId 1=普通/2=高级/4=技能研究）→ resp d.{rewards:[…]}',
+    usages: [
+      {
+        name: 'CMD_HERO_RECRUIT',
+        feat: 'hero-recruit',
+        file: 'feats/player/hero-recruit/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 897,
     dir: null,
     note: '',
@@ -665,6 +695,35 @@ export default [
         name: 'CMD_GET_QUICK_REPARE',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1801,
+    dir: 'C2S',
+    note: '金币收割机次数信息查询（MONEY_TREE_INFO_V1，JSON send {}）',
+    src: '游戏源码 UserData.getCollectionMachineInfo / RequestId.MONEY_TREE_INFO_V1=1801',
+    fields:
+      'req {} → resp {mTUFTV1:今日已用免费次数, mTUBTV1:已用钻石次数, nowBaseCoin:本次到账金币}（字段名为混淆名，游戏 updateCollectionMachineInfo 同读法）',
+    usages: [
+      {
+        name: 'CMD_MONEY_TREE_INFO',
+        feat: 'auto-coin-collect',
+        file: 'feats/player/auto-coin-collect/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1802,
+    dir: 'C2S',
+    note: '金币收割机「立即收取」（MONEY_TREE_CLICK_V1，JSON send {}）：免费次数内 0 钻石，用尽后按 5088 档扣钻',
+    src: '游戏源码 CollectionMachineImmediately.onTouchBuyHandler / RequestId.MONEY_TREE_CLICK_V1=1802',
+    fields: 'req {} → resp 形态同 1801（mTUFTV1/mTUBTV1/nowBaseCoin）',
+    usages: [
+      {
+        name: 'CMD_MONEY_TREE_CLICK',
+        feat: 'auto-coin-collect',
+        file: 'feats/player/auto-coin-collect/constants.js',
       },
     ],
   },
@@ -1518,6 +1577,34 @@ export default [
       },
       {
         name: 'PUSH_ALLIANCE_RECORD',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10704,
+    dir: 'S2C',
+    note: 'push 每日任务全量（PUSH_DAILY_QUEST_ALL_INFO；登录/换日），只当唤醒，进度读 game-data 投影不解析载荷',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_DAILY_ALL',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10720,
+    dir: 'S2C',
+    note: 'push 每日任务进度增量（PUSH_UPDATA_DAILY_REQUEST；实测多随采集行军到家），只当唤醒，进度读 game-data 投影',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_DAILY_UPDATE',
         feat: 'auto-farm',
         file: 'feats/player/auto-farm/constants.js',
       },

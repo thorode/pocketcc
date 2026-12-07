@@ -417,9 +417,9 @@ test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删
   assert.ok(src.includes("key: 'driveWarnStand'"), '攻击警告硬刚到底 checkbox 在位');
   assert.ok(src.includes('driveWarnStand: false'), 'defaults 硬刚到底缺省关（=立即转移）');
   assert.ok(src.includes('warnStand: e.warnStand === true'), 'sanitizeDrive 归布尔');
-  // 抓宠单键 select：不抓宠/至少1~4星五档，defaults 4，v2 migrate 保留旧抓宠意图
+  // 抓宠单键 select：不抓/至少1~4星五档，defaults 4，v2 migrate 保留旧抓宠意图
   assert.ok(src.includes("key: 'drivePetLevel'"), '抓宠等级 select 在位');
-  assert.ok(src.includes("label: '不抓宠'"), 'select 含不抓宠档');
+  assert.ok(src.includes("label: '不抓'"), 'select 含不抓档');
   assert.ok(src.includes("label: '至少4星'"), 'select 含至少4星档');
   assert.ok(src.includes('drivePetLevel: 4'), 'defaults 抓宠等级缺省 4');
   assert.ok(src.includes('version: 3'), '配置版本 v3');
