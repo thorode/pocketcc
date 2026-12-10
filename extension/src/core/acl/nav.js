@@ -13,7 +13,8 @@ const log = createLog('GAMEAPI');
 
 // ─────────────────────── 世界地图导航 ───────────────────────
 
-/** 跳转协调器（新旧地图双通道，首次探测后缓存句柄） */
+/** 跳转协调器（新旧地图双通道，首次探测后缓存句柄）。src 标记实例来源：'new' = 子包新图类
+ * （处理 JUMP_TO_MARCH_CLICK 等全部 action），'old' = Script 包旧图门面（todo switch 分支不全） */
 function mapTodo() {
   return probe('mapTodo', () => {
     try {
@@ -23,7 +24,8 @@ function mapTodo() {
       var cls = game.get(SYM.modules.mapNewCtrl);
       var C = cls && cls[SYM.newMap.cls];
       var inst = C && C[SYM.newMap.inst];
-      if (G && inst && typeof inst.gotoWorldAndDo === 'function') return { inst: inst, G: G };
+      if (G && inst && typeof inst.gotoWorldAndDo === 'function')
+        return { inst: inst, G: G, src: 'new' };
     } catch (e) {}
     try {
       // 旧图：WorldMapCommon.WorldMapToDoType + WorldMapTodoController.getInstance()
@@ -37,7 +39,8 @@ function mapTodo() {
           : m2.default && typeof m2.default.getInstance === 'function'
             ? m2.default.getInstance()
             : null);
-      if (G2 && i2 && typeof i2.gotoWorldAndDo === 'function') return { inst: i2, G: G2 };
+      if (G2 && i2 && typeof i2.gotoWorldAndDo === 'function')
+        return { inst: i2, G: G2, src: 'old' };
     } catch (e) {}
     return null;
   });
@@ -79,19 +82,25 @@ export const nav = {
     }
   },
   /**
-   * 行军/集结飞行：JUMP_TO_MARCH_CLICK {marchId,marchType}（游戏默认分支走通用协议 GET_MARCH_INFO_FOR_JUMP）。
+   * 行军/集结飞行：JUMP_TO_MARCH_CLICK {marchId,marchType,forcus}。
+   * 判定与实例获取同源：mapTodo() 优先探测子包新图类 NWorldMapTodoController.instance，
+   * src==='new' 才是它的处理范围（子包 todo 控制器 → 通用协议 GET_MARCH_INFO_FOR_JUMP=955）；
+   * 旧图 WorldMapTodoControllerReal 的 todo switch 无 JUMP_TO_MARCH_CLICK 分支，调用会被
+   * 静默丢弃且不抛错（源码实证），故旧图直接回 err:'unavailable' 交由上层坐标兜底。
+   * forcus 为游戏自身调用（聊天火车卡/秘境船等）统一携带的聚焦标记。
    * @param {{marchId:*, marchType:*}} action
    * @returns {{ok:boolean, err?:string}}
    */
   flyMarch(action) {
     var t = mapTodo();
-    if (!t) return { ok: false, err: 'unavailable' };
+    if (!t || t.src !== 'new') return { ok: false, err: 'unavailable' };
     if (!t.G[SYM.mapActions.marchClick] || action.marchId == null)
       return { ok: false, err: 'nomarch' };
     try {
       t.inst.gotoWorldAndDo(t.G[SYM.mapActions.marchClick], {
         marchId: action.marchId,
         marchType: action.marchType,
+        forcus: true,
       });
       return { ok: true };
     } catch (e) {

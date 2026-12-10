@@ -96,7 +96,7 @@
 
 ### Chrome / Edge 扩展
 
-1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.1-e61051b0.zip)并解压，得到 `pocketcc-extension/` 目录；
+1. [下载安装包](https://pocketcc.oss-cn-beijing.aliyuncs.com/extension/snapshot/pocketcc-extension-1.0.1-d82b50bd.zip)并解压，得到 `pocketcc-extension/` 目录；
 2. 地址栏进入 `edge://extensions`（或 `chrome://extensions`），打开「开发人员模式」，点「加载解压缩的扩展」，选择**解压出来的 `pocketcc-extension/` 目录**（误选压缩包外层目录会报清单缺失）；
 3. 打开游戏页登录，主城就绪后右下角出现浮动图标。
 

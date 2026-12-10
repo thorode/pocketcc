@@ -14,6 +14,23 @@
  */
 
 /**
+ * 选项 HTML：现值选中、disabled 置灰（render 与 refresh 同口径）。
+ * @param {Array<{value:*,label:string,disabled?:boolean}>} opts
+ * @param {string} cur 当前配置值的字符串形态
+ * @returns {string}
+ */
+function optionsHTML(opts, cur) {
+  return opts
+    .map(
+      (o) =>
+        `<option value="${o.value}"${String(o.value) === cur ? ' selected' : ''}${
+          o.disabled ? ' disabled' : ''
+        }>${o.label}</option>`,
+    )
+    .join('');
+}
+
+/**
  * 行 HTML：label 接一枚 select.pc-fsel，选项现值 = String(c[fd.key])。
  * @param {*} val 配置里的字段值（本类型直接读 c[fd.key]，val 仅占位对齐 module render 签名）
  * @param {object} fd 字段描述符（label / key / options）
@@ -27,17 +44,9 @@ function renderSelect(val, fd, c, fid) {
   // fd.options 既可以是数组也可以是函数（开面板时现形现扫配置表）。
   //   不先判类型直接 .map 会在游戏表未就绪时抛「(fd.options || []).map is not a function」。
   const opts = (typeof fd.options === 'function' ? fd.options(c) : fd.options) || [];
-  const html = opts
-    .map(
-      (o) =>
-        `<option value="${o.value}"${String(o.value) === cur ? ' selected' : ''}${
-          o.disabled ? ' disabled' : ''
-        }>${o.label}</option>`,
-    )
-    .join('');
   return (
     `<label class="pc-row"><span>${fd.label}</span>` +
-    `<select class="pc-fsel" data-id="${fid}" data-key="${fd.key}">${html}</select></label>`
+    `<select class="pc-fsel" data-id="${fid}" data-key="${fd.key}">${optionsHTML(opts, cur)}</select></label>`
   );
 }
 
@@ -46,6 +55,22 @@ export const selectType = {
   type: 'select',
   kind: 'inline',
   render: renderSelect,
+  /**
+   * 就地重算函数式 options（panel.refreshTexts 在 ui.refresh / 开面板时调）：
+   *   选项集/文案/disabled 可随活动数据变化（如异能秘境「参赛场次」周日置灰），重建 <option>
+   *   后回填当前配置值。静态数组 options 是常量，调用方已跳过；子下拉（.pc-ftri）由所属容器
+   *   整块重刷，不在此列。正在操作的下拉由调用方按焦点闸跳过，不打断选择。
+   * @param {HTMLSelectElement} sel
+   * @param {{fd:object, c:object}} ctx
+   */
+  refresh(sel, ctx) {
+    if (!sel || sel.classList.contains('pc-ftri') || !ctx || !ctx.fd) return;
+    const c = ctx.c || {};
+    const cur = String(c[ctx.fd.key]);
+    const opts = (typeof ctx.fd.options === 'function' ? ctx.fd.options(c) : ctx.fd.options) || [];
+    sel.innerHTML = optionsHTML(opts, cur);
+    sel.value = cur;
+  },
   events: [
     // 存档 + 运行中热更：命中 option 取其原类型值，没命中才整数解析（非法值回落 defaults）
     {

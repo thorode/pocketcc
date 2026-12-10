@@ -1,28 +1,34 @@
 /**
- * 联盟捐赠-金币自动捐赠（科技 + 遗迹双链路，reactor 说明书形态，日常任务）
+ * 联盟捐赠-金币自动捐赠（技能 + 科技 + 遗迹三链路，reactor 说明书形态，日常任务）
  *
- * 联盟日常收益循环：成员向「官员推荐的科技/遗迹」捐金币 → 攒经验与个人荣誉
- * （addPoint，计入每日荣誉 donateDailyHonor）→ 经验满后由有权限的官员发起研究（本功能不做）。
- * 本功能只做一件事：有可捐目标时把两条链路的捐赠次数能量用掉——自然恢复的额度不用就是白丢。
- * 按用户定案不做钻石捐赠（两条链路的 type=2 都不碰）：价目阶梯/随机，非日常必要支出。
+ * 联盟日常收益循环：成员向「官员推荐的技能/科技/遗迹」捐金币 → 攒能量/经验与个人荣誉
+ * （addPoint，计入每日荣誉 donateDailyHonor）→ 满额后由有权限的官员释放技能/发起研究（本功能不做）。
+ * 本功能只做一件事：有可捐目标时把三条链路的捐赠次数能量用掉——自然恢复的额度不用就是白丢。
+ * 按用户定案不做钻石捐赠（各链路的 type=2 都不碰）：价目阶梯/随机，非日常必要支出。
  *
- * 两条捐赠链（协议不同、能量池不同）：
+ * 三条捐赠链（协议不同、能量池不同）：
+ *   技能链（联盟科技面板第二个 TAB，Alliance Skill）：1198 ALLIANCE_SKILL_DONATE {stateId}，**与科技共用能量池 4**，
+ *     无批量字段 → 一次一枚；给技能充能（addExp），能量满后要官员释放（1105）、释放后冷却，脚本只捐不放；
+ *     单价同科技（scienceData.getCostCoin()，弹窗实证 2.27gg）；前置 FunctionOn(alliance_skill_switch)。
  *   科技主链：1144 ALLIANCE_DOANTE_SCIENCE {scienceId,type:1,num}，能量池 4（10 点/30 分钟回 1），出个人荣誉；
  *     num 仅支持 1 或 10 → 本功能固定逐枚发 num=1（一 tick 内循环至多 SCIENCE_LOOP_MAX_PER_TICK 枚），不打包余量（任意 num 会被服务端判参数错误 alliance_120515）；
  *   遗迹（要塞 WorldSite）：1067 WORLDSITE_DONATE {id,type:1}，能量池 7
  *     （ALLIANCE_WORLDSITE_DONATE_GOLD_NUM，报文实测 pointMax=10、restoreSec=3600），
  *     游戏弹窗只有单捐按钮、无批量口径 → 一次一枚，tick 内循环 + RELIC_GAP_MS 间距把当轮点数花光；
  *     单价 = scienceData.getCostCoin(true)（PLAYER_LEVEL.relic_coin），前置 FunctionOn(Relic_upgrade_time)。
- *   荣誉计数科技主链与遗迹链共用（1067 应答 curPoint 直接写回 donateDailyHonor，报文实证），所以只设一道闸。
+ *   荣誉计数三链共用（技能 1198 应答 addPoint=弹窗实证的 50 联盟积分、1067 应答 curPoint 直接写回 donateDailyHonor），所以只设一道闸。
  *
- * 捐赠目标策略（用户定案；目标全在 ACL 里合成，见 gameData.allianceScience/allianceRelic 的 donateTarget）：
- *   1. 优先捐推荐项：科技 scienceData.RecommendId（push 10430 刷新）；
+ * **技能与科技抢同一个能量池 4 的优先级：技能优先**。理由：技能能量满后要等官员释放才有下一轮窗口，
+ * 而科技顶格（每组都到表内最高级）后是永久无可捐目标；先技能能把有限的池子点数用在「还有窗口」的一侧。
+ *
+ * 捐赠目标策略（用户定案；目标全在 ACL 里合成，见 gameData.allianceScience/allianceSkill/allianceRelic 的 donateTarget）：
+ *   1. 优先捐推荐项：技能 state.recommend（玩家经 1199 设的「荐」）、科技 scienceData.RecommendId（push 10430 刷新）、
  *      遗迹 AllianceWorldSiteController.instance.recommendSite（1070 应答，登录组装链与每日零点自动刷）；
- *   2. 无推荐时回退第一个可捐赠项（科技按弹窗 showBtn 口径、遗迹按红点口径，均在 ACL 里判）；
+ *   2. 无推荐时回退第一个可捐赠项（技能按 AllianceSkillitem 捐赠按钮口径、科技按弹窗 showBtn 口径、遗迹按红点口径，均在 ACL 里判）；
  *   3. **快速作战（sid 10900）按用户定案不捐**：它排在 dev 列表第 8 组，一旦被当普通目标就会长期霸占捐赠
  *      （20 秒回 1 点、永远捐不完、服务端恒回 addPoint=0 不出荣誉）；排除口径收口在 ACL
  *      （game-api.js SCIENCE_SID_EXCLUDE_DONATE），本 feat 不再比 sid 值、也不再有建筑补捐链。
- *   **关键修正**：推荐项本身也必须处于可捐态（未满级、非研究中/经验未满）才会被采纳——
+ *   **关键修正**：推荐项本身也必须处于可捐态（未满级、非研究中/经验未满/能量未满且不在冷却）才会被采纳——
  *   满级或研究中的推荐项直接捐会被服务器拒（实证：1067 code=3「已经到达最大等级」），此时自动回退首项。
  *
  * 荣誉到顶必停（用户定案：不披露、不配置）：dailyHonor ≥ honorCap（游戏
@@ -35,17 +41,19 @@
  *     但每捐一次也会把 point 往下扣并同样推一条 10021（reason=alliance_donate/WONDER_DONATE_*），
  *     一次捐光会连推多条递减——故按方向过滤（只认 pt>prev），否则会形成“捐→被推→再捐”的请求风暴；
  *     10021 只在在线时推，离线错过由精准定时器兜底；
- *   - **不再订阅 10430/10432 做唤醒**：列表/荣誉变更不新增捐赠额度（额度只靠回点产生），
+ *   - **不订阅 10430/10432 做唤醒**：列表/荣誉变更不新增捐赠额度（额度只靠回点产生），
  *     订阅它们只会在繁忙联盟里被他人捐赠刷屏、反复拉起整轮 tick 徒增请求；
+ *   - **不订阅 push 10363（Push_Alliance_Skill）做唤醒**：实测该推送在活跃联盟里极高频（单账号录制 11498 条，
+ *     全是他人捐赠把技能 energy 往上顶），订阅即请求风暴；技能冷却解禁改由 ACL 给的 nextDonateableTs 精准定时；
  *   - 能量有余但金币不足/连续被拒 → BUSY 档慢等；两池全空 → 按较早回点唤醒；
  *   - 无可捐目标/荣誉到顶/不在盟 → IDLE 档巡检（自然等零点重置与官员上新推荐）。
  *
  * 日志口径：单枚捐赠细节走 debug，整轮聚合成一条 info（逐枚 info 曾在大池下每 2.5 秒刷 10 条，真机刷屏）。
  *
- * 合规：全程只读游戏数据（经 game-api ACL）+ 直发 1144/1067，不调用游戏的 Update* 改写本地态；
- *   不做研究发起（1145 需 UpScience 权限）与秒完成（1146/1068 花钻石）。
+ * 合规：全程只读游戏数据（经 game-api ACL）+ 直发 1198/1144/1067，不调用游戏的 Update* 改写本地态；
+ *   不做研究发起（1145 需 UpScience 权限）、秒完成（1146/1068 花钻石）与技能释放（1105 需 AllianceSkill 权限）。
  *   日常任务形态：面板出启用开关 + 一行只读今日捐赠次数（inlineStatus），无可调配置（toModuleCfg 返回空）。
- *   当日次数口径（定稿）：动作类计脚本——1144/1067 受理成功逐枚计（直发不回写游戏本地态，
+ *   当日次数口径（定稿）：动作类计脚本——1198/1144/1067 受理成功逐枚计（直发不回写游戏本地态，
  *   权威 donateDailyHonor 不被脚本捐包刷新，故不走额度读权威）；能量池回点制无固定日限，无分母。
  *
  * 生命周期由 reactor 托管：install/run 两钩子（日常任务无配置可推），places 限 base/world（Home/NWorldMap），战斗模式暂停；
@@ -58,7 +66,7 @@ import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
 
-import { CMD_DONATE, CMD_DONATE_RELIC, CMD_PUSH_ENERGY } from './constants.js';
+import { CMD_DONATE, CMD_DONATE_RELIC, CMD_DONATE_SKILL, CMD_PUSH_ENERGY } from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ALLIANCE-SCIENCE） */
 const log = createLog('ALLIANCE-SCIENCE');
@@ -84,12 +92,18 @@ const RELIC_GAP_MS = 600;
 /** @type {number} 科技单捐链的枚间隔（毫秒）：num 固定 1、逐枚发，同 cmd 频控的安全间距 */
 const SCIENCE_DONATE_GAP_MS = 600;
 
+/** @type {number} 技能单捐链的枚间隔（毫秒）：1198 无批量字段、逐枚发，同 cmd 频控的安全间距 */
+const SKILL_GAP_MS = 600;
+
 /**
  * @type {number} 科技/遗迹单 tick 的连捐枚数上限（二次防御）：通用池 4 / 遗迹池 7 本就 pointMax≈10，
  * 但一次性捕获的 energy.point 无界（真机曾在建筑池 6 上单轮冲出上百枚），故把单次突发锁到 10 枚；
  * 未捐完的余量靠 donated→CHAIN_GAP_MS 复查自然续捐，既不会一次刷屏上百条，也不影响把能量花光。
  */
 const SCIENCE_LOOP_MAX_PER_TICK = 10;
+
+/** @type {number} 技能单 tick 的连捐枚数上限：与科技链同口径的二次防御（共用池 4 本就 pointMax≈10，防异常大池刷屏） */
+const SKILL_LOOP_MAX_PER_TICK = 10;
 
 /** @type {number} 本轮捐成功后短隔复查（毫秒）：金币不足/池未花光时续捐 */
 const CHAIN_GAP_MS = 2500;
@@ -154,9 +168,9 @@ function aliveFn() {
 
 // ── 排程 ──────────────────────────────────────────────────────────────
 /**
- * 下一拍择时：刚捐过短隔续查 > 任一池有余量慢查 > 两池回点精准唤醒 → 巡检档。返回值交给 cycle 排下次。
- * 输入只有主链池 4 与遗迹池 7（快速作战的建筑池 6 按用户定案不捐，不进择时）。
- * @param {object} [snap] 本轮 {donated, sciEnergy, relEnergy} 判定结果（缺省按闲档）
+ * 下一拍择时：刚捐过短隔续查 > 任一池有余量慢查 > 两池回点精准唤醒 → 技能冷却解禁唤醒 → 巡检档。返回值交给 cycle 排下次。
+ * 输入只有主链池 4（技能与科技共用）与遗迹池 7（快速作战的建筑池 6 按用户定案不捐，不进择时）。
+ * @param {object} [snap] 本轮 {donated, sciEnergy, relEnergy, skillNextTs} 判定结果（缺省按闲档）
  * @returns {number} 毫秒
  */
 function nextTickDelay(snap) {
@@ -176,6 +190,15 @@ function nextTickDelay(snap) {
         pools.map((x) => (x.e.nextRecoverSec > 0 ? x.e.nextRecoverSec : x.fallbackSec) * 1000),
       ) + RECOVER_BUFFER_MS;
   } else ms = rejectStreak >= 3 ? IDLE_TICK_MS * 2 : IDLE_TICK_MS;
+  // 技能全部冷却中：按最早解禁时刻精准唤醒（不订阅高频的 push 10363，避免请求风暴）；
+  // 能量满的技能要等官员释放、没有可预测解禁时间，故 ACL 只给冷却型 nextDonateableTs
+  if (snap && snap.skillNextTs > 0) {
+    var nowSec = gameData.serverTime();
+    if (nowSec > 0) {
+      var skillWait = (snap.skillNextTs - nowSec) * 1000 + RECOVER_BUFFER_MS;
+      if (skillWait > 0 && skillWait < ms) ms = skillWait;
+    }
+  }
   // 回点唤醒封顶到巡检档倍数，避免超长定时器（离线错过 push 10021 也由它自愈）
   if (ms > IDLE_TICK_MS * 8) ms = IDLE_TICK_MS * 8;
   // 择时日志不在此打：next-check 排程行已由 createCycle 驱动器集中输出（feat 侧重复打会翻倍刷屏）
@@ -237,6 +260,15 @@ async function sendDonateRelic(siteId) {
 }
 
 /**
+ * 捐赠一次联盟技能（1198，单枚，无批量字段）。永不 reject。
+ * @param {number} stateId 技能 stateId（alliance_skill 表行 id，与 1197 应答 stateArr[].stateId 同空间）
+ * @returns {Promise<{ok:boolean, code:number, data:*, payload:object|null}>} 归一化结果
+ */
+async function sendDonateSkill(stateId) {
+  return sendRaw(CMD_DONATE_SKILL, { stateId: stateId });
+}
+
+/**
  * 直发一条旧 JSON 捐赠请求并归一化应答
  * @param {number} cmd 命令号
  * @param {object} body 载荷
@@ -281,6 +313,20 @@ async function tickBody() {
   }
 
   var donated = false;
+  // 技能链排在科技链之前（两者共用能量池 4）：技能能量满后要等官员释放才有下一轮窗口，
+  // 而科技顶格（每组都到表内最高级）后是永久无可捐目标；先技能能把有限的池子点数用在「还有窗口」的一侧。
+  var skl = await donateSkill().catch(function (err) {
+    log.warn('skill donate threw.', err);
+    return null;
+  });
+  if (skl && skl.capped) {
+    // 服务端权威封顶信号（技能一枚 addPoint==0）：三链共用同一荣誉计数，当日一起收手等零点重置
+    honorCappedDay = dayKey();
+    log.info('skill: honor capped by server (addPoint=0). stop donating for today.');
+  }
+  if (skl && skl.donated) donated = true;
+  if (!aliveFn()) return null;
+
   var sci = await donateLoop({
     tag: 'science',
     target: sc.donateTarget
@@ -298,7 +344,7 @@ async function tickBody() {
     return null;
   });
   if (sci && sci.capped) {
-    // 服务端权威封顶信号（主链一枚 addPoint==0）：两链共用同一荣誉计数，当日一起收手等零点重置
+    // 服务端权威封顶信号（主链一枚 addPoint==0）：三链共用同一荣誉计数，当日一起收手等零点重置
     honorCappedDay = dayKey();
     log.info('science: honor capped by server (addPoint=0). stop donating for today.');
   }
@@ -312,7 +358,12 @@ async function tickBody() {
   if (rel && rel.donated) donated = true;
   if (!aliveFn()) return null;
 
-  return { donated: donated, sciEnergy: sci && sci.energy, relEnergy: rel && rel.energy };
+  return {
+    donated: donated,
+    sciEnergy: sci && sci.energy,
+    relEnergy: rel && rel.energy,
+    skillNextTs: (skl && skl.nextTs) || 0,
+  };
 }
 
 /**
@@ -563,6 +614,130 @@ async function donateRelic() {
 }
 
 /**
+ * 技能链：FunctionOn(alliance_skill_switch) 闸 → 能量池 4（与科技共用）→ 选目标（推荐优先/回退首项）→ 单捐循环。
+ * 1198 无批量字段故逐枚发；任一枚失败即收手，交下轮/排程重试。
+ * 枚数三闸取小：池子余量 × 单 tick 突发上限 × ACL 给的「不把技能能量捐溢出」预算（budget）——
+ *   本地 skillData.energy 只靠 push 10363 刷新（实证滞后约 1.4 秒），单 tick 内不重读，故仍需预算闸兜底。
+ * 日志与另两链同口径：单枚走 debug，整轮聚合一条 info。
+ * @returns {Promise<{donated:boolean, energy:object|null, capped:boolean, nextTs:number}>} nextTs=技能全冷却时的最早解禁服务器秒
+ */
+async function donateSkill() {
+  // 本链有 4 道前置闸，任一不满足都只能是静默早退；每道都留一行 debug，
+  // 否则「日志里没有任何 skill 行」会被误判成脚本没跑（实测踩过：开关未开与快照缺失都表现为零日志）。
+  if (!gameData.functionOn('alliance_skill_switch')) {
+    log.debug('skill: FunctionOn(alliance_skill_switch) off, skip.');
+    return { donated: false, energy: null, capped: false, nextTs: 0 };
+  }
+  var sk = gameData.allianceSkill();
+  if (!sk) {
+    log.debug('skill: snapshot unavailable (AllianceSkillData symbol drifted), skip.');
+    return { donated: false, energy: null, capped: false, nextTs: 0 };
+  }
+  var energy = gameData.energy(ENERGY_DONATE);
+  if (!energy) {
+    log.debug('skill: energy(4) unavailable, skip.');
+    return { donated: false, energy: null, capped: false, nextTs: 0 };
+  }
+  if (energy.point <= 0) {
+    log.debug('skill: pool4 empty, wait recover.');
+    return { donated: false, energy: energy, capped: false, nextTs: sk.nextDonateableTs || 0 };
+  }
+  // 目标由 ACL 合成：推荐位技能非自身可捐（能量已满/冷却中）则已自动回退首个可捐技能
+  if (!sk.donateTarget) {
+    log.debug(
+      'skill: no donateable skill (%s), skip.',
+      sk.emptyReason || 'all charged/cooling',
+    );
+    return { donated: false, energy: energy, capped: false, nextTs: sk.nextDonateableTs || 0 };
+  }
+  var target = {
+    id: sk.donateTarget.id,
+    name: sk.donateTarget.name,
+    recommended: sk.donateRecommended,
+  };
+  var cost = sk.costCoin;
+  // budget 为 null = 表里 singletime_energy 配 0、无法预估单枚增量，按池子余量走交服务端裁决
+  var loopMax = Math.min(
+    energy.point,
+    SKILL_LOOP_MAX_PER_TICK,
+    sk.budget == null ? energy.point : sk.budget,
+  );
+
+  var done = 0;
+  var sumExp = 0;
+  var sumHonor = 0;
+  var capped = false;
+  for (var i = 0; i < loopMax; i++) {
+    if (!aliveFn()) break;
+    if (cost > 0 && gameData.coins() < cost) {
+      log.debug('skill: coin not enough. cost=%d;coins=%d', cost, gameData.coins());
+      break;
+    }
+    var res = await sendDonateSkill(target.id);
+    if (!aliveFn()) break;
+    if (res.ok && res.payload) {
+      rejectStreak = 0;
+      done++;
+      var addPt = Number(res.payload.addPoint) || 0;
+      sumExp += Number(res.payload.addExp) || 0;
+      sumHonor += addPt;
+      log.debug(
+        'skill donate #%d ok. stateId=%d;addExp=%s;honor(+)%s',
+        done,
+        target.id,
+        res.payload.addExp,
+        addPt,
+      );
+      // 服务端回 addPoint==0：今日荣誉已封顶（弹窗实证正常一枚 addPoint=50 联盟积分），再捐只烧金币不出荣誉
+      if (addPt === 0) {
+        capped = true;
+        break;
+      }
+    } else {
+      rejectStreak++;
+      var kmsg = l10n.net(res.data);
+      if (isExpectedReject(res)) {
+        log.info(
+          'skill donate skipped (expected). stateId=%d;code=%d;msg=%s',
+          target.id,
+          res.code,
+          kmsg,
+        );
+      } else {
+        log.info(
+          'skill donate rejected (streak #%d). stateId=%d;code=%d;msg=%s',
+          rejectStreak,
+          target.id,
+          res.code,
+          kmsg,
+        );
+      }
+      break; // 任一枚被拒即收手，交下轮/排程
+    }
+    if (i < loopMax - 1) await sleep(SKILL_GAP_MS, ctxRef && ctxRef.signal);
+  }
+  if (done > 0) {
+    dailyLedger.bump('skill', done);
+    log.info(
+      'skill donate ok. stateId=%d(%s);x%d;addExp+%d;honor+%d',
+      target.id,
+      target.recommended ? 'recommended' : 'first-in-order',
+      done,
+      sumExp,
+      sumHonor,
+    );
+  }
+  // 捐完重读一次技能态：本链可能刚好把能量捐满（需官员释放）或打进冷却，下拍按 nextTs 精准唤醒
+  var after = done > 0 ? gameData.allianceSkill() : null;
+  return {
+    donated: done > 0,
+    energy: done > 0 ? gameData.energy(ENERGY_DONATE) || energy : energy,
+    capped: capped,
+    nextTs: (after && after.nextDonateableTs) || 0,
+  };
+}
+
+/**
  * 安装：取网络底座。缺失即失败（reactor 不会激活）。
  * @param {object} ctx reactor 上下文
  * @returns {boolean}
@@ -639,9 +814,10 @@ reactor.register({
       label: '今日',
       get: function () {
         if (!dailyLedger.loaded()) return '—';
+        var k = dailyLedger.get('skill');
         var s = dailyLedger.get('science');
         var r = dailyLedger.get('relic');
-        return '今日 ' + (s + r) + ' 次 · 科' + s + '/遗' + r;
+        return '今日 ' + (k + s + r) + ' 次 · 技' + k + '/科' + s + '/遗' + r;
       },
     },
   ],

@@ -1261,7 +1261,10 @@ test('hospitalGoldCost：源码 getCDGold 医院口径——本地/跨服阶梯�
 
 test('estimateAvaGold：医院线性基价 p·C × 倍率后 floor、至少 1；价目不可解回 0；倍率非法按 1', () => {
   assert.equal(estimateAvaGold(3600, { c: 2 }, 3), 360); // ceil(60×2)=120×3
-  assert.equal(estimateAvaGold(90, { c: 2 }, 1.5), Math.max(1, Math.floor(Math.ceil(1.5 * 2) * 1.5)));
+  assert.equal(
+    estimateAvaGold(90, { c: 2 }, 1.5),
+    Math.max(1, Math.floor(Math.ceil(1.5 * 2) * 1.5)),
+  );
   assert.equal(estimateAvaGold(3600, { c: 0 }, 3), 0);
   assert.equal(estimateAvaGold(3600, { c: 2 }, 0), 120); // 倍率≤0 按 1
   assert.equal(estimateAvaGold(0, { c: 2 }, 3), 0);

@@ -8,7 +8,7 @@
 //   本页经 chrome.scripting 注函数到游戏 tab 的 MAIN world 读 token / 探测 UID（注入函数自包含、不 import 本包符号）。
 //
 // 合规红线：凭证 = 账号登录权限，只做本地读写与剪贴板，零网络外发；token 原文不进日志/状态文案。
-import { CRED_KEY, CRED_SCHEMA } from './core/constants.js';
+import { CRED_KEY, CRED_SCHEMA, LOGIN_PARAM } from './core/constants.js';
 import {
   accountFileName,
   dbFileName,
@@ -30,6 +30,8 @@ const GAME_URL_PATTERN = 'https://warh5.rivergame.net/*';
 
 /** @type {string} 游戏入口地址（兜底与路径校验基准；站点根不是游戏页，不能拿来拼 ?uid=） */
 const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
+/** 登录模式 URL：带 pcc_login=1 让 auto-login 跳过 token 回放、停在游戏自身扫码登录界面 */
+const GAME_LOGIN = GAME_HOME + '?' + LOGIN_PARAM + '=1';
 
 /**
  * 注入入口（MAIN world 执行）：读取当前登录凭证与 DataCenter UID（自包含，不引用本包闭包）。
@@ -49,7 +51,12 @@ function captureMain() {
     }
   };
   var flow = read('app_loginFlowArgs');
-  if (flow && typeof flow === 'object' && typeof flow.serverInfoToken === 'string' && flow.serverInfoToken) {
+  if (
+    flow &&
+    typeof flow === 'object' &&
+    typeof flow.serverInfoToken === 'string' &&
+    flow.serverInfoToken
+  ) {
     out.token = flow.serverInfoToken;
     out.source = 'loginFlowArgs';
   }
@@ -346,13 +353,8 @@ function buildEmpty() {
   title.textContent = '还没有任何账号';
   const sub = el('div', 'empty-s');
   sub.textContent =
-    '先打开游戏登录一个账号，回到本窗口时当前账号会自动记录；也可以从下方「导入账号…」恢复旧凭证。';
-  const btn = el('button', 'primary');
-  btn.textContent = '打开游戏页登录';
-  btn.addEventListener('click', () => {
-    openGamePage().catch((e) => setStatus('打开游戏页失败：' + String((e && e.message) || e), true));
-  });
-  box.append(ico, title, sub, btn);
+    '点击上方「打开游戏页登录」打开游戏，登录后回到本窗口会自动记录；也可以从下方「导入账号…」恢复旧凭证。';
+  box.append(ico, title, sub);
   return box;
 }
 
@@ -461,10 +463,9 @@ function buildRow(rec) {
   const exportBtn = el('button', 'ghost');
   exportBtn.textContent = '导出';
   exportBtn.addEventListener('click', () => {
-    doExportAccount(rec).catch((e) => {
-      if (e && e.name === 'AbortError') setStatus('已取消导出。', true);
-      else setStatus('导出失败：' + String((e && e.message) || e), true);
-    });
+    doExportAccount(rec).catch((e) =>
+      setStatus('导出失败：' + String((e && e.message) || e), true),
+    );
   });
   const delBtn = el('button', 'danger');
   delBtn.textContent = pendingDeleteUid === rec.uid ? '确认删除？' : '删除';
@@ -614,33 +615,43 @@ async function openGamePage() {
 }
 
 /**
- * 保存文本：文件对话框 → 剪贴板 → 导入框手动复制（三级退化）
+ * 打开「新账号扫码登录」：新开标签到 GAME_LOGIN（带 pcc_login=1，跳过自动登录），让游戏停在自身扫码界面。
+ * 不复用已登录的游戏标签（那是现有账号），确保能扫新号；入口固定用 GAME_HOME 而非活动标签的
+ * gameBase——扫新号不应继承现有账号所在的路由。
+ * @returns {Promise<void>}
+ */
+async function openLoginTab() {
+  await chrome.tabs.create({ url: GAME_LOGIN, active: true });
+  window.close();
+}
+
+/**
+ * 保存文本：页面内下载 → 剪贴板 → 导入框手动复制（三级退化）。
+ * 第一落点刻意不用 showSaveFilePicker：原生保存对话框会抢焦点，popup 这类失焦即销毁的上下文里
+ * await 链会当场死亡——文件在用户确认时已被创建为 0 字节，createWritable/write/close 永远执行不到
+ * （导入侧因此改用拖放，见 bindEvents 的 drop 段注释）。blob + <a download> 在点击栈内同步触发下载，
+ * 之后由浏览器下载管理器接管，与 popup 生命周期无关；直落浏览器下载目录、文件名可预期
+ * （取舍口径同面板设置备份 core/ui/wire.js 的 saveTextFile）。
  * @param {string} text 文件内容
- * @param {{name: string, mime?: string, ext?: string, description?: string}} opts 保存参数
+ * @param {{name: string, mime?: string}} opts 保存参数
  * @returns {Promise<'file'|'clipboard'|'textarea'>} 实际落点
  */
 async function saveText(text, opts) {
   const o = opts || {};
-  if (self.showSaveFilePicker) {
-    try {
-      const h = await self.showSaveFilePicker({
-        suggestedName: o.name || 'pocketcc-export.txt',
-        types: [
-          {
-            description: o.description || '导出文件',
-            accept: { [o.mime || 'text/plain']: [o.ext || '.txt'] },
-          },
-        ],
-      });
-      const w = await h.createWritable();
-      await w.write(text);
-      await w.close();
-      return 'file';
-    } catch (e) {
-      // 用户主动取消：不再静默换落点（会造成「到底存哪了」的困惑），原样上抛由调用方提示
-      if (e && e.name === 'AbortError') throw e;
-      // 其余异常（手势过期/环境不支持）才继续退化
-    }
+  try {
+    const url = URL.createObjectURL(new Blob([text], { type: o.mime || 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = o.name || 'pocketcc-export.txt';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // 立刻 revoke 会让部分浏览器来不及取走文件，留一拍再回收（同 wire.js 口径）
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return 'file';
+  } catch (e) {
+    // blob 下载触发失败（极端环境）：继续退化到剪贴板
   }
   try {
     await navigator.clipboard.writeText(text);
@@ -665,18 +676,14 @@ async function doExportAll() {
   }
   const text = JSON.stringify({ v: CRED_SCHEMA, entries: doc.entries }, null, 2);
   try {
-    const where = await saveText(text, {
-      name: dbFileName(),
-      mime: 'application/json',
-      ext: '.json',
-      description: '账号库 JSON',
-    });
+    const where = await saveText(text, { name: dbFileName(), mime: 'application/json' });
     if (where !== 'textarea') {
-      setStatus(`已导出 ${accounts.length} 个账号（${where === 'file' ? '文件' : '剪贴板'}）。`);
+      setStatus(
+        `已导出 ${accounts.length} 个账号（${where === 'file' ? '浏览器下载目录' : '剪贴板'}）。`,
+      );
     }
   } catch (e) {
-    if (e && e.name === 'AbortError') setStatus('已取消导出。', true);
-    else setStatus('导出失败：' + String((e && e.message) || e), true);
+    setStatus('导出失败：' + String((e && e.message) || e), true);
   }
 }
 
@@ -687,14 +694,9 @@ async function doExportAll() {
  */
 async function doExportAccount(rec) {
   const text = JSON.stringify(serializeAccount(rec), null, 2);
-  const where = await saveText(text, {
-    name: accountFileName(rec.name),
-    mime: 'text/plain',
-    ext: '.txt',
-    description: '账号凭证',
-  });
+  const where = await saveText(text, { name: accountFileName(rec.name), mime: 'text/plain' });
   if (where !== 'textarea') {
-    setStatus(`已导出「${rec.name}」（${where === 'file' ? '文件' : '剪贴板'}）。`);
+    setStatus(`已导出「${rec.name}」（${where === 'file' ? '浏览器下载目录' : '剪贴板'}）。`);
   }
 }
 
@@ -708,7 +710,9 @@ async function probe() {
   const tabs = await listGameTabs();
   const active = await getActiveTab();
   const activeIsGame = !!active && isGameUrl(active.url || active.pendingUrl);
-  activeGameTab = activeIsGame ? active : tabs.find((t) => t.status === 'complete') || tabs[0] || null;
+  activeGameTab = activeIsGame
+    ? active
+    : tabs.find((t) => t.status === 'complete') || tabs[0] || null;
   currentUid = '';
   let newNote = '';
 
@@ -751,6 +755,15 @@ async function probe() {
           } catch (e) {
             setStatus('账号库写入失败，请重试。', true);
           }
+          // 无 URL uid 的标签（扫码登录入口/裸游戏页）补记归属：否则列表判不出「已开标签」，
+          // 再点开就会开第二个同账号标签自踢
+          if (!getUidFromUrl(activeGameTab.url || activeGameTab.pendingUrl)) {
+            try {
+              await inject(activeGameTab.id, rememberUidMain, [rec.uid]);
+            } catch (e) {
+              // 注入失败（页面加载中/扩展刚更新）：归属留待下次捕获补记
+            }
+          }
           if (isNew) newNote = '（新账号已加入列表）';
         }
       }
@@ -784,7 +797,11 @@ async function probe() {
   );
 
   if (currentUid && doc.entries[currentUid]) {
-    setStatusLoggedIn(activeIsGame ? '当前页：游戏页 · ' : '后台游戏标签 · ', doc.entries[currentUid].name, newNote);
+    setStatusLoggedIn(
+      activeIsGame ? '当前页：游戏页 · ' : '后台游戏标签 · ',
+      doc.entries[currentUid].name,
+      newNote,
+    );
   } else if (activeIsGame) {
     setStatus('当前页：游戏页 · 未登录（登录后回到本窗口自动记录）', true);
   } else if (tabs.length) {
@@ -843,16 +860,15 @@ async function doImport(text) {
  * @returns {void}
  */
 function bindEvents() {
-  document.getElementById('btn-import').addEventListener('click', () => showScreen('screen-import'));
+  document
+    .getElementById('btn-import')
+    .addEventListener('click', () => showScreen('screen-import'));
   document.getElementById('btn-back').addEventListener('click', () => {
     showScreen('screen-list');
     probe().catch(() => {});
   });
   document.getElementById('btn-export-all').addEventListener('click', () => {
-    doExportAll().catch((e) => {
-      if (e && e.name === 'AbortError') setStatus('已取消导出。', true);
-      else setStatus('导出异常：' + String((e && e.message) || e), true);
-    });
+    doExportAll().catch((e) => setStatus('导出异常：' + String((e && e.message) || e), true));
   });
   document.getElementById('btn-import-paste').addEventListener('click', () => {
     const text = document.getElementById('paste').value;
@@ -863,7 +879,15 @@ function bindEvents() {
     doImport(text).catch((e) => showResult('导入异常：' + String((e && e.message) || e), false));
   });
   document.getElementById('btn-open-game').addEventListener('click', () => {
-    openGamePage().catch((e) => showResult('打开游戏页失败：' + String((e && e.message) || e), false));
+    openGamePage().catch((e) =>
+      showResult('打开游戏页失败：' + String((e && e.message) || e), false),
+    );
+  });
+  // 常驻「打开游戏页登录」（列表上方，有/无账号都显示）→ 直达扫码登录界面
+  document.getElementById('btn-login').addEventListener('click', () => {
+    openLoginTab().catch((e) =>
+      setStatus('打开登录页失败：' + String((e && e.message) || e), true),
+    );
   });
 
   // 拖放导入：原生文件对话框会抢焦点导致 popup 被销毁，拖拽不弹任何原生窗，popup 全程存活。

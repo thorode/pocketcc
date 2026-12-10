@@ -7,14 +7,16 @@ description: pocketcc dashcam 录制文件（网络报文 NDJSON + 扩展日志�
 
 ## 数据从哪来
 
-- 扩展面板「报文录制」开关 → POST /ingest → `store/rec/<uid>/dashcam-rec-<startLocal>[-<note>][-<slug>].ndjson`（会话制，开→关一段，带业务标签）；同目录 `dashcam-rec-index.ndjson` 每会话一行，含 `logRef`。
+- 扩展面板「报文录制」开关 → POST /ingest → `store/rec/<uid>/dashcam-rec-<segStartLocal>[-<note>][-<slug>].ndjson`（会话制，开→关一次会话；**跨本地日自动分段**，文件名日期 = 内容所属日）；同目录 `dashcam-rec-index.ndjson` **每段**一行（`sessionId` 段键 / `session` 原会话 / `seg` 段号），含该段 `logRef`。
+- 刷新续录：扩展刷新后 10 分钟内沿用原会话，服务端续写同一文件（必要时重开已定稿的最后一段）；只有主动关开关或超窗才是新会话。
 - 扩展面板「日志上送」开关 → POST /log → `store/log/<uid>/dashcam-log-<YYYYMMDD>[-NN].ndjson`（长期常开，按天轮转直写，无业务语义；旧版无前缀小时段 `YYYYMMDDTHH[-NN]` 仍兼容读）。
 - 报文行格式 `{dir,cmd,name,data,raw,ts,seq,rt}`；日志行格式 `{ts,lvl,mod,msg,n}`（n=连续同文案折叠计数）。
 
-## 六个子命令（都走流式扫描，大文件不平铺内存）
+## 七个子命令（都走流式扫描，大文件不平铺内存）
 
 ```bash
 R=node\ dashcam/cli.js
+$R sessions store/rec/<uid> [--from=YYYYMMDD] [--to=YYYYMMDD]   # 会话行程表：index 多段聚合（跨天会话先跑这个）
 $R index   <报文.ndjson>                          # cmd×dir 频次/首末 ts/name 反查（先跑这个定位）
 $R series  <报文.ndjson> --cmd 8521 --dir req --fields x,y   # 时序抽取 + 间隔分位 p10/p50/p90
 $R shape   <报文.ndjson> --cmd 901 --dir resp     # 载荷字段形态（path→覆盖数+样例）
@@ -45,6 +47,7 @@ node dashcam/cli.js log store/log/<uid>/ --hour=20261104 --group=modlvl
 3. **仿真 harness 不在这里**：依赖 extension 源码的引擎仿真（如 pilot 单引擎仿真）属扩展验证工具（.replaytmp/tools），只把「读取原语」复用 `dashcam/lib/rec.js`（entries/dirOf/payloadOf/innerOf/int64Num/pickPath/logSegments）。
 4. **Int64 字段**：`{_low,_high}` 形态的位宽（fightBeginTime 等）用 `int64Num` 解，直接 Number() 会得 NaN。
 5. **精度不对称**：长整型 id（callTId/teamId）在报文里可能已丢精度，比对用 String 或容差。
+6. **跨天会话不要只信文件名**：一次会话可能由 `seg 0 / #1 / …` 多个文件组成；先 `sessions` 聚合拿到全部文件，再逐段分析。`index.lines` 是服务端累加计数（续录重开时可能少算历史），权威行数以实际文件为准。
 
 ## store 修复（分析之外的写操作，CLI 红线仍是只读）
 
@@ -58,6 +61,8 @@ node dashcam/repair-store.js finalize <uid> [<startLocal|sessionId>] [--note=<no
 - **先诊断再动手**：seq 跨片从 1 连续铺满、无重复空洞且 ts 单调 → 同一会话可并；各片 seq 各自从 1 起 → 不同会话，merge 会自动拒绝（退码 2，不碰文件）。
 - **安全约定**：默认 dry-run；`--apply` 前自动探测 7391，dashcam server 在跑则拒绝执行；写出后回读行数==源总和才删源；index tmp+rename、按 start 升序。
 - **note 不可恢复**：x-note 从不编码进 .part 文件名，finalize 缺省留空（不臆造）；确认过来源可 `--note=` 补。
+- **新版已自动分段/续录**：跨天由服务端切段、刷新由 sessionStorage 凭据续写——`merge` 只用于历史 base/base-NN 碎片，`finalize` 只用于确实无人接手的孤儿 `.part`（新版 server 重启后同会话下一批会自动接回原文件，不再留孤儿）。
+- **analysis 只读**：分析侧绝不写 store；修复前先停 server（repair-store 会探测 7391）。
 
 ## 边界（红线）
 

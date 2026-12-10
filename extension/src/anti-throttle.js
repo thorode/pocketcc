@@ -261,12 +261,12 @@
       );
     } catch (e) {}
   }
-  
+
   /**
    * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造 成功、脚本取回失败），
    * 于是 worker 非 null，driving() 判真，可 onBeat 永远不来——代管条目会一直冻到下次状态切换。
-   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。       
-   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。 
+   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。  
+   * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。
    */
   function armBeatWatchdog() {
     clearBeatWatchdog();
@@ -626,7 +626,7 @@
     driveMs = Date.now();
     ensureTicker();
     if (!worker) {
-      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装      
+      // 构造函数同步抛错（CSP 直接拒绝）：不代管任何帧/定时器，连带撤伪装
       shimActive = false;
       driveMs = 0;
       tickerBroken = true;

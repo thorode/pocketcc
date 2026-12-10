@@ -7,7 +7,7 @@
  *     9708 GET_ALL_AD_MONTH_CARD_REWARD，PBV2，空载荷 {}，一次领取当前全部 ready 奖励；
  *     应答 data={adMonthCardWatchInfos:[{adNewId,viewCount,lastViewTime}],reward:{items,resource}}。
  *   9706 GET_AD_MONTH_CARD_WATCH_INFO，PBV2，{} 读取服务器权威每日进度。
- *   与「广告领钻石」9707 逐槽领取不同，本子链刻意不按奖励种类过滤，覆盖钻石/体力/英雄/强化等全部 x2 档。
+ *   与「广告奖励领取」9707 逐槽领取不同，本子链刻意不按奖励种类过滤，覆盖钻石/体力/英雄/强化等全部 x2 档。
  *
  * 可领判据：公开客户端 MonthCardController.getAdRewardCount 以 times-viewCount 计算剩余次数，
  *   getAdRewardList 只按 level 过滤可见行；vip_level 仅用于月卡失效时的入口兜底，有效月卡不额外筛它。

@@ -4,13 +4,17 @@
  * 用户口径（面板）：
  *   等级 —— 单选一个档位 level（1~5）；搜点时把它展开成区间 [level, level]（906 minLevel/maxLevel 同值）。
  *   方式 —— 「单打」(902 marchType 79) 或「集结」(1201 marchType 8 创建集结)。
- *   今日已打 —— 只读，取游戏侧 thorSearchNum（1026 GET_JION_ALL_RCTIME 应答，见下）。
+ *   今日剩余 —— 只读，= DataConfig 941300 - 游戏侧 thorSearchNum（1026 GET_JION_ALL_RCTIME 应答，源码
+ *     WorldMapMonsterSearchComponentNew：_residueThorSearchNum 同口径）。计数落 data blob（按日期跳日归零），
+ *     面板重载先显示盘上值；激活/重载/跨日各补一次 1026 校正（体力不足也发这一次），
+ *     其余运行期仅体力充足、真正要判定余量时才重同步，等待期不发包。
  *   预设队伍 —— 单选一个出兵预设 preset（1~8，下拉单选；内部归一化为 0/1 长度池）；该预设本轮无兵则不出兵、等其回城再派。
  *   面板排版 —— 上述四项排成一张表（type:'ctrlrow' + table），与自动打野怪物清单同外观：表头行说明各列含义 + 一行数据（无逐行 checkbox）。
  *
  * 惧星隐性规则（用户口径）：
  *   ① 每日攻打上限 —— 1026 req {} → resp d 含 {thorSearchNum}（今日已搜惧星次数，实录报文实证）；
- *      上限 = DataConfig 941300（源码 WorldMapMonsterSearchComponentNew：剩余 = 941300 - thorSearchNum）。searchNum≥cap 即今日打完、停手等次日。
+ *      剩余 = DataConfig 941300 - thorSearchNum（源码 WorldMapMonsterSearchComponentNew：_residueThorSearchNum 同口径）。
+ *      剩余≤0 即今日打完、停手等次日。
  *      次数每日 0 点（本地墙钟午夜）刷新：打完即睡向下个 0 点（msToNextMidnight，分块封顶 6h 防漂移），不整夜按 idle 空轮询。
  *      惧星只能「搜到才能打」，且 906 每搜一次即 +1 thorSearchNum（服务端计数），故本 feat 严格「先判可派再搜」，不为打不掉的点白烧配额。
  *   ② 同一时间只允许一个「我发起的」惧星在集结+行军（直到打完当前这只，游戏才派下一只）：按发起应答的 marchId 认领在途锁 fearStarOut，
@@ -27,11 +31,14 @@
  *     同报文实证 902 受理后 marchInfo.marchType=79、10019/10163 亦为 79（10163 pveId=9101005 = 9100+level5）。
  *   集结 1201 ALLIANCE_Assembly_Create —— 直发 req {marchType:8,x,y,time:60,armyList,armyListNew,heroList,trapList,formation:0,formationV2}（无 break/extraArmy，据点集结实录实证）。应答带 marchInfo.marchId。
  *     惧星集结不特判类型（游戏侧 startAssemblyByUserLevel 对 THOR 仍取 ALLIANCE_RALLY_BATTLE=8）。
- *   体力 —— gameData.energy(1)→{point,pointMax}（push 10021）；仅作「体力>0 才搜」的粗闸防零体白烧配额，具体扣减交由服务器拒 + 退避收敛。
+ *   体力 —— gameData.energy(1)→{point,pointMax}（push 10021）；先按 MONSTER_GROUP 9100 的 cost_energy 判「够一次攻打」才搜：
+ *     不足时保持 30 秒空拍等回体/用药（除启动/跨日那一次 1026 校正外，906/902/1201 等一概不发），既不白烧 906 配额，
+ *     也不会频繁触发游戏「体力不足」弹窗；具体扣减仍以服务器为准，命中体力不足拒绝键时按 idle 兜底防重复弹窗。
  *
  * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland、战斗模式暂停（offInCombat，同 auto-hunt）；
  *   触发源（run 点火 / 10019 回城唤醒 / 10021 体力变化 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫。
- *   「今日已打」不落本地盘，以游戏侧 thorSearchNum 为权威；每次成功发起乐观自增防同轮超发，下拍 1026 重同步。
+ *   「今日剩余」落 data blob（按日期跳日归零），跨页重载不失忆（面板不显示 '-'）；激活/重载/跨日先补一次 1026 校正（盘上缺今日记录时靠它收敛），
+ *   运行期以 1026 为准重同步，每次搜点乐观自增。
  *
  * 配置链路（防「激活不打」，同 auto-hunt）：registry 把 {enabled, ...toModuleCfg(c)} 推给 reactor.setConfig → configure。
  *   故 toModuleCfg 产出的就是归一化运行时配置，configure 只整体赋值、绝不二次归一。
@@ -40,7 +47,9 @@ import { parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { storage } from '../../../core/storage.js';
 import { gameData, gameConf } from '../../../core/game-api.js';
+import { l10n } from '../../../core/acl/l10n.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { map } from '../../../core/map.js';
@@ -53,6 +62,12 @@ const log = createLog('FEAR-STAR');
 
 /** @type {number} DataConfig 941300：惧星每日搜索次数上限（源码 WorldMapMonsterSearchComponentNew：剩余 = 941300 - thorSearchNum） */
 const FEAR_STAR_DAILY_CFG = 941300;
+
+/** @type {string} 当日计数持久化到 data blob 的逻辑键（与配置 blob 隔离） */
+const DAILY_STATE_NAME = 'pocketcc.feat.fearStarRally.daily';
+
+/** @type {number} 读盘单飞看门狗（毫秒）：bridge 回执丢失时放开闸门重试 */
+const DAILY_LOAD_STUCK_MS = 1000 * 8;
 
 /** @type {number} 惧星 species（groupType），906 搜点用（实证 auto-hunt 拆出前口径） */
 const GROUP_TYPE = 9100;
@@ -80,6 +95,23 @@ const STAMINA_TYPE = 1;
 const ERR_RATE_LIMIT = 'march_time_control_info001';
 
 /**
+ * @type {number} 惧星单次体力成本兜底值：MONSTER_GROUP 9100 的 cost_energy 读不到时使用（真机录屏实证单次约 8）。
+ * 宁可少打一次也不因读表失败而停摆；表就绪后即用真实成本。
+ */
+const FALLBACK_ENERGY_COST = 8;
+
+/**
+ * @type {Object<string,boolean>} 服务端「体力不足」拒绝键（references/字典表.txt 实证）。
+ * 本地成本闸已先行，仍命中多半是成本读偏或与其他耗体操作并发；按体力不足兜底，避免每 30 秒重复弹窗。
+ */
+const ERR_ENERGY_SHORT = {
+  100182: true,
+  battle_121508: true,
+  army_123560: true,
+  world_130507: true,
+};
+
+/**
  * @type {number} 发起后迟迟没「确认见过该 marchId」的兑底解锁超时（毫秒）：防应答丢 id / 列表同步异常导致永久占锁。
  * 确认通道是 10019 边沿复播 + 行军快照（见 onFearStarMarchEdge / probeConfirmed），不依赖 856 轮询采样点，
  * 故正常「派出去→打完回家」不会走到这条兑底；真走到即「发出去了却全程没见过这条行军」，属异常，保留 warn。
@@ -105,7 +137,7 @@ const MODES = {
  * @type {object}
  */
 const cfg = {
-  /** 想派却暂不可派（兵在外 / 体力粗闸未过 / 搜点失败）时的兜底扫描间隔（毫秒）：30 秒 */
+  /** 想派却暂不可派（兵在外 / 体力不足一次攻打 / 搜点失败）时的兜底扫描间隔（毫秒）：30 秒 */
   activeScanInterval: 1000 * 30,
   /** 锁定在途（等打完唤醒）或今日已打完时的兜底间隔（毫秒）：10 分钟（正常靠 10019 唤醒） */
   idleScanInterval: 1000 * 60 * 10,
@@ -140,9 +172,25 @@ var lastPushWakeAt = 0;
 
 /**
  * 惧星当日计数缓存（游戏侧权威，源自 1026 thorSearchNum + DataConfig 941300 上限）。
- * @type {{searchNum:number, cap:number, loaded:boolean}}
+ * date=计数归属日期（本地 YYYY-MM-DD，跳日归零）；loaded=是否已有可用值（盘上或 1026 回填）。
+ * @type {{date:string, searchNum:number, cap:number, loaded:boolean}}
  */
-var fearStar = { searchNum: 0, cap: 0, loaded: false };
+var fearStar = { date: '', searchNum: 0, cap: 0, loaded: false };
+
+/** @type {boolean} 当日计数是否已从盘上读回（读回前显示 '-'、不落盘，防内存初值覆掉盘上真值） */
+var dailyHydrated = false;
+/** @type {boolean} 读盘是否在途（单飞） */
+var dailyLoading = false;
+/** @type {number} 本次读盘开跑时刻（毫秒）：看门狗据此放开卡死的闸门 */
+var dailyLoadAt = 0;
+/**
+ * @type {boolean} 本次页面是否已触发启动同步（每页一次，跨日重置一次）。
+ * 激活/重载后无条件补发一次 1026 校正：盘上缺今日记录时面板先按上限估算，体力不足又永远走不到搜索前的同步，
+ * 没有这一笔数字会一直停在估算值。仅此一次，其后等待期维持静默。
+ */
+var startupSynced = false;
+/** @type {Promise<void>|null} 1026 同步单飞（启动校正与搜索前同步并发时复用同一笔） */
+var countRefresh = null;
 /**
  * 「我发起的在途惧星」单飞锁（隐性规则：自发起的惧星同一时间只允许一只在集结+行军）。
  * 仅跟踪本 feat 自己发 902/1201 派出的那只（按应答 marchInfo.marchId 认领）；加入别人的惧星集结不在其中、不受此限。
@@ -170,7 +218,18 @@ function rejectErrKey(data) {
   return comma >= 0 ? data.slice(0, comma) : data;
 }
 
-/** 推一次面板刷新（刷新「今日已打」只读格）；收口事件名。 */
+/**
+ * 惧星单次体力成本：MONSTER_GROUP 9100 的 cost_energy（与游戏 onAttackNormalMonster 的 costEnegy 预检同源，
+ * 906 回的惧星点 m.itemId / 1201 target.itemId 均为 9100）。表未就绪或缺列时兜底 FALLBACK_ENERGY_COST。
+ * @returns {number}
+ */
+function energyCost() {
+  var row = l10n.tableRow('MONSTER_GROUP', GROUP_TYPE);
+  var cost = row ? Number(row.cost_energy) : NaN;
+  return isFinite(cost) && cost > 0 ? cost : FALLBACK_ENERGY_COST;
+}
+
+/** 推一次面板刷新（刷新「今日剩余」只读格）；收口事件名。 */
 function pokePanel() {
   bus.emit(EVT.UI_REFRESH);
 }
@@ -214,10 +273,132 @@ function buildPlanFromPool(presets) {
 
 // ── 当日计数（游戏侧权威）与单飞锁 ──────────────────────────────────
 /**
- * 拉一次 1026 同步惧星当日已搜次数（thorSearchNum）与上限（DataConfig 941300），回写 fearStar 缓存 + 刷面板。永不 reject。
+ * 本地日期串 YYYY-MM-DD（与 msToNextMidnight 的本地 0 点日界同源）。
+ * @returns {string}
+ */
+function todayKey() {
+  var d = new Date();
+  function p(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+/**
+ * DataConfig 941300：惧星每日搜索次数上限（本地配置表同步读；表未就绪回 0）。
+ * @returns {number}
+ */
+function dailyCap() {
+  var cap = Number(gameConf.dataConfig(FEAR_STAR_DAILY_CFG));
+  return isFinite(cap) && cap > 0 ? cap | 0 : 0;
+}
+
+/**
+ * 跳日归零：日期不是今天则已搜次数清零（本地日界，不依赖网络）。
+ */
+function rollDailyIfNeeded() {
+  if (!dailyHydrated) return;
+  var today = todayKey();
+  if (fearStar.date === today) return;
+  fearStar.date = today;
+  fearStar.searchNum = 0;
+  if (!(fearStar.cap > 0)) fearStar.cap = dailyCap();
+  fearStar.loaded = true;
+  startupSynced = false; // 跨日归零是本地推断，服务端真值未取过：下一拍补一次 1026 校正
+  persistDaily();
+  pokePanel();
+}
+
+/**
+ * 落盘当日计数（data blob，按 UID 隔离）；未读回盘上前不写，防内存初值覆掉盘上真值。
+ */
+function persistDaily() {
+  if (!dailyHydrated) return;
+  storage.data
+    .set(DAILY_STATE_NAME, {
+      date: fearStar.date || todayKey(),
+      searchNum: fearStar.searchNum | 0,
+      cap: fearStar.cap | 0,
+    })
+    .catch(function (err) {
+      log.warn('daily state save failed. %s', err && err.message);
+    });
+}
+
+/**
+ * 异步读回盘上当日计数（单飞 + 看门狗）；读失败下次 tick 重试。
+ * 若 1026 已先回填（fearStar.loaded），以内存为更新值，不被盘上旧值覆盖。
+ */
+function ensureDailyHydrated() {
+  if (dailyHydrated) {
+    rollDailyIfNeeded();
+    return;
+  }
+  if (dailyLoading) {
+    if (Date.now() - dailyLoadAt < DAILY_LOAD_STUCK_MS) return;
+    log.warn('daily state load pending over %dms, reset latch.', DAILY_LOAD_STUCK_MS);
+  }
+  dailyLoading = true;
+  dailyLoadAt = Date.now();
+  Promise.resolve(storage.data.get(DAILY_STATE_NAME))
+    .then(function (saved) {
+      dailyLoading = false;
+      dailyHydrated = true;
+      if (!fearStar.loaded) {
+        var cap = dailyCap() || (saved ? Number(saved.cap) | 0 : 0);
+        fearStar.cap = cap > 0 ? cap : 0;
+        fearStar.date = todayKey();
+        fearStar.searchNum =
+          saved && saved.date === fearStar.date ? Number(saved.searchNum) | 0 : 0;
+        fearStar.loaded = true;
+      }
+      rollDailyIfNeeded();
+      persistDaily();
+      pokePanel();
+      maybeStartupSync();
+    })
+    .catch(function (err) {
+      dailyLoading = false;
+      log.warn('daily state load failed, will retry on next tick. %s', err && err.message);
+    });
+}
+
+/**
+ * 激活/重载后（及跨日）补一次 1026 校正：盘上缺今日记录时面板的估算值靠它收敛到服务端真值。
+ * 体力不足也发这一笔（每页/每日一次），之后等待期维持静默，不发包。
+ */
+function maybeStartupSync() {
+  if (startupSynced || !dailyHydrated || !net) return;
+  startupSynced = true;
+  log.debug('startup 1026 sync to calibrate daily count.');
+  refreshFearStarCount();
+}
+
+/**
+ * 拉一次 1026 同步惧星当日已搜次数（thorSearchNum）与上限（DataConfig 941300），回写 fearStar 缓存 + 落盘 + 刷面板。永不 reject。
+ * 单飞：启动校正与搜索前同步并发时复用同一笔，避免在途闸门把后发者挡成 not-sent 后误判。
  * @returns {Promise<void>}
  */
-async function refreshFearStarCount() {
+function refreshFearStarCount() {
+  if (countRefresh) return countRefresh;
+  var p = fetchFearStarCount();
+  countRefresh = p;
+  p.then(
+    function () {
+      if (countRefresh === p) countRefresh = null;
+    },
+    function () {
+      if (countRefresh === p) countRefresh = null;
+    },
+  );
+  return p;
+}
+
+/**
+ * 1026 请求本体（仅经 refreshFearStarCount 调用，保持单飞语义）。
+ * @returns {Promise<void>}
+ */
+async function fetchFearStarCount() {
   if (!net) return;
   var ret = await net.sendGuarded(
     CMD_GET_JION_ALL_RCTIME,
@@ -232,9 +413,11 @@ async function refreshFearStarCount() {
   var d = parseData(ret.data);
   if (!d || d.thorSearchNum == null) return;
   fearStar.searchNum = Number(d.thorSearchNum) | 0;
-  var cap = Number(gameConf.dataConfig(FEAR_STAR_DAILY_CFG));
-  fearStar.cap = isFinite(cap) && cap > 0 ? cap | 0 : 0;
+  var cap = dailyCap();
+  if (cap > 0) fearStar.cap = cap;
+  fearStar.date = todayKey();
   fearStar.loaded = true;
+  persistDaily();
   pokePanel();
 }
 
@@ -374,21 +557,37 @@ async function createRally(coord, plan) {
  */
 async function cyclePass() {
   cappedToday = false;
+  rollDailyIfNeeded();
+  if (!dailyHydrated) ensureDailyHydrated();
+  maybeStartupSync();
+  // 盘上/上次同步已确认今日次数耗尽：直接睡到 0 点，不再发 856/1026（体力不足时也不空转）
+  if (fearStar.loaded && fearStar.cap > 0 && fearStar.searchNum >= fearStar.cap) {
+    backlogActive = false;
+    cappedToday = true;
+    log.debug(
+      'fear-star daily cap reached, idle till midnight. %d/%d',
+      fearStar.searchNum,
+      fearStar.cap,
+    );
+    return;
+  }
   if (!MCFG.presets.length) {
     backlogActive = false;
     log.debug('no preset configured, idle.');
     return;
   }
-  // 体力粗闸：读不到（未就绪）本轮不动；为 0 则不搜（搜一次烧一次配额），等回体唤醒
+  // 体力闸：读不到（未就绪）本轮不动；不足一次攻打成本则不搜（搜一次烧一次配额）。
+  //   等待期除启动/跨日那一次 1026 校正外，856/1026/906/902/1201 全不发；保持 active 档 30 秒轮询，回体/用药后最迟下一拍接上。
   var en = gameData.energy(STAMINA_TYPE);
   var stamina = en ? en.point : null;
   if (stamina == null) {
     backlogActive = true;
     return;
   }
-  if (stamina <= 0) {
-    backlogActive = false;
-    log.debug('stamina 0, wait for recover.');
+  var cost = energyCost();
+  if (stamina < cost) {
+    backlogActive = true;
+    log.debug('stamina %d < cost %d, wait for recover.', stamina, cost);
     return;
   }
 
@@ -402,7 +601,8 @@ async function cyclePass() {
     return;
   }
 
-  // 游戏侧当日计数/上限：拉一次同步（面板「今日已打」也依赖此）
+  // 游戏侧当日计数/上限：真正要判定余量时才同步（体力不足/在途等待已提前返回，运行期不重复发；
+  //   启动校正那笔单独由 maybeStartupSync 触发，单飞合并）
   await refreshFearStarCount();
   if (!aliveFn()) return;
   if (fearStar.loaded && fearStar.cap > 0 && fearStar.searchNum >= fearStar.cap) {
@@ -439,6 +639,9 @@ async function cyclePass() {
   }
   // 搜一次即消耗一次 thorSearchNum（服务端计数）：乐观自增防下拍 1026 未到前重复搜（本拍后立刻发起，锁会挡住后续）
   fearStar.searchNum++;
+  fearStar.date = todayKey();
+  fearStar.loaded = true;
+  persistDaily();
   pokePanel();
 
   var seg = MODES[MCFG.mode];
@@ -459,6 +662,19 @@ async function cyclePass() {
       rateLimitStreak++;
       log.info('fear-star march rate-limited, back off. streak=%d', rateLimitStreak);
       return; // 交退避定时重排
+    }
+    if (ERR_ENERGY_SHORT[errKey]) {
+      // 本地成本闸已先行，仍被体力不足拒绝（成本读偏/并发耗体）：按 idle 兜底，防每 30 秒重复弹窗；
+      // 10021 体力推送会提前唤醒，不用常驻监听。
+      backlogActive = false;
+      log.info(
+        'fear-star march rejected (energy short). x=%d y=%d code=%s why=%s',
+        cand.x,
+        cand.y,
+        ret.code,
+        errKey,
+      );
+      return;
     }
     // 真拒（点被抢/失效等）：本轮配额已烧，无行军可锁；active 档换下一候选重试
     backlogActive = true;
@@ -538,7 +754,7 @@ function onFearStarMarchEdge(m) {
 }
 
 /**
- * 10021 体力推送：体力变化（回体 / 用药 / 讨伐扣减）→ 去抖唤醒重判体力粗闸。
+ * 10021 体力推送：体力变化（回体 / 用药 / 讨伐扣减）→ 去抖唤醒重判体力闸。
  */
 function onEnergyPush() {
   pushWake();
@@ -560,6 +776,8 @@ function install(ctx) {
     return false;
   }
   installed = true;
+  // 启用即读回盘上计数（只读本地，不发 1026）：即使当前被场景/战斗门控暂停，面板也不显示 '-'
+  ensureDailyHydrated();
   log.info('installed.');
   return true;
 }
@@ -578,7 +796,7 @@ function configure(partial) {
 }
 
 /**
- * 运行：复位内存态 → 挂 10019/10021 → 点火。
+ * 运行：复位内存态 → 读回当日计数（本地）→ 挂 10019/10021 → 点火。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
@@ -587,8 +805,9 @@ function run(ctx) {
   cappedToday = false;
   rateLimitStreak = 0;
   lastPushWakeAt = 0;
-  fearStar = { searchNum: 0, cap: 0, loaded: false };
   fearStarOut = null;
+  ensureDailyHydrated();
+  maybeStartupSync();
   ctx.on.push(PUSH_ENERGY, onEnergyPush);
   if (offMarchEdge) offMarchEdge(); // 先退再挂，防 resume 重激活重复注册
   offMarchEdge = march.onStateChange(onFearStarMarchEdge);
@@ -621,9 +840,9 @@ function buildDefaults() {
 }
 
 /**
- * 生成 fields：整卡一张表（ctrlrow + table），与自动打野怪物清单同外观——表头行说明各列（等级 | 方式 | 预设队伍 | 今日已打）。
- * 一行数据：等级/方式/预设队伍 为下拉、今日已打为只读（惧星只一种怪，无需逐行 checkbox）。
- * 行内控件各自持存档键（level/mode/preset），todayCount 只读不入库；key 'fearStarRow' 只是行级标识。
+ * 生成 fields：整卡一张表（ctrlrow + table），与自动打野怪物清单同外观——表头行说明各列（等级 | 方式 | 预设队伍 | 今日剩余）。
+ * 一行数据：等级/方式/预设队伍 为下拉、今日剩余为只读（惧星只一种怪，无需逐行 checkbox）。
+ * 行内控件各自持存档键（level/mode/preset），remainingCount 只读不入库；key 'fearStarRow' 只是行级标识。
  * @returns {object[]}
  */
 function buildFields() {
@@ -662,12 +881,19 @@ function buildFields() {
           ),
         },
         {
-          key: 'todayCount',
-          label: '今日已打',
+          key: 'remainingCount',
+          label: '今日剩余',
           type: 'text',
-          title: '今日已搜惧星次数（游戏侧 thorSearchNum）',
+          title: '今日剩余可搜惧星次数（DataConfig 941300 - thorSearchNum，与游戏同口径）',
           get: function () {
-            return fearStar.loaded ? String(fearStar.searchNum) : '-';
+            // 面板渲染时兜底读盘：功能未启用/被门控暂停时也能显示上次同步的剩余，而不是 '-'
+            if (!dailyHydrated) ensureDailyHydrated();
+            if (!fearStar.loaded) return '-';
+            var cap = fearStar.cap > 0 ? fearStar.cap : dailyCap();
+            if (!(cap > 0)) return '-';
+            // 跨 0 点但尚未跑过 cyclePass 时按新的一天显示（服务端计数由下一次 1026 校正）
+            var used = fearStar.date === todayKey() ? fearStar.searchNum : 0;
+            return String(Math.max(cap - used, 0));
           },
         },
       ],

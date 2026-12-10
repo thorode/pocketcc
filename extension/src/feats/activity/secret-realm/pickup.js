@@ -23,7 +23,8 @@
  *
  * 节拍：次通道 `NetMgrSimple.send` 有按 cmd 的 `MsgIdSettings.cdTime` 频控，命中即 `return !1`（不上线、不报错、无应答），
  *   而门面 `TMWatchNetMgr.sendPBV2` **没有 return** → 收不到那个 false，只能靠超时感知；故候选逐条**发出即继续**（流水线），
- *   条间按 #gapMs 自适应（撞未发出→翻倍退避，连续命中→回落）。按点位记账（#gotByTile）：8526 的 bagInfo 条目**不带 uid**
+ *   条间按 #gapMs 自适应（撞未发出→翻倍退避，连续命中→回落）；同一 cmd 的发送下限由 #awaitCmdSlot 跨批次兼顾
+ *   （新批首条距上批末条不足下限同样会被静默丢），未上线任务批内有界重试（tuning.getRetryRounds）。按点位记账（#gotByTile）：8526 的 bagInfo 条目**不带 uid**
  *   （keys 仅 dropId/specId/likeUids）→ 游戏侧「我已领」判据（`specId==e && uid==me`）对 INFO 载荷恒为假；故按点位记三维：
  *   发出即记 dropId/specId（未上线则撤销留下轮），成功或撞 119 才记 itemId（同道具换 specId 也拿不到）；21522 推送里带 uid
  *   的「我已领」由 #absorbMine 补记。每条 GET 前复检点位（#tileGate）：marchState ∈ {ARRIVED,GATHERING}、载荷年龄 ≤
@@ -246,6 +247,8 @@ export class PickupEngine {
    * 撞「未真正发出」（被次通道 cdTime 频控拦下）→ 翻倍退避；连续命中 → 按 tuning.getGapStepMs 回落。
    */
   #gapMs = tuning.getGapMs;
+  /** @type {Map<number, number>} cmd → 最近一次发出时刻（毫秒）：跨批次的按 cmd 间隔下限（#awaitCmdSlot） */
+  #lastCmdAt = new Map();
   /**
    * @type {Map<string,number>} §9.3/§9.4 **主动补拉去重窗**（竞品 `drop_list` 等价物）：键 `r@x,y`/`d@x,y` → 静默到期（毫秒）。
    * 发前置记 now+tuning.selfFetchTtlMs；8532 应答带箱 `endTime`（Int64，毫秒）时覆盖为按箱到期静默（竞品同维）。
@@ -850,7 +853,7 @@ export class PickupEngine {
       itemMax > 0 ? Math.max(0, itemMax - gotBag) : cands.length,
       cfg,
     );
-    await this.#pipe(tasks, ts);
+    const bagOk = await this.#pipe(tasks, ts);
 
     // D. 增益井 buff（buffEffects 类勾选；RESOURCE_GET_BUFF req {rId,pos}；仅队长可装；pos 依 buffMap 同类替换或首个空槽）
     let buffSent = false;
@@ -890,6 +893,7 @@ export class PickupEngine {
                 this.#skip(CAT_RES_BUFF, rx, ry, 'spec:' + b.specId, 'no-free-or-stronger-slot');
                 continue; // 无空槽且无更强替换 → 跳过
               }
+              await this.#awaitCmdSlot(CMD_RESOURCE_GET_BUFF);
               const ret = await env.secret.sendSecret(CMD_RESOURCE_GET_BUFF, {
                 rId: b.dropId,
                 pos: pos,
@@ -907,12 +911,13 @@ export class PickupEngine {
     }
 
     // E. 回灌「此点对我已采完/无需采」给方向盘：单人开车时井里常剩自己不需要的货（未勾选/达单项上限/同道具只拿一次/配额已够），
-    //   服务器看仍非空→pilot 双路拿空判据失效、会硬等 driveWorkMaxMs 兑底。本批发出 0 个 GET（bag+buff 都没发）但载荷确实有货
-    //   → 报给 pilot 即时离站（防重派靠离站时的 #consume）。只在仍停靠本点时报（#tileGate）；若本批发了 GET（哪怕 tasks>0）就不报。
+    //   或整批 GET 都没拿成（频控/超时耗尽重试）——服务器看仍非空→pilot 双路拿空判据失效、会硬等 driveWorkMaxMs 兜底。
+    //   本批 bag 成功数为 0（无候选或全失败）且载荷确实有货、buff 也未发出 → 报给 pilot 即时离站（防重派靠离站时的 #consume）。
+    //   只在仍停靠本点时报（#tileGate）。
     if (
       tileKey &&
       (bagInfo.length > 0 || buffInfo.length > 0) &&
-      tasks.length === 0 &&
+      bagOk === 0 &&
       !buffSent &&
       this.#tileGate(tileKey, ts)
     ) {
@@ -1154,8 +1159,10 @@ export class PickupEngine {
   }
 
   /**
-   * GET 流水线：逐条**发出即继续**（不串行 await），条间按 #gapMs 自适应节拍；每条发出前复检点位闸门，
-   * 失效（离点/陈旧/判死）即中止本批。全批 settle 后回成功条数（给调用方算总量闸门）。
+   * GET 流水线：逐条**发出即继续**（不串行 await），条间间隔由 #awaitCmdSlot 按 cmd 下限兼顾（含跨批次首条，
+   * 避开次通道 cdTime 静默丢包）；每条发出前复检点位闸门，失效（离点/陈旧/判死）即中止本批。
+   * 未上线（NOT_SENT/超时）的任务批内有界重试（tuning.getRetryRounds 轮，每轮重发前复检闸门），
+   * 全批 settle 后回成功条数（给调用方算总量闸门）。
    * @param {object[]} tasks #dedupPriority 加过工的任务列表
    * @param {number} ts 载荷入 #pending 的时刻
    * @returns {Promise<number>} ok 条数
@@ -1164,20 +1171,68 @@ export class PickupEngine {
     const env = this.#env;
     if (!tasks || !tasks.length) return 0;
     const self = this;
-    const jobs = [];
-    for (let i = 0; i < tasks.length; i++) {
-      if (!env.alive() || !env.realmActive()) break;
-      if (!this.#tileGate(tasks[i].tileKey, ts)) break;
-      const t = tasks[i];
-      this.#markSent(t);
-      jobs.push(self.#sendOne(t));
-      if (i + 1 < tasks.length) await sleep(this.#gapMs);
-    }
-    const res = await Promise.all(jobs);
     let ok = 0;
-    for (let i = 0; i < res.length; i++) if (res[i] && res[i].ok) ok++;
-    env.log.debug('pickup pipeline: %d/%d sent ok, gap=%dms.', ok, jobs.length, this.#gapMs);
+    let sent = 0;
+    let batch = tasks;
+    let rounds = 1 + (Number(tuning.getRetryRounds) || 0);
+    while (batch.length && rounds > 0) {
+      rounds--;
+      const jobs = [];
+      const flown = [];
+      for (let i = 0; i < batch.length; i++) {
+        if (!env.alive() || !env.realmActive()) break;
+        if (!this.#tileGate(batch[i].tileKey, ts)) break;
+        const t = batch[i];
+        await this.#awaitCmdSlot(t.cmd);
+        this.#markSent(t);
+        flown.push(t);
+        jobs.push(self.#sendOne(t));
+      }
+      const res = await Promise.all(jobs);
+      sent += jobs.length;
+      const next = [];
+      for (let i = 0; i < res.length; i++) {
+        if (res[i] && res[i].ok) ok++;
+        else if (this.#notSent(res[i])) next.push(flown[i]);
+      }
+      if (!next.length || rounds <= 0) break;
+      env.log.debug(
+        'pickup pipeline: %d not-on-wire task(s), retry rounds left=%d, gap=%dms.',
+        next.length,
+        rounds,
+        this.#gapMs,
+      );
+      // 重试前退避一拍：#settle 已把 #gapMs 翻倍，这里等满再飞，不拿频控窗越撞越密
+      await sleep(this.#gapMs);
+      batch = next;
+    }
+    env.log.debug('pickup pipeline: %d/%d sent ok, gap=%dms.', ok, sent, this.#gapMs);
     return ok;
+  }
+
+  /**
+   * 按 cmd 的发送下限（跨批次兼顾）：次通道 cdTime 频控按 cmd 记账，新批首条距上批末条不足下限
+   * 同样被静默丢。按 cmd 记录发出时刻，距上次不足 max(#gapMs, tuning.getGapMs) 时等满余量再发。
+   * @param {number} cmd 命令号
+   * @returns {Promise<void>}
+   */
+  async #awaitCmdSlot(cmd) {
+    const gap = Math.max(this.#gapMs, tuning.getGapMs);
+    const last = this.#lastCmdAt.get(cmd) || 0;
+    const wait = last + gap - Date.now();
+    if (wait > 0) await sleep(wait);
+    this.#lastCmdAt.set(cmd, Date.now());
+  }
+
+  /**
+   * 结果是否「未上线」（频控静默丢/超时/未就绪）：与 #settle 的 NOT_SENT 分支同口径，供 #pipe 挑重试对象。
+   * @param {object|null} ret sendSecret 结果
+   * @returns {boolean}
+   */
+  #notSent(ret) {
+    if (ret && ret.ok) return false;
+    const code = ret && ret.code;
+    return code === CODE_NOT_SENT || code == null;
   }
 
   /**
@@ -1209,7 +1264,8 @@ export class PickupEngine {
     }
     const code = ret && ret.code;
     if (code === CODE_NOT_SENT || code == null) {
-      // 没上线（次通道 cdTime 频控拦下）或超时：撤销乐观记账留下轮重试，节拍翻倍退避再试探
+      // 没上线（次通道 cdTime 频控拦下）或超时：撤销乐观记账（重试路径会重新 mark），节拍翻倍退避；
+      // 是否批内重试由 #pipe 按 tuning.getRetryRounds 决定，耗尽后留下轮事件再试
       this.#unmarkSent(t);
       this.#gapMs = Math.min(tuning.getGapMaxMs, Math.max(this.#gapMs * 2, tuning.getGapMs * 2));
       env.log.debug(

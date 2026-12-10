@@ -64,7 +64,8 @@ function keysOf(o) {
 function readyAt(extractId, snap, nowSec) {
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   if (!snap) return null;
-  if (extractId === EXTRACT_NORMAL) return n(snap.hero1FreeTodayNum) > 0 && n(snap.hero1FreeEndTime) < nowSec;
+  if (extractId === EXTRACT_NORMAL)
+    return n(snap.hero1FreeTodayNum) > 0 && n(snap.hero1FreeEndTime) < nowSec;
   if (extractId === EXTRACT_ADVANCED) {
     const v = n(snap.hero2FreeEndTime);
     return v > 0 && v < nowSec;
@@ -121,7 +122,10 @@ export default {
             return;
           }
           if (cmd === CMD_HERO_RECRUIT && e.dir === 'resp') {
-            resps862.push({ t: e.ts, hasRewards: !!(b && typeof b === 'object' && Array.isArray(b.rewards)) });
+            resps862.push({
+              t: e.ts,
+              hasRewards: !!(b && typeof b === 'object' && Array.isArray(b.rewards)),
+            });
           }
         },
       },
@@ -170,15 +174,12 @@ export default {
         }
         if (!SUPPORTED_EXTRACTS.has(w.extractId)) {
           fail++;
-          samples.push(`ts=${w.t} extractId=${w.extractId} 不在支持池 {${[...SUPPORTED_EXTRACTS].join(',')}}`);
+          samples.push(
+            `ts=${w.t} extractId=${w.extractId} 不在支持池 {${[...SUPPORTED_EXTRACTS].join(',')}}`,
+          );
           continue;
         }
-        if (
-          w.num !== 1 ||
-          w.useDiamond !== false ||
-          w.isFree !== true ||
-          w.useHaveNum !== false
-        ) {
+        if (w.num !== 1 || w.useDiamond !== false || w.isFree !== true || w.useHaveNum !== false) {
           fail++;
           samples.push(
             `ts=${w.t} extractId=${w.extractId} 非「免费单抽」形态 num=${w.num} useDiamond=${w.useDiamond} isFree=${w.isFree} useHaveNum=${w.useHaveNum}`,
@@ -268,7 +269,9 @@ export default {
         seen.size,
         0,
         miss.length,
-        ['1=普通 2=高级 4=技能研究；v1 仅这三池，PK/优先池（9/200/…）不在范围，缺覆盖属手动未点或当日无免费，不判负'],
+        [
+          '1=普通 2=高级 4=技能研究；v1 仅这三池，PK/优先池（9/200/…）不在范围，缺覆盖属手动未点或当日无免费，不判负',
+        ],
       );
     }
 

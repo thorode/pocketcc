@@ -8,5 +8,7 @@
 export const CMD_DONATE = 1144;
 /** @type {number} RequestId.WORLDSITE_DONATE，捐赠遗迹（要塞），载荷 {id,type}，无批量字段 */
 export const CMD_DONATE_RELIC = 1067;
+/** @type {number} RequestId.ALLIANCE_SKILL_DONATE，捐赠联盟技能，载荷 {stateId}，无批量字段 */
+export const CMD_DONATE_SKILL = 1198;
 /** @type {number} ResponseId.PUSH_ENERGY(10021)，能量池变更推送；只认载荷 type∈{4,7} 两个捐赠池且只在点数回升时触发 */
 export const CMD_PUSH_ENERGY = 10021;

@@ -160,6 +160,21 @@ export default [
     ],
   },
   {
+    cmd: 4124,
+    dir: 'C2S',
+    note: '惊喜折扣商城「砍一刀」——对聊天分享卡砍价（BARGAINSHOP_BARGAIN，V1 JSON send）',
+    src: '公开 H5 客户端 game-subpack2.js ActivityDiscountShopBargainPanel.onBtnBargainClick（NET.send，s===0 成功带 bargain_reward）',
+    fields:
+      'req {aid:Number(bargain_aid), item_id:Number(bargain_item_id), uid:Number(FUuid)} → resp s===0、d(JSON) 含 bargain_reward（砍的人得奖励）',
+    usages: [
+      {
+        name: 'CMD_BARGAIN_CUT',
+        feat: 'bargain-shop',
+        file: 'feats/activity/bargain-shop/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 4790,
     dir: 'C2S',
     note: '元旦弹珠循环积分奖励一键领取（PIN_BALL_ACTIVITY_GET_SCORE_REWARD，V1 PB，index:-1）',

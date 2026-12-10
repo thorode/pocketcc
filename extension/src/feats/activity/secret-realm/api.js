@@ -81,6 +81,21 @@ function secretRet(code, data, reason) {
  * @type {object|null}
  */
 var activityCache = null;
+/**
+ * activityCache 的落地时刻（ms）：与游戏池内容最后一次变化时刻对比，决定面板/引擎信谁
+ *   （见 activitySnapshot）。parseActivityInfo 的 at 是「本次解析时刻」，不能拿来判游戏池新旧。
+ * @type {number}
+ */
+var activityCacheAt = 0;
+/**
+ * 游戏 baseActivityInfo 最近一次观测到的内容指纹与变化时刻。
+ *   该池只由游戏内 UI 拉 9470（PabActivityTimeBar/PabActivityCompoent）或 21538 推送写入，
+ *   本端引擎自己的 9470 只落 activityCache、不写池；故用「内容变了才记时刻」识别池的刷新。
+ * @type {string}
+ */
+var liveSig = '';
+/** @type {number} */
+var liveChangedAt = 0;
 
 /**
  * Int64/数值统一转毫秒（游戏实体是 protobuf Long，`toNumber()` 可用；测试桩可能直接给数字）。
@@ -660,12 +675,19 @@ export const secretRealm = {
   noteActivityInfo(info) {
     var parsed = parseActivityInfo(info);
     // 空壳应答（{} / 无 state 无 endTime）不得覆盖已有快照
-    if (parsed && (parsed.state > 0 || parsed.endMs > 0)) activityCache = parsed;
+    if (parsed && (parsed.state > 0 || parsed.endMs > 0)) {
+      activityCache = parsed;
+      activityCacheAt = parsed.at;
+    }
     return parsed;
   },
   /**
-   * 活动时间快照（只读）：优先游戏 `baseActivityInfo`（21538/面板会写），空壳时用本端最近一次
-   *   9470/21538 缓存。字段均为毫秒，`state` 口径同 activityState。
+   * 活动时间快照（只读）：游戏 `baseActivityInfo` 与本端 9470/21538 缓存取**较新**的一份。
+   *   游戏池只在游戏内 UI 拉 9470 / 21538（多为空壳）时刷新，本端引擎自己的 9470 只落缓存；
+   *   若一律优先池，服务端在战备开始把 fightTime 自动登记为当日场后，面板/引擎仍吃旧池
+   *   （fightTime=0）→ 周日选项持续置灰、写包闸持续 not-signed，直到玩家在游戏里打开活动界面才自愈。
+   *   判新旧：缓存落地时刻晚于池内容最后一次变化即以缓存为准；同刻仍信池（游戏权威）。
+   *   字段均为毫秒，`state` 口径同 activityState。
    * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,at:number}|null}
    */
   activitySnapshot() {
@@ -673,11 +695,38 @@ export const secretRealm = {
     var live = parseActivityInfo(p && p.baseActivityInfo);
     var cached = activityCache;
     var now = Date.now();
+    if (live) {
+      var sig =
+        live.type +
+        '|' +
+        live.state +
+        '|' +
+        live.startMs +
+        '|' +
+        live.endMs +
+        '|' +
+        live.fightMs +
+        '|' +
+        live.stageEndMs +
+        '|' +
+        live.battlesMs.join(',') +
+        '|' +
+        live.prepareSec;
+      if (sig !== liveSig) {
+        // 首次观测无法知道池是何时写的，记 0（=不声称比缓存新）；此后内容真变了才记当前时刻。
+        var first = liveSig === '';
+        liveSig = sig;
+        liveChangedAt = first ? 0 : now;
+      }
+    }
     var liveOk = !!live && (live.state > 0 || live.endMs > 0);
     var cacheOk = !!cached && (cached.state > 0 || cached.endMs > 0);
     if (liveOk && cacheOk) {
       // 同池旧条目（state 非 0 但已过期）不得盖压更新的 9470/21538 缓存
       if (live.endMs <= now && cached.endMs > now) return cached;
+      // 反向：缓存是上一周期的残留（已过期）而池已进新周期 → 信池
+      if (cached.endMs <= now && live.endMs > now) return live;
+      if (activityCacheAt > liveChangedAt) return cached;
       return live;
     }
     if (liveOk) return live;

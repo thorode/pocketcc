@@ -737,7 +737,7 @@ export const SHOP_SPEC_ECONOMY = {
  * 野怪点勘察消耗的道具 id（**全地形勘察车**，非香肠）。
  * 源码 NWorldPabElementMonsterPopup.spyonClick 花 `getItemNumById(41001)` 做门槛、refreshUI 取 ITEM["41001"]
  *   作花费图标、spyonCostLab="-1"（每次侦察扣 1）；道具由秘境野怪点产出（rss_station 里 item=41001 有 44 个 specId），
- *   **不经商店售卖**→ 只能用多少侦察多少，余量运行时读 getItemNumById(41001)，不写死。
+ *   **不经商店售卖**但产量巨大且不值钱（用户实证）：不设余量预算，库存>0 即可花，余量运行时读 getItemNumById(41001)。
  * @type {number}
  */
 export const ITEM_SCOUT_TOOL = 41001;
@@ -951,6 +951,12 @@ export const tuning = {
    * 拾取：连续成功时节拍回落的步长（毫秒），每中一条向 getGapMs 靠近一档（撞拦→退避→再试探的循环）。
    */
   getGapStepMs: 100,
+  /**
+   * 拾取：未上线（NOT_SENT/超时）任务的批内有界重试轮数（首发之外再试几轮）。
+   * 每轮重发前复检 #tileGate（载荷年龄/判死/在位），陈旧即弃；受 staleMaxMs 约束实际能成的重试
+   *   至多一轮（首发超时已吃 4s），取 2 留一档余量，不致把频控窗越撞越密。
+   */
+  getRetryRounds: 2,
   /**
    * 拾取：点位载荷的**最长可用年龄**（毫秒）。超出即作废整批，不再拿陈旧明细发 GET。
    * 必要性：点位明细吃满 62s 时队伍早已开走，继续发就撞 8527 `s=3 d=enigma_realm158`「小队尚未抵达目标点」；
@@ -1345,7 +1351,7 @@ export const tuning = {
    */
   driveViewOffAfter: 3,
   /** @type {number} pilot：901 判定不可用后的重试间隔（毫秒） */
-  driveViewRetryMs: 60000,
+  driveViewRetryMs: 30000,
   /**
    * pilot：同一目标点「已派过车」的冷却（毫秒）——
    *   治「到点拿不到东西→下一拍又选中同一个点」的原地打转。
@@ -1611,17 +1617,17 @@ export const tuning = {
   /** @type {number} 侦察：同一点位 8536 查到未侦察后的重查冷却（毫秒） */
   scoutReQueryMs: 600000,
   /**
-   * 侦察：172 候选快照的新鲜度上限（毫秒）。#tiles 只由 10018 视口增量 push 写、车离开后不再刷新，
-   *   陈旧快照里的点可能已被拍掉/移走，拿去发 8537 会撞 enigma_realm159（报文实证 20261114 队长场
-   *   同一点 41s 内两拒）；超过本窗的候选不进择优序，等下次进视口 push 刷新后再探。取 60s 与 pilot bossTileFreshMs 同量级。
+   * 侦察：172 候选快照的新鲜度上限（毫秒）。#tiles 由 10018 视口增量 push 与主动 901 扫图写入，
+   *   车离开后不再刷新，陈旧快照里的点可能已被拍掉/移走，拿去发 8537 会撞 enigma_realm159（报文实证 20261114 队长场
+   *   同一点 41s 内两拒）；超过本窗的候选不进择优序，等下次 push/扫图刷新后再探。取 60s 与 pilot bossTileFreshMs 同量级。
    */
   scoutTileFreshMs: 60000,
   /**
-   * 侦察：为背包勘察车保留的最低余量（个数）——`getItemNumById(41001) <= 本值` 即不再花道具侦察。
-   * 默认 0=有多少探多少（勘察车非商店货、只能从野怪点产出拾取，无「留货打关键兽」的既有语义）；
-   *   若日后要把勘察车留给手动择宠，调高本值即可（面板不暴露，内置调参）。
+   * 侦察：主动 901 扫图的最小间隔（毫秒）。无 push 候选时以当前位置为中心拉一刀 901
+   *   （viewLevel=1 实测足迹 x±60/y±40，盖得住单跳圈），只收单跳车程内的 172 野生点补候选。
+   *   与 pilot 的 901 各走各的频控闸，取 15s 避免双引擎叠加撞次通道 cdTime。
    */
-  scoutItemReserve: 0,
+  scoutViewGapMs: 15000,
 };
 
 // 未真正发出的哨兵码：单一真相在 core/util.js，此处按玩法聚合面 re-export，子 feat 仍从 './constants.js' 取。

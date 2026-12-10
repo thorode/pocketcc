@@ -143,6 +143,20 @@ export default [
     ],
   },
   {
+    cmd: 1198,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_DONATE_SKILL',
+        feat: 'alliance-science',
+        file: 'feats/alliance/alliance-science/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1204,
     dir: 'C2S',
     note: '加入集结（ALLIANCE_Assembly_Join）',

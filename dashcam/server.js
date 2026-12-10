@@ -3,14 +3,18 @@
  *
  * 纯 node:http，无三方依赖。接收扩展 background service worker 代发的 NDJSON，两类流两个端点：
  *
- * 1. POST /ingest —— 网络报文（会话制）：面板开→关为一段，带业务标签 note，按下方命名定稿。
- *   命名规范（本次录制会话 = 一个文件；开→关为一次；文件名统一带 dashcam-rec- 前缀）：
- *     store/rec/<uid>/dashcam-rec-<startLocal>[-<note>][-<slug>].ndjson
- *       <startLocal>  录制启动时刻的本地紧凑时间 YYYYMMDDTHHMMSS（可排序、可读）
+ * 1. POST /ingest —— 网络报文（会话制）：面板开→关为一次会话，带业务标签 note，按下方命名定稿。
+ *   命名规范（一次会话 ≥ 一个文件；跨本地日自动分段；文件名统一带 dashcam-rec- 前缀）：
+ *     store/rec/<uid>/dashcam-rec-<segStartLocal>[-<note>][-<slug>].ndjson
+ *       <segStartLocal> 该段首条报文的本地紧凑时间 YYYYMMDDTHHMMSS（文件名日期 = 内容所属日）
  *       <note>        面板「本次标签」预填（可空，优先作主题词；保留原大小写/中文，仅净化路径字符）
  *       <slug>        自动派生：本段 cmd 统计去掉噪声与 GET_ 等前缀后的 top 请求名（无 note 时作主题）
- *     同目录另有 dashcam-rec-index.ndjson（每 session 一行）作为「行程表」，行内附 logRef 指向同时段日志段。
+ *     同目录另有 dashcam-rec-index.ndjson（每段一行）作为「行程表」，行内附 logRef 指向同时段日志段。
  *   落盘时序：进行中写 dashcam-rec-*.part（只 append）；x-done 或空闲超时后定稿——算 slug、改名、写索引。
+ *   跨天分段：报文行内 ts 落入新的本地日时，先定稿当前段，再以该行 ts 开新段（同一会话 seg+1）；
+ *     索引段 0 沿用原 sessionId，其后用 sessionId#N，分析侧按 index 把多段还原成一次会话。
+ *   刷新续录：扩展刷新会带着原 sessionId/x-start 回来，命中活动会话即续写；若会话已定稿（空闲兜底已触发）
+ *     或 server 重启过，则在 RESUME_WINDOW_MS 内重开最后一段文件继续 append（名字不变，索引覆盖同一行）。
  *
  * 2. POST /log —— 扩展日志（长期常开，无业务语义）：不分会话、不定稿、不建索引，
  *   按**天轮转直写**最终文件名（传统 logrotate 形态，崩溃不丢已写内容；文件名带 dashcam-log- 前缀）：
@@ -40,6 +44,9 @@ const IDLE_FINALIZE_MS = 3 * 60 * 1000; // 空闲超此值即定稿（done 批�
 const SWEEP_INTERVAL_MS = 30 * 1000;
 const MAX_BODY = 32 * 1024 * 1024; // 单批 body 上限 32MB
 const LOG_MAX_SEG = Number(process.env.DASHCAM_LOG_MAXSEG) || 32 * 1024 * 1024; // 日志单段字节保险丝
+// 已定稿会话仍接受同 sessionId 续写的窗口（扩展刷新/短暂断流会带原会话身份回来）。
+// 超窗即视为新录制：绝不能把隔夜的两段拼进同一文件。
+const RESUME_WINDOW_MS = 10 * 60 * 1000;
 
 // 存储分层与前缀（新规范）：报文 → store/rec/<uid>/dashcam-rec-*.ndjson；日志 → store/log/<uid>/dashcam-log-*.ndjson。
 // 目录归类 + 文件名前缀双保险，任一侧 glob 都不会误吞另一侧；rec 侧机器索引固定名 dashcam-rec-index.ndjson。
@@ -67,7 +74,7 @@ const NAME_PREFIX_RE = /^(GET|REQ|CMD|C2S|SEND)_/;
 
 fs.mkdirSync(OUT, { recursive: true });
 
-/** @type {Map<string,object>} sessionId -> 活动会话状态（含 .part 路径、cmd 统计） */
+/** @type {Map<string,object>} sessionId -> 活动会话状态（含当前段 .part 路径、段统计与索引键） */
 const active = new Map();
 /** @type {Map<string,Map<string,object>}> uid -> (sessionId -> 索引条目) */
 const indexes = new Map();
@@ -97,6 +104,36 @@ function fmtLocal(ts) {
   const d = new Date(ts);
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/**
+ * fmtLocal 的逆运算：本地紧凑时间 → 毫秒（解析失败回 0）。
+ * @param {string} s YYYYMMDDTHHMMSS
+ * @returns {number}
+ */
+function parseLocal(s) {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/.exec(String(s || ''));
+  if (!m) return 0;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+}
+
+/**
+ * 本地日键 YYYYMMDD（与日志归天同口径）——跨天分段与日志配对都用它。
+ * @param {number} ts 毫秒
+ * @returns {string}
+ */
+function dayKey(ts) {
+  return fmtLocal(ts).slice(0, 8);
+}
+
+/**
+ * ts 合理区间闸门（2001–2100）：0/NaN/秒当毫秒都归 0（按当前段处理，不据此切日）。
+ * @param {*} raw 行内 ts
+ * @returns {number} 合法毫秒或 0
+ */
+function validTs(raw) {
+  const t = Number(raw);
+  return t > 978307200000 && t < 4102444800000 ? t : 0;
 }
 
 /**
@@ -197,54 +234,285 @@ function writeIndex(uid, dir) {
 }
 
 /**
- * 定稿一个会话：算 slug → .part 重命名为最终名 → 追加索引行 → 出表。
+ * 段的索引键：段 0 沿用原 sessionId（旧工具/旧 index 口径不变），其后用 sessionId#N。
  * @param {string} sessionId
- * @param {object} s 活动会话状态
+ * @param {number} seg
+ * @returns {string}
  */
-function finalizeSession(sessionId, s) {
-  const dir = s.dir;
-  const slug = s.note ? '' : deriveSlug(s.nameCounts); // 有 note 时 note 即主题，不再叠 auto slug
-  const { name } = resolveName(dir, s.startLocal, s.note, slug);
-  const finalRel = path.join(REC_SUB, s.uidSeg, name);
-  // 重命名失败则保留 .part 不动，交给下次 sweep 重试
+function segKey(sessionId, seg) {
+  return seg === 0 ? sessionId : sessionId + '#' + seg;
+}
+
+/**
+ * 新建活动会话状态（段初值由 resetSegment 填）。
+ * @param {string} sessionId
+ * @param {string} uid
+ * @param {string} uidSeg
+ * @param {string} dir
+ * @param {number} start 会话启动时刻（x-start）
+ * @returns {object}
+ */
+function newSession(sessionId, uid, uidSeg, dir, start) {
+  return {
+    sessionId,
+    uid,
+    uidSeg,
+    dir,
+    start,
+    note: '',
+    lastSeen: Date.now(),
+    seg: 0,
+    entryKey: sessionId,
+    segStart: start,
+    segStartLocal: fmtLocal(start),
+    segDay: dayKey(start),
+    segName: null,
+    partFile: '',
+    segLines: 0,
+    segCounts: new Map(),
+    segSlug: '',
+    segLastSeen: Date.now(),
+  };
+}
+
+/**
+ * 重置会话的「当前段」状态并确定写入路径。
+ * finalName 非空 = 重开已定稿文件（名字不再变，定稿时只刷新索引）。
+ * @param {object} s
+ * @param {number} seg 段号
+ * @param {number} ts 段起始时刻
+ * @param {string|null} finalName 已定稿文件名（null 表示新段，先写 .part）
+ */
+function resetSegment(s, seg, ts, finalName) {
+  s.seg = seg;
+  s.entryKey = segKey(s.sessionId, seg);
+  s.segStart = ts;
+  s.segStartLocal = fmtLocal(ts);
+  s.segDay = dayKey(ts);
+  s.segName = finalName || null;
+  s.segLines = 0;
+  s.segCounts = new Map();
+  s.segSlug = '';
+  s.segLastSeen = Date.now();
+  s.partFile = finalName
+    ? path.join(s.dir, finalName)
+    : path.join(s.dir, `${REC_PREFIX}${s.segStartLocal}-${s.sessionId}.part.ndjson`);
+}
+
+// .part 已写部分统计恢复上限：超过此体积不再全扫（避免 server 重启时同步读大文件阻塞事件循环；
+// 此时索引 lines 少算历史，权威行数以实际文件为准——与 README 的口径一致）。
+const PART_SCAN_MAX = 16 * 1024 * 1024;
+
+/**
+ * 从已存在的 .part 恢复段统计（server 重启后续写时，之前进程写入的段尚未来得及进索引）。
+ * @param {string} partFile
+ * @returns {{lines:number, counts:Map<string,number>}|null} 超限/读失败回 null
+ */
+function recoverPartStats(partFile) {
   try {
-    if (fs.existsSync(s.partFile)) fs.renameSync(s.partFile, path.join(dir, name));
-    else {
-      console.warn('[dashcam] finalize: part missing', s.partFile);
+    const st = fs.statSync(partFile);
+    if (!st.size || st.size > PART_SCAN_MAX) return null;
+    const counts = new Map();
+    let lines = 0;
+    for (const line of fs.readFileSync(partFile, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      lines += 1;
+      try {
+        const e = JSON.parse(line);
+        const nm = e ? e.name || e.dir + ':' + e.cmd : '';
+        if (nm) counts.set(nm, (counts.get(nm) || 0) + 1);
+      } catch (_) {
+        /* 坏行计入行数，不参与 cmd 统计 */
+      }
     }
-  } catch (e) {
-    console.error('[dashcam] finalize rename fail', sessionId, e.message);
-    return;
+    return { lines, counts };
+  } catch (_) {
+    return null;
   }
-  const top = [...s.nameCounts.entries()]
+}
+
+/**
+ * 续录探测：同 sessionId 在磁盘上还有未定稿 .part（server 重启/短暂失联），
+ * 或 index 里已定稿的最后一段仍在新鲜窗内（页面刷新跨过空闲定稿）→ 重开继续 append。
+ * 超窗不续：把隔夜的两段拼进同一文件比切成两个会话更糟。
+ * @param {string} sessionId
+ * @param {string} uid
+ * @param {string} uidSeg
+ * @param {string} dir
+ * @param {number} segTs 段起始候选（本批首条有效 ts，缺省 x-start）
+ * @returns {object|null}
+ */
+function resumeSession(sessionId, uid, uidSeg, dir, segTs) {
+  // 1) 同名 .part 仍在盘上（按 sessionId 后缀扫：覆盖跨天滚动后的当前段，以及 server 重启时
+  //    本批首条 ts 已不是该段起点的情况）——直接续写
+  let partFile = path.join(dir, `${REC_PREFIX}${fmtLocal(segTs)}-${sessionId}.part.ndjson`);
+  if (!fs.existsSync(partFile)) {
+    const suffix = '-' + sessionId + '.part.ndjson';
+    let best = '';
+    let bestAt = 0;
+    try {
+      for (const n of fs.readdirSync(dir)) {
+        if (!n.startsWith(REC_PREFIX) || !n.endsWith(suffix)) continue;
+        const at = fs.statSync(path.join(dir, n)).mtimeMs;
+        if (at > bestAt) {
+          bestAt = at;
+          best = n;
+        }
+      }
+    } catch (_) {
+      /* 目录读失败按无 .part 处理 */
+    }
+    if (best) partFile = path.join(dir, best);
+  }
+  if (fs.existsSync(partFile)) {
+    // 续写必须沿用该 .part 名字里的段起点（定稿时据此命名，不得因本批到达时刻而漂移）
+    const m = /^dashcam-rec-(\d{8}T\d{6})-/.exec(path.basename(partFile));
+    const segStart = (m && parseLocal(m[1])) || segTs;
+    // 段号不能无脑归 0：跨天滚动后的当前段可能是 seg1/2…，重开时若覆盖 seg0 的索引行会丢一段行程。
+    // 用 index 里同会话已定稿的最大段号推断：起点能对上就沿用那段号，对不上则为「下一段」。
+    const idx0 = loadIndex(uid, dir);
+    const local = m ? m[1] : fmtLocal(segStart);
+    let seg = -1;
+    let maxSeg = -1;
+    for (const e of idx0.values()) {
+      const sid = e.session || String(e.sessionId || '').split('#')[0];
+      if (sid !== sessionId) continue;
+      const es = Number(e.seg) || 0;
+      maxSeg = Math.max(maxSeg, es);
+      if (e.start && fmtLocal(Number(e.start)) === local) seg = es;
+    }
+    if (seg < 0) seg = maxSeg + 1;
+    const s = newSession(sessionId, uid, uidSeg, dir, segStart);
+    resetSegment(s, seg, segStart, null);
+    s.partFile = partFile;
+    // 重启前写入的段还没进索引：从 .part 恢复行数/cmd 统计，避免定稿时 lines 少算、slug 失真
+    const prev = recoverPartStats(partFile);
+    if (prev) {
+      s.segLines = prev.lines;
+      s.segCounts = prev.counts;
+    }
+    active.set(sessionId, s);
+    console.log('[dashcam] resume .part session=%s seg=%d', sessionId, seg);
+    return s;
+  }
+  // 2) index 里已定稿：窗口内重开最后一段（文件名不变，索引覆盖同一行）
+  const idx = loadIndex(uid, dir);
+  let last = null;
+  for (const e of idx.values()) {
+    if (!e || !e.sessionId) continue;
+    const sid = e.session || String(e.sessionId).split('#')[0];
+    if (sid !== sessionId) continue;
+    if (!last || (Number(e.seg) || 0) >= (Number(last.seg) || 0)) last = e;
+  }
+  if (!last) return null;
+  const end = Number(last.end) || 0;
+  if (!end || Date.now() - end > RESUME_WINDOW_MS) return null;
+  const rel = String(last.file || '')
+    .split('/')
+    .join(path.sep);
+  const abs = path.isAbsolute(rel) ? rel : path.join(OUT, rel);
+  if (!last.file || !fs.existsSync(abs)) return null;
+  const s = newSession(sessionId, uid, path.basename(path.dirname(abs)), path.dirname(abs), segTs);
+  resetSegment(s, Number(last.seg) || 0, Number(last.start) || segTs, path.basename(abs));
+  s.segLines = Number(last.lines) || 0; // 续写在该段原有行数上累加
+  s.segCounts = new Map(Array.isArray(last.top) ? last.top : []);
+  s.segSlug = String(last.slug || '');
+  s.note = String(last.note || '');
+  active.set(sessionId, s);
+  console.log('[dashcam] resume finalized session=%s seg=%d -> %s', sessionId, s.seg, s.segName);
+  return s;
+}
+
+/**
+ * 定稿当前段：算 slug → .part 重命名为最终名 → 写索引（段 0 键=sessionId，其后 sessionId#N）。
+ * 重开已定稿段（segName 非空）只刷新索引行，不改名。
+ * @param {object} s 活动会话状态
+ * @returns {boolean} 是否定稿成功（失败保留 .part，交给下次 sweep 重试）
+ */
+function finalizeSegment(s) {
+  const dir = s.dir;
+  if (!s.segName) {
+    s.segSlug = s.note ? '' : deriveSlug(s.segCounts); // 有 note 时 note 即主题，不再叠 auto slug
+    const { file } = resolveName(dir, s.segStartLocal, s.note, s.segSlug);
+    try {
+      if (fs.existsSync(s.partFile)) fs.renameSync(s.partFile, file);
+      else {
+        console.warn('[dashcam] finalize: part missing', s.partFile);
+      }
+      s.segName = path.basename(file);
+    } catch (e) {
+      console.error('[dashcam] finalize rename fail', s.sessionId, e.message);
+      return false;
+    }
+  }
+  const end = s.segLastSeen || s.lastSeen;
+  const top = [...s.segCounts.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 12)
     .map((x) => [x[0], x[1]]);
+  const finalRel = path.join(REC_SUB, s.uidSeg, s.segName);
   const entry = {
     file: finalRel.split(path.sep).join('/'),
     uid: s.uid,
-    sessionId,
-    start: s.start,
-    end: s.lastSeen,
-    durMs: Math.max(0, s.lastSeen - s.start),
-    lines: s.lines,
-    slug,
+    sessionId: s.entryKey,
+    session: s.sessionId,
+    seg: s.seg,
+    start: s.segStart,
+    end,
+    durMs: Math.max(0, end - s.segStart),
+    lines: s.segLines,
+    slug: s.segSlug,
     note: s.note,
     finalized: true,
     top,
     // 同时段日志软引用（查询时配对，不耦合生命周期）：日志按天轮转，窗内可能跨多个段文件
-    logRef: s.uidSeg ? { dir: LOG_SUB + '/' + s.uidSeg, from: s.start, to: s.lastSeen } : null,
+    logRef: s.uidSeg ? { dir: LOG_SUB + '/' + s.uidSeg, from: s.segStart, to: end } : null,
   };
-  const idx = loadIndex(s.uid, dir);
-  idx.set(sessionId, entry);
-  writeIndex(s.uid, dir);
-  active.delete(sessionId);
-  console.log('[dashcam] finalized session=%s -> %s (%d lines)', sessionId, finalRel, s.lines);
+  const idx = loadIndex(s.uid, s.dir);
+  idx.set(s.entryKey, entry);
+  writeIndex(s.uid, s.dir);
+  console.log(
+    '[dashcam] finalized session=%s seg=%d -> %s (%d lines)',
+    s.sessionId,
+    s.seg,
+    entry.file,
+    s.segLines,
+  );
+  return true;
+}
+
+/**
+ * 关闭会话：定稿当前段并出表；定稿失败则保留在活动表等下一轮 sweep 重试。
+ * @param {string} sessionId
+ * @param {object} s
+ */
+function closeSession(sessionId, s) {
+  if (finalizeSegment(s)) active.delete(sessionId);
+}
+
+/**
+ * 跨天滚段：先定稿当前段，再用新日首条 ts 开下一段（同一会话 seg+1）。
+ * 定稿失败时不滚（数据继续写原段，下一批再试），避免旧段成孤儿。
+ * @param {object} s
+ * @param {number} ts 新段首条报文 ts
+ * @returns {boolean}
+ */
+function rollSegment(s, ts) {
+  if (!finalizeSegment(s)) return false;
+  const seg = s.seg + 1;
+  resetSegment(s, seg, ts, null);
+  try {
+    fs.appendFileSync(s.partFile, ''); // touch 新段空文件
+  } catch (e) {
+    console.error('[dashcam] roll touch fail', s.partFile, e.message);
+  }
+  console.log('[dashcam] rolled session=%s -> seg=%d (%s)', s.sessionId, seg, s.segStartLocal);
+  return true;
 }
 
 // ── 报文摄入 ──────────────────────────────────────────────────────
 /**
- * 处理一批 NDJSON：累加到该 session 的 .part，更新统计；done 则立即定稿。
+ * 处理一批 NDJSON：按行内 ts 归段（跨本地日自动切段）后追加，更新段统计；done 立即定稿。
  * @param {{session?:string, uid?:string, start?:string, note?:string, done?:string}} headers
  * @param {string} ndjson
  */
@@ -256,49 +524,65 @@ function ingest(headers, ndjson) {
   const startHdr = Number(headers['x-start']);
   const start = Number.isFinite(startHdr) && startHdr > 0 ? startHdr : Date.now();
 
+  const text = String(ndjson || '').trim();
+  const parsed = [];
+  let firstTs = 0;
+  for (const line of text ? text.split('\n') : []) {
+    if (!line.trim()) continue;
+    let e = null;
+    try {
+      e = JSON.parse(line);
+    } catch (_) {
+      /* 坏行照样落盘，只是不参与统计/归段 */
+    }
+    const ts = validTs(e && e.ts);
+    const nm = e ? e.name || e.dir + ':' + e.cmd : '';
+    parsed.push({ line, ts, nm });
+    if (!firstTs && ts) firstTs = ts;
+  }
+
   let s = active.get(sessionId);
   if (!s) {
     const uidSeg = sanitize(uid, 60) || 'anon';
     const dir = path.join(OUT, REC_SUB, uidSeg);
     fs.mkdirSync(dir, { recursive: true });
-    const startLocal = fmtLocal(start);
-    s = {
-      uid,
-      uidSeg,
-      dir,
-      start,
-      startLocal,
-      note: sanitizeNote(noteRaw), // note 允许中文，仅去路径/控制字符
-      nameCounts: new Map(),
-      lines: 0,
-      lastSeen: Date.now(),
-      partFile: path.join(dir, `${REC_PREFIX}${startLocal}-${sessionId}.part.ndjson`),
-    };
-    active.set(sessionId, s);
-    fs.appendFileSync(s.partFile, ''); // touch 空文件，后续 append 续写
-  } else if (noteRaw) {
-    s.note = sanitizeNote(noteRaw); // 允许录制中改标签，取最后一次
-  }
-
-  const text = ndjson.trim();
-  if (text) {
-    const body = text.endsWith('\n') ? text : text + '\n';
-    fs.appendFileSync(s.partFile, body); // 同步 append：与 sweep 的重命名串行安全
-    s.lines += body.split('\n').filter(Boolean).length;
-    for (const line of body.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const e = JSON.parse(line);
-        const nm = e.name || e.dir + ':' + e.cmd;
-        s.nameCounts.set(nm, (s.nameCounts.get(nm) || 0) + 1);
-      } catch (_) {
-        /* 非单行 JSON，忽略统计 */
-      }
+    // 段起点：同日沿用 x-start（与扩展侧续录凭据一致，重启后可按名命中 .part）；
+    // 首批已跨日时改用首条报文 ts，避免给前一天造一个空段
+    const segTs = firstTs && dayKey(firstTs) !== dayKey(start) ? firstTs : start;
+    s = resumeSession(sessionId, uid, uidSeg, dir, segTs);
+    if (!s) {
+      s = newSession(sessionId, uid, uidSeg, dir, start);
+      resetSegment(s, 0, segTs, null);
+      active.set(sessionId, s);
+      fs.appendFileSync(s.partFile, ''); // touch 空文件，后续 append 续写
     }
   }
-  s.lastSeen = Date.now();
+  if (noteRaw) s.note = sanitizeNote(noteRaw); // 允许录制中改标签，取最后一次
 
-  if (headers['x-done'] === '1') finalizeSession(sessionId, s);
+  let buf = [];
+  const flushBuf = () => {
+    if (!buf.length) return;
+    const body = buf.join('\n') + '\n';
+    try {
+      fs.appendFileSync(s.partFile, body); // 同步 append：与 sweep 的重命名串行安全
+    } catch (e) {
+      console.error('[dashcam] ingest append fail', s.partFile, e.message);
+    }
+    buf = [];
+  };
+  for (const p of parsed) {
+    if (p.ts && dayKey(p.ts) !== s.segDay) {
+      flushBuf();
+      rollSegment(s, p.ts); // 失败则继续写当前段，下一批再试
+    }
+    buf.push(p.line);
+    s.segLines += 1;
+    if (p.nm) s.segCounts.set(p.nm, (s.segCounts.get(p.nm) || 0) + 1);
+  }
+  flushBuf();
+  s.lastSeen = s.segLastSeen = Date.now();
+
+  if (headers['x-done'] === '1') closeSession(sessionId, s);
 }
 
 /**
@@ -477,17 +761,17 @@ const server = http.createServer(async (req, res) => {
   res.end('{"error":"not found"}');
 });
 
-// 空闲定稿兜底：done 批若丢失，超时无新批的会话在此收尾
+// 空闲定稿兜底：done 批若丢失，超时无新批的会话在此收尾（定稿当前段并出表）
 const sweeper = setInterval(() => {
   const now = Date.now();
   for (const [id, s] of [...active]) {
-    if (now - s.lastSeen > IDLE_FINALIZE_MS) finalizeSession(id, s);
+    if (now - s.lastSeen > IDLE_FINALIZE_MS) closeSession(id, s);
   }
 }, SWEEP_INTERVAL_MS);
 
 function shutdown() {
   console.log('\n[dashcam] shutting down, finalizing %d active session(s)', active.size);
-  for (const [id, s] of [...active]) finalizeSession(id, s);
+  for (const [id, s] of [...active]) closeSession(id, s);
   clearInterval(sweeper);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1000).unref();
@@ -498,6 +782,6 @@ process.on('SIGTERM', shutdown);
 server.listen(PORT, HOST, () => {
   console.log('[dashcam] listening http://' + HOST + ':' + PORT + '  ->  ' + OUT);
   console.log(
-    '[dashcam] POST /ingest(报文会话) · POST /log(日志天轮转) · GET / · 命名 store/<uid>/<startLocal>[-<note>][-<slug>].ndjson · index.ndjson 侧车',
+    '[dashcam] POST /ingest(报文会话，跨天自动分段) · POST /log(日志天轮转) · GET / · 命名 store/rec/<uid>/dashcam-rec-<segStartLocal>[-<note>][-<slug>].ndjson · dashcam-rec-index.ndjson 侧车',
   );
 });

@@ -238,7 +238,9 @@ function setConfig(id, cfg) {
       log.warn('configure threw: %s', id, err);
     }
   }
-  recompute(entry);
+  // 任一条目开关变化都可能改变跨功能门控的结论（如「广告奖励领取」在至尊月卡开启时退位），
+  // 故重算全部条目而非仅当前条目；activate/pause 均幂等，未变化的条目不受影响。
+  recomputeAll();
 }
 
 /**
@@ -265,6 +267,18 @@ function isRunning(id) {
 }
 
 /**
+ * 功能是否处于启用态（面板开关，不看门控）。
+ * 供跨功能判据使用（如「广告奖励领取」在至尊月卡开启时置灰退位）；
+ * 与 isRunning 的区别：enabled 是用户意图，running 还需已安装且所有门控放行。
+ * @param {string} id 功能 id
+ * @returns {boolean}
+ */
+function isEnabled(id) {
+  const entry = entries.get(id);
+  return !!(entry && entry.enabled);
+}
+
+/**
  * 已注册说明书列表（按注册顺序，Map 保序）。registry/ui 据此渲染面板、收集存储与默认值。
  * @returns {object[]} spec 数组
  */
@@ -277,4 +291,4 @@ function list() {
 /**
  * 调度中枢对外接口面（唯一导出）
  */
-export const reactor = { register, setConfig, registerGate, isRunning, list };
+export const reactor = { register, setConfig, registerGate, isRunning, isEnabled, list };

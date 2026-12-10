@@ -211,7 +211,7 @@ test('load：DOM 源 detached（真机常态）→ GL 帧缓冲回读兜底转 d
   const prevCanvas = globalThis.document.querySelector;
   globalThis.window.cc = { game: { _renderContext: fakeGl } };
   globalThis.document.querySelector = () => null; // gameGl 只走 cc.game._renderContext
-  let got = null;
+  let got;
   try {
     got = withDetachedDom(() => {
       let r = null;
@@ -254,7 +254,7 @@ test('load：无 GL 环境（cc 未定义）且 DOM 路径失败 → 回空串�
   const prevCanvas = globalThis.document.querySelector;
   delete globalThis.window.cc;
   globalThis.document.querySelector = () => null;
-  let got = null;
+  let got;
   try {
     got = withDetachedDom(() => {
       let r = null;

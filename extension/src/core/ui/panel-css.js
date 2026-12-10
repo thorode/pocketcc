@@ -274,15 +274,23 @@ export const PANEL_CSS = `
     /* 槽位网格字段（type:'slotgrid'，快捷战斗触屏条的按钮布局）：左侧金色九宫格 = 已装配，
        右侧中性九宫格 = 未装配（无文字标签，全靠边框颜色区分）。项只能拖拽（pointer 绑定在
        type module 里，见 slotgrid.js）：右格拖进左格即启用、左格换位、左格拖回右侧即移除；
-       格子/网格上 touch-action:none 防面板滚动抢手势。 */
-    .pc-slotgrid{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
+       格子/网格上 touch-action:none 防面板滚动抢手势。
+       两栏之间一条实心浅蓝双向箭头（纯装饰，SVG 一条 path 填充，描边在窄尺寸下显细）：
+       自身宽 clamp(15~18px)、两侧间距 5px，中缝 25~28px，整组居中，富余留白落在面板两侧；
+       窄屏格子 40→36/32px 给它腾位，否则 320 视口两栏会横向溢出。 */
+    .pc-slotgrid{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;
+      --pc-sg-cell:clamp(32px,10vw,40px);}
     .pc-sgtitle{display:flex;align-items:center;justify-content:space-between;gap:8px;}
-    .pc-sgcols{display:flex;align-items:flex-start;gap:8px;width:100%;}
+    .pc-sgcols{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;}
     .pc-sggrid,.pc-sgpoolgrid{flex:0 0 auto;display:grid;gap:3px;padding:2px;border-radius:10px;
       -webkit-user-select:none;user-select:none;}
     .pc-sggrid{border:1px solid rgba(232,197,106,.9);background:rgba(232,197,106,.07);}
     .pc-sgpoolgrid{border:1px dashed rgba(255,255,255,.3);}
-    .pc-sgcell{display:flex;align-items:center;justify-content:center;height:40px;border-radius:7px;
+    .pc-sgswap{flex:0 0 clamp(15px,3.6vw,18px);display:flex;align-items:center;pointer-events:none;
+      color:rgba(127,196,255,.95);}
+    .pc-sgvec{display:block;width:100%;height:18px;filter:drop-shadow(0 0 2.5px rgba(127,196,255,.38));}
+    .pc-sgvec path{fill:currentColor;}
+    .pc-sgcell{display:flex;align-items:center;justify-content:center;height:var(--pc-sg-cell);border-radius:7px;
       border:1px dashed rgba(255,255,255,.22);font-weight:700;font-size:var(--pc-fs-l1);color:#e8eef7;}
     .pc-sggrid .pc-sgcell{border-color:rgba(232,197,106,.45);}
     .pc-sgcell.pc-sgon{border-style:solid;border-color:#e8c56a;background:rgba(232,197,106,.16);cursor:grab;touch-action:none;}
@@ -457,12 +465,16 @@ export const PANEL_CSS = `
       border:1px solid rgba(255,255,255,.4);background:transparent;color:#cfe8ff;}
     @media (hover:hover){.pc-moptall:hover,.pc-moptnone:hover{background:rgba(255,255,255,.1);}}
     .pc-moptgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:4px 8px;width:100%;}
-    .pc-mopt{display:flex;align-items:center;gap:4px;font-size:var(--pc-fs-s1);min-width:0;cursor:pointer;}
-    .pc-mopt input[type=checkbox]{width:14px;height:14px;cursor:pointer;flex:0 0 auto;}
+    .pc-mopt{display:flex;align-items:flex-start;gap:4px;font-size:var(--pc-fs-s1);min-width:0;cursor:pointer;line-height:1.3;}
+    /* checkbox 左右外边距收窄到 2px（浏览器默认 4/3px 会白吃掉窄列宽度，间距统一交给 gap） */
+    .pc-mopt input[type=checkbox]{width:14px;height:14px;cursor:pointer;flex:0 0 auto;margin:1px 2px 0;}
     /* 达勾选上限后的未选项（fd.maxSelect）：置灰不可点，与已选项拉开对比 */
     .pc-mopt.pc-moptdis{opacity:.42;cursor:default;}
     .pc-mopt input[type=checkbox]:disabled{cursor:default;}
-    .pc-mopt span,.pc-mopt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+    /* 选项名超列宽时换行完整显示，不截断（机甲/场地等长名）；anywhere 让 min-content 可收缩，窄列也能断行 */
+    .pc-mopt span,.pc-mopt{white-space:normal;overflow-wrap:anywhere;}
+    /* 短标签字段（fd.nowrap）：禁止折字，列宽不够时由 grid track 的 min-content 撑开列而不是把两字拆两行 */
+    .pc-mopt.pc-moptnw{white-space:nowrap;overflow-wrap:normal;}
     /* 矩阵布局（fd.matrix）：原生 table，border-spacing:0 + 单侧边框避免双线，圆角生效 */
     table.pc-mmtx{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--pc-fs-s2);
       border:1px solid rgba(255,255,255,.15);border-radius:6px;overflow:hidden;}

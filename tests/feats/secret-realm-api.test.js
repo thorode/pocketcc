@@ -194,3 +194,41 @@ test('teamProtocols：命名导出形态的常量模块（无 default）也能�
   assert.equal(p.pushApply, 21514);
   assert.equal(p.pushInfo, 21538);
 });
+
+// ── 活动快照新旧仲裁：游戏池只由游戏内 UI 刷新，本端 9470 只落缓存 ──
+
+/** 归一前的游戏 info 桩（字段口径同 PabActivityTimeBar） */
+function infoRow(over) {
+  const now = Date.now();
+  return Object.assign(
+    {
+      type: 1,
+      state: 3,
+      startTimeMs: now - 26 * 3600e3,
+      endTime: now + 22 * 3600e3,
+      fightTime: 0,
+      currStageEndTimeMs: now + 600e3,
+      battleTimeMsList: [now - 23 * 3600e3, now + 600e3],
+      prepareTimeSec: 1800,
+      fightDurationSec: 3300,
+    },
+    over,
+  );
+}
+
+test('activitySnapshot：本端 9470 落地后不被陈旧游戏池遮蔽（周日自动登记即时生效）', () => {
+  const sun = Date.now() + 600e3;
+  TEAM_INSTANCE.baseActivityInfo = infoRow({ fightTime: 0 });
+  assert.equal(secretRealm.activitySnapshot().fightMs, 0, '无缓存时用游戏池');
+  // 引擎自己拉的 9470：服务端已把 fightTime 登记为当日周日场，而游戏池未刷新（仍 fightTime=0）
+  secretRealm.noteActivityInfo(infoRow({ fightTime: sun }));
+  assert.equal(
+    secretRealm.activitySnapshot().fightMs,
+    sun,
+    '缓存更新即生效，不被旧池 fightTime=0 遮蔽（否则周日选项持续置灰、写包闸持续 not-signed）',
+  );
+  // 游戏内 UI 随后刷新池到更新阶段（state 4）→ 池内容真变化，重新以池为准
+  TEAM_INSTANCE.baseActivityInfo = infoRow({ fightTime: sun, state: 4 });
+  assert.equal(secretRealm.activitySnapshot().state, 4, '池内容变化后以池为准');
+  delete TEAM_INSTANCE.baseActivityInfo;
+});

@@ -62,7 +62,7 @@ function mkRig(over = {}) {
   const kicks = [];
   let latch = null;
   const drive = Object.assign(
-    { enabled: false, petLevel: 2, warnStand: false, shopDwellMs: 2000 },
+    { enabled: false, petLevel: 2, wildEngage: 'evade', bossEngage: 'stand', shopDwellMs: 2000 },
     over.drive,
   );
   const base = Object.assign(

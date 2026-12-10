@@ -9,9 +9,8 @@
 //   ④ 请 SW 代读文本后内联注入（绕过隔离世界 fetch 限制）。
 // 两份脚本启动时会在 <html> 上写 data-pcc-at / data-pcc-main 标记（DOM 属性跨世界共享），
 // 本脚本读到标记就让位——支持 world:"MAIN" 的浏览器（桌面 Chrome/Edge）上行为与加兜底前完全一致；
-// 共享的幂等守卫（__pocketccAntiThrottleInited / __pocketccInited）再兜一道，保证任何时序下都不双跑。
-import { CRED_KEY } from './core/constants.js';
-
+// 共享的幂等守卫（__pocketccAntiThrottleInited / __pccShellInited）再兜一道，保证任何时序下都不双跑。
+import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
 
 (() => {
   // 幂等守卫：同一隔离世界里引导脚本只允许跑一份（扩展重载后新旧实例并存的竞态与 bridge 同口径）。
@@ -21,8 +20,28 @@ import { CRED_KEY } from './core/constants.js';
   /** @type {string} 回放源真键（游戏 LocalStorageUtils 的真键带 topwar_ 前缀） */
   const REPLAY_KEY = 'topwar_app_serverToken';
 
+  /** @type {string} page-boot 写给 token-shim 的目标 token 属性（存在即本 tab 有明确目标，空串=严格未命中） */
+  const TOKEN_ATTR = 'data-pcc-token';
+
   /** @type {string} 本标签目标 uid 的会话记忆键（sessionStorage 按标签隔离且刷新保留） */
   const SESSION_UID_KEY = 'pocketcc.tabUid';
+
+  // 登录模式标记：URL 带 pcc_login=1 时写入 sessionStorage。本脚本 document_start 执行、早于游戏
+  // 加载器（后者会把 query 整个替换成 ?t=时间戳），而 sessionStorage 按标签隔离且跨同标签跳转保留，
+  // 供 MAIN world 的 auto-login 读取以跳过免密 token 重放、让游戏停在自身扫码登录界面。
+  // 登录成功后由 auto-login 的 LOGIN_SUCCESS 清除，本标签恢复免密。
+  let loginMode = false;
+  try {
+    if (LOGIN_PARAM_RE.test(location.search)) sessionStorage.setItem(LOGIN_MODE_KEY, '1');
+    loginMode = sessionStorage.getItem(LOGIN_MODE_KEY) === '1';
+  } catch (e) {
+    // 存储被禁用：登录模式退化为普通模式
+  }
+  if (loginMode) {
+    // 显式未命中：token-shim 在本标签内对所有 token/loginFlowArgs 读返回 null。否则扫码前
+    // 共享存储里别的标签的旧凭证会被 popup 捕获成「当前账号」（登录后 setItem 会自动同步回真实 token）。
+    document.documentElement.setAttribute(TOKEN_ATTR, '');
+  }
 
   /**
    * 清掉回放键、登录参数兜底键与形似别名键：库中无本次 URL uid 的凭证时必须做，否则远程体会重放
@@ -60,12 +79,12 @@ import { CRED_KEY } from './core/constants.js';
         const rec = doc && doc.entries && doc.entries[uid];
         if (!rec || !rec.serverInfoToken) {
           // 空串不是「无目标」而是「本 tab 明确未命中」：token-shim 会拦截读取并返回 null
-          document.documentElement.setAttribute('data-pcc-token', '');
+          document.documentElement.setAttribute(TOKEN_ATTR, '');
           clearTokens();
           return;
         }
         // 供 MAIN world 的 token-shim 做每标签读取隔离（共享 localStorage 会被其它标签覆盖）
-        document.documentElement.setAttribute('data-pcc-token', rec.serverInfoToken);
+        document.documentElement.setAttribute(TOKEN_ATTR, rec.serverInfoToken);
         // 游戏 LocalStorageUtils 落盘时包一层 JSON 壳，预置必须同口径
         localStorage.setItem(REPLAY_KEY, JSON.stringify(rec.serverInfoToken));
         // 旧登录参数含上一次账号的 serverInfoToken，留着会被兜底重放（auto-login 命中时本就会删）
@@ -98,59 +117,60 @@ import { CRED_KEY } from './core/constants.js';
     }
   }
 
-  // 预置必须在游戏读 token 之前发起：document_start 的 storage 回调远早于游戏登录流程。
-  // 目标 uid 以 URL 为准；URL 没有时回退 sessionStorage 记忆——游戏登录成功后常整页跳转到不带
-  // query 的地址（真机实证：刷新时 URL 已无 ?uid=），若只认 URL，刷新就会重放共享存储里
-  // 最后登录账号的 token（串号/互踢）。sessionStorage 按标签隔离且刷新保留，正好承载
-  // 「这个标签属于哪个账号」。
-  let hasUrlUid = false;
-  let urlUid = '';
-  try {
-    const url = new URL(location.href);
-    hasUrlUid = url.searchParams.has('uid');
-    urlUid = url.searchParams.get('uid') || '';
-  } catch (e) {
-    // 解析失败按无 uid 处理（旧行为）
-  }
-
-  let wantedUid = '';
-  if (hasUrlUid && !/^\d+$/.test(urlUid)) {
-    // 非法 uid 不可能命中库：按未命中清 token，并清标签记忆，避免回退旧账号
+  // 登录模式标签不预置 token、不记忆归属：目标就是停在扫码界面（标记在 LOGIN_SUCCESS 后清除，之后恢复正常）。
+  if (!loginMode) {
+    // 预置必须在游戏读 token 之前发起：document_start 的 storage 回调远早于游戏登录流程。
+    // 目标 uid 以 URL 为准；URL 没有时回退 sessionStorage 记忆——游戏登录成功后常整页跳转到不带
+    // query 的地址（真机实证：刷新时 URL 已无 ?uid=），若只认 URL，刷新就会重放共享存储里
+    // 最后登录账号的 token（串号/互踢）。sessionStorage 按标签隔离且刷新保留，正好承载
+    // 「这个标签属于哪个账号」。
+    let hasUrlUid = false;
+    let urlUid = '';
     try {
-      sessionStorage.removeItem(SESSION_UID_KEY);
+      const url = new URL(location.href);
+      hasUrlUid = url.searchParams.has('uid');
+      urlUid = url.searchParams.get('uid') || '';
     } catch (e) {
-      // 存储被禁用时忽略
+      // 解析失败按无 uid 处理（旧行为）
     }
-    document.documentElement.setAttribute('data-pcc-token', '');
-    clearTokens();
-  } else {
-    if (hasUrlUid) {
-      wantedUid = urlUid;
-      try {
-        sessionStorage.setItem(SESSION_UID_KEY, urlUid);
-      } catch (e) {
-        // 存储被禁用时不影响本次预置
-      }
-    } else {
-      try {
-        const saved = sessionStorage.getItem(SESSION_UID_KEY) || '';
-        if (/^\d+$/.test(saved)) wantedUid = saved;
-      } catch (e) {
-        // 存储被禁用时按无 uid 处理
-      }
-    }
-    if (wantedUid) presetToken(wantedUid);
-  }
 
-  if (wantedUid) {
-    document.addEventListener('DOMContentLoaded', () => keepUid(wantedUid), { once: true });
-    window.addEventListener('load', () => keepUid(wantedUid), { once: true });
-    // 游戏路由可能在 load 之后才改写 query，再校验一次（越晚越可能撞上游戏自己的跳转）
-    window.addEventListener(
-      'load',
-      () => setTimeout(() => keepUid(wantedUid), 3000),
-      { once: true },
-    );
+    let wantedUid = '';
+    if (hasUrlUid && !/^\d+$/.test(urlUid)) {
+      // 非法 uid 不可能命中库：按未命中清 token，并清标签记忆，避免回退旧账号
+      try {
+        sessionStorage.removeItem(SESSION_UID_KEY);
+      } catch (e) {
+        // 存储被禁用时忽略
+      }
+      document.documentElement.setAttribute(TOKEN_ATTR, '');
+      clearTokens();
+    } else {
+      if (hasUrlUid) {
+        wantedUid = urlUid;
+        try {
+          sessionStorage.setItem(SESSION_UID_KEY, urlUid);
+        } catch (e) {
+          // 存储被禁用时不影响本次预置
+        }
+      } else {
+        try {
+          const saved = sessionStorage.getItem(SESSION_UID_KEY) || '';
+          if (/^\d+$/.test(saved)) wantedUid = saved;
+        } catch (e) {
+          // 存储被禁用时按无 uid 处理
+        }
+      }
+      if (wantedUid) presetToken(wantedUid);
+    }
+
+    if (wantedUid) {
+      document.addEventListener('DOMContentLoaded', () => keepUid(wantedUid), { once: true });
+      window.addEventListener('load', () => keepUid(wantedUid), { once: true });
+      // 游戏路由可能在 load 之后才改写 query，再校验一次（越晚越可能撞上游戏自己的跳转）
+      window.addEventListener('load', () => setTimeout(() => keepUid(wantedUid), 3000), {
+        once: true,
+      });
+    }
   }
 
   /**

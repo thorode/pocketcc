@@ -266,6 +266,68 @@ test('未知积分档类型保守跳过，重复 pt 去重', () => {
   assert.deepEqual(model.claimableScoreTiers(a), [40]);
 });
 
+test('循环盒按 box_score/base 计算且受 revice_box_num 上限约束', () => {
+  const a = activity('1', {
+    showUiType: 'ACTIVITY_EB_FIELD_DOUBLE_BP',
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { box_score: 800, revice_box_num: 8 },
+  });
+  assert.equal(model.claimableLoopBoxCount(a), 1);
+  a.extra.box_score = 1300;
+  a.extra.revice_box_num = 5;
+  assert.equal(model.claimableLoopBoxCount(a), 2);
+  a.extra.revice_box_num = 300;
+  assert.equal(model.claimableLoopBoxCount(a), 0);
+  a.extra.revice_box_num = 299;
+  assert.equal(model.claimableLoopBoxCount(a), 1);
+  a.extra.box_score = 499;
+  a.extra.revice_box_num = 0;
+  assert.equal(model.claimableLoopBoxCount(a), 0);
+});
+
+test('循环盒拒绝缺失或畸形的 infinite_reward 与状态', () => {
+  const withParas = (paras, extra) => activity('1', { act_paras: paras, extra });
+  assert.equal(model.claimableLoopBoxCount(activity('1')), 0);
+  assert.equal(
+    model.claimableLoopBoxCount(withParas({}, { box_score: 600, revice_box_num: 0 })),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '0|1|2' }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|bad' }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: ['500|1|3'] }, { box_score: 600, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|3' }, { box_score: -1, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(
+      withParas({ infinite_reward: '500|1|3' }, { box_score: true, revice_box_num: 0 }),
+    ),
+    0,
+  );
+  assert.equal(
+    model.claimableLoopBoxCount(withParas({ infinite_reward: '500|1|3' }, { box_score: 600 })),
+    0,
+  );
+});
+
 test('联盟 BP 只返回 state=1 任务 ID，Int64 按字符串且去重', () => {
   const a = activity('9007199254740993', {
     showUiType: 'ActivityAllianceBP',
@@ -366,6 +428,21 @@ test('应急背包只领合法未领项，按 3135 全部领取且保留 Int64 �
   assert.deepEqual(model.claimableSpecialRewards(a), []);
 });
 
+test('应急背包 number id 按原类型下发（服务端按参数类型校验，字符串必被 common_159995 拒）', () => {
+  const a = activity(973000, {
+    showUiType: 'activity_center_UI',
+    extra: { 11019: { rewarded: 1 }, 83000116: { rewarded: 0 } },
+  });
+  assert.deepEqual(model.claimableSpecialRewards(a), [
+    {
+      key: 3135,
+      cmd: 3135,
+      protocol: 'send',
+      body: { rewardCenterAid: 973000, rewardAid: -1 },
+    },
+  ]);
+});
+
 test('弹珠循环奖励严格校验积分、联盟门槛、步长与领取上限', () => {
   const a = activity('301', {
     showUiType: 'ActivityPinballGame_NY',
@@ -384,7 +461,7 @@ test('弹珠循环奖励严格校验积分、联盟门槛、步长与领取上�
       protocol: 'sendPB',
       body: {
         header: {},
-        pinBallActivityGetScoreReward: { activityId: '301', index: -1 },
+        pinBallActivityGetScoreReward: { activityId: 301, index: -1 },
       },
     },
   ];
@@ -421,7 +498,7 @@ test('大富翁循环奖励要求联盟、仍有可领轮次、伤害达标且�
     extra: { a_boss_weak_times: 3, a_reward_num: 1, a_boss_damage: 100 },
   });
   const expected = [
-    { key: 8768, cmd: 8768, protocol: 'sendPBV2', body: { activityId: '401', index: -1 } },
+    { key: 8768, cmd: 8768, protocol: 'sendPBV2', body: { activityId: 401, index: -1 } },
   ];
   assert.deepEqual(model.claimableSpecialRewards(a, true), expected);
   assert.deepEqual(model.claimableSpecialRewards(a, null), expected);
@@ -456,7 +533,7 @@ test('联盟远征循环奖励要求组队、越过末档且存在未领步数',
     extra: { haveTeam: true, teamScore: 31, overRewardNum: 1 },
   });
   assert.deepEqual(model.claimableSpecialRewards(a), [
-    { key: 8795, cmd: 8795, protocol: 'sendPBV2', body: { activityId: '501', index: -1 } },
+    { key: 8795, cmd: 8795, protocol: 'sendPBV2', body: { activityId: 501, index: -1 } },
   ]);
   a.extra.haveTeam = false;
   assert.deepEqual(model.claimableSpecialRewards(a), []);
@@ -479,7 +556,7 @@ test('舞狮循环奖励按末档阈值、边际步数与上限判定', () => {
     extra: { fireScore: 25, fireOverNum: 0 },
   });
   assert.deepEqual(model.claimableSpecialRewards(a), [
-    { key: 8833, cmd: 8833, protocol: 'sendPBV2', body: { activityId: '601', index: -1 } },
+    { key: 8833, cmd: 8833, protocol: 'sendPBV2', body: { activityId: 601, index: -1 } },
   ]);
   a.extra.fireScore = 24;
   assert.deepEqual(model.claimableSpecialRewards(a), []);
@@ -537,7 +614,7 @@ test('4790 使用 V1 PB 嵌套请求领取弹珠循环奖励并重查', async ()
     a,
     4790,
     'sendPB',
-    { header: {}, pinBallActivityGetScoreReward: { activityId: '301', index: -1 } },
+    { header: {}, pinBallActivityGetScoreReward: { activityId: 301, index: -1 } },
     (item) => item.extra.has_receive_loop_num++,
   );
 });
@@ -549,7 +626,7 @@ test('8768 使用 V2 PB 领取大富翁循环奖励并重查', async () => {
     act_paras: { bullet_boss_reward_limit: '10|reward|3' },
     extra: { a_boss_weak_times: 3, a_reward_num: 1, a_boss_damage: 100 },
   });
-  await assertSpecialClaim(a, 8768, 'sendPBV2', { activityId: '401', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8768, 'sendPBV2', { activityId: 401, index: -1 }, (item) => {
     item.extra.a_reward_num++;
   });
 });
@@ -561,7 +638,7 @@ test('8795 使用 V2 PB 领取联盟远征循环奖励并重查', async () => {
     type_para10: '5|reward',
     extra: { haveTeam: true, teamScore: 31, overRewardNum: 1 },
   });
-  await assertSpecialClaim(a, 8795, 'sendPBV2', { activityId: '501', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8795, 'sendPBV2', { activityId: 501, index: -1 }, (item) => {
     item.extra.overRewardNum++;
   });
 });
@@ -573,7 +650,7 @@ test('8833 使用 V2 PB 领取舞狮循环奖励并重查', async () => {
     type_para10: '5,reward,3',
     extra: { fireScore: 25, fireOverNum: 0 },
   });
-  await assertSpecialClaim(a, 8833, 'sendPBV2', { activityId: '601', index: -1 }, (item) => {
+  await assertSpecialClaim(a, 8833, 'sendPBV2', { activityId: 601, index: -1 }, (item) => {
     item.extra.fireOverNum++;
   });
 });
@@ -657,6 +734,62 @@ test('普通积分档按 1777/{id} 领取，并用 3103 重查确认后不重复
   assert.deepEqual(
     sent.map((item) => item.cmd),
     [841],
+  );
+});
+
+test('积分档领满但循环盒可领时仍发 1777，重查确认后不重复', async () => {
+  const a = activity('102', {
+    showUiType: 'ACTIVITY_EB_FIELD_DOUBLE_BP',
+    point: [tier(10)],
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { sc: 10, rp: [10], box_score: 800, revice_box_num: 8 },
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 1777) {
+      a.extra.box_score = 300;
+      a.extra.revice_box_num = 9;
+      return ret({ items: [{ itemId: 2100002, itemCount: 1 }] });
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(sent, [
+    { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 1777, data: { id: '102' }, protocol: 'send', gate: true },
+    { cmd: 3103, data: { id: '102' }, protocol: 'send', gate: false },
+  ]);
+  sent = [];
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('1777 后循环盒未清零时按无进展退避重试', async () => {
+  const a = activity('103', {
+    act_paras: { infinite_reward: '500|542949|300' },
+    extra: { sc: 0, rp: [], box_score: 1300, revice_box_num: 5 },
+  });
+  activities = [a];
+  // 模拟服务端一次只领 1 盒：box_score 1300→800、revice_box_num 5→6，还剩 1 盒。
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 1777) {
+      a.extra.box_score = 800;
+      a.extra.revice_box_num = 6;
+      return ret({});
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 1777, 3103],
   );
 });
 

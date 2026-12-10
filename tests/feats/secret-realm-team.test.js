@@ -1068,6 +1068,56 @@ test('场次闸：周六已过且配置周六，周日窗口不再发任何组�
   assert.equal(rig.sent.length, 0, '场次已过不得发 9475/9474/9478');
 });
 
+test('场次闸：周六已过且未报名，自动跟随周日场；服务端登记后建队', async (t) => {
+  const lines = [];
+  const log = {
+    info: (...args) => lines.push(['info', ...args]),
+    warn() {},
+    debug() {},
+    error() {},
+  };
+  // mock 时钟从 0 起：先以「不在场景」长睡把时钟推过周六场，才能构造「周六已过（正值）、周日未来」的快照
+  let sceneOk = false;
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader' }, // 旧档默认周六
+    context: { ok: true, team: null, selfUid: SELF },
+    handlers: { [P.info]: { ok: true, code: 0, data: {} }, [P.create]: OK },
+    teamActive: () => sceneOk,
+    log,
+  });
+  await rig.step(26 * 3600e3);
+  sceneOk = true;
+  rig.sent.length = 0;
+  const now = Date.now();
+  const { satMs, sunMs } = sessionSpan(now);
+  rig.snapshotRef.value = {
+    type: 1,
+    state: 3,
+    startMs: now - 26 * 3600e3,
+    endMs: now + 22 * 3600e3,
+    fightMs: 0, // 未报名：等服务端在周日战备开始自动登记
+    stageEndMs: sunMs,
+    battlesMs: [satMs, sunMs],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+  await rig.wake();
+  assert.equal(rig.sent.length, 0, '未报名不发包');
+  assert.ok(
+    lines.some(
+      ([lvl, msg, day, reason]) =>
+        lvl === 'info' &&
+        /session gate closed/.test(msg) &&
+        day === 'sun' &&
+        reason === 'not-signed',
+    ),
+    '周六已过应跟随到周日场（not-signed 重判），而不是按已过周六判 session-passed 整场空转',
+  );
+  rig.snapshotRef.value = { ...rig.snapshotRef.value, fightMs: sunMs }; // 服务端自动登记当日场
+  await rig.wake();
+  assert.equal(cmds(rig, P.create).length, 1, '登记周日场后应建队');
+});
+
 test('场次闸：配置周日且报名周日，周六窗口允许提前建队', async (t) => {
   const rig = await boot(t, {
     cfg: { day: 'sun', mode: 'leader' },

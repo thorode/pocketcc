@@ -3,6 +3,7 @@
  * dashcam 录制分析 CLI（离线逆向通用原语）。
  *
  * 子命令：
+ *   sessions <uid目录|rec根|index文件>       会话行程表：把 index 的按段行聚合成一次「开→关」（跨天多段看全）
  *   index  <file.ndjson>                     全局概览：cmd×dir 频次 / 首末 ts / name 反查
  *   series <file.ndjson> --cmd N [...]      某 cmd 的时序抽取（req/resp/push、字段提取）
  *   shape  <file.ndjson> --cmd N [...]      该 cmd 载荷的字段形态（path→覆盖数+样例）
@@ -17,6 +18,8 @@
  *   --fields=x,y           series 提取的点路径（支持 a.b[].c），缺省打内层载荷截断
  *   --eq/--ne/--gt=N       push 的字段值过滤
  *   --json                 机器可读输出（逐行 JSON）
+ *
+ * sessions 专属旗标：--from=20261208 --to=20261209（按会话起始日的 YYYYMMDD 闭区间过滤）
  *
  * log 专属旗标：--hour=20261104（段名前缀；日志现按天轮转，取整天——旧版小时段 --hour=20261104T15 仍兼容） --ms=from,to（绝对毫秒窗，小时内定位用它，与 slice 双轨对照）
  *   --lvl=debug|info|warn|error（最低档，只升不降） --mod=NET（子串） --grep=stall（子串）
@@ -69,9 +72,10 @@ if (!cmdName || !file) {
 
 function usage() {
   return [
-    '用法：node dashcam/cli.js <index|series|shape|slice|push|log> <file> [旗标]',
+    '用法：node dashcam/cli.js <index|sessions|series|shape|slice|push|log> <file|dir> [旗标]',
     '旗标：--cmd --dir --from --to --anchor --limit --fields --field --eq --ne --gt --json --min --width --all',
-    'log 旗标：--hour=20261104 --ms=from,to --lvl=info --mod=NET --grep=kw --group=mod|lvl|modlvl',
+    'sessions：node dashcam/cli.js sessions store/rec/<uid> [--from=20261208] [--to=20261209] [--json]',
+    'log 旗标：--hour=20261208 --ms=from,to --lvl=info --mod=NET --grep=kw --group=mod|lvl|modlvl',
     '（--from/--to 为相对文件首行 ts 的秒，可用 --anchor 改锚点；log 位置参数可为日志目录/段文件/报文会话文件）',
   ].join('\n');
 }
@@ -112,8 +116,72 @@ function matchCmdDir(o) {
   return true;
 }
 
-// ── index ────────────────────────────────────────────────────────────────
-if (cmdName === 'index') {
+// ── sessions ─────────────────────────────────────────────────────────────
+if (cmdName === 'sessions') {
+  // 会话行程表：index 已按段落行（跨天 seg 0 / #1 / …），这里聚合成一次「开→关」。
+  // 位置参数可以是 uid 目录、rec 根（扫一层子目录）或 index 文件本身。
+  const abs = path.resolve(file);
+  const st = fs.statSync(abs, { throwIfNoEntry: false });
+  if (!st) throw new Error('路径不存在: ' + abs);
+  const indexes = [];
+  if (st.isDirectory()) {
+    const direct = path.join(abs, 'dashcam-rec-index.ndjson');
+    if (fs.existsSync(direct)) indexes.push(direct);
+    else {
+      for (const n of fs.readdirSync(abs)) {
+        const p = path.join(abs, n, 'dashcam-rec-index.ndjson');
+        if (fs.existsSync(p)) indexes.push(p);
+      }
+    }
+  } else indexes.push(abs);
+  const dayKey = (ts) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const from = flags.from ? String(flags.from) : null;
+  const to = flags.to ? String(flags.to) : null;
+  const agg = new Map();
+  for (const p of indexes) {
+    for await (const e of entries(p)) {
+      const sid = e.session || String(e.sessionId || '').split('#')[0];
+      if (!sid || !(e.start > 0)) continue;
+      const cur = agg.get(sid) || {
+        session: sid,
+        uid: e.uid,
+        start: e.start,
+        end: 0,
+        segs: 0,
+        lines: 0,
+        note: '',
+        files: [],
+      };
+      cur.start = Math.min(cur.start, e.start);
+      cur.end = Math.max(cur.end, Number(e.end) || 0);
+      cur.segs += 1;
+      cur.lines += Number(e.lines) || 0;
+      cur.note = cur.note || e.note || '';
+      if (e.file) cur.files.push(e.file);
+      agg.set(sid, cur);
+    }
+  }
+  const rows = [...agg.values()]
+    .filter((r) => {
+      const k = dayKey(r.start);
+      return (!from || k >= from) && (!to || k <= to);
+    })
+    .sort((a, b) => a.start - b.start);
+  if (JSONOUT) rows.forEach((r) => console.log(JSON.stringify(r)));
+  else {
+    for (const r of rows.slice(0, LIMIT)) {
+      console.log(
+        `${new Date(r.start).toLocaleString()} -> ${new Date(r.end).toLocaleTimeString()}  segs=${r.segs} lines=${r.lines} note=${r.note || '-'}  ${r.session}`,
+      );
+      for (const f of r.files) console.log('  ' + f);
+    }
+    if (rows.length > LIMIT) console.log(`…（其余 ${rows.length - LIMIT} 个会话，--limit 调整）`);
+    console.error(`会话=${rows.length} 段=${rows.reduce((n, r) => n + r.segs, 0)}`);
+  }
+} else if (cmdName === 'index') {
   const freq = new Map();
   const names = new Map();
   const r = await scan((o, anchor, printed, st) => {

@@ -45,7 +45,14 @@ export function parseToken(token) {
     const issuedAt = /^\d{13}$/.test(fields[4] || '') ? Number(fields[4]) : null;
     return { ok: !!(uid && platform), uid, serverId, platform, accountKey, issuedAt };
   } catch (e) {
-    return { ok: false, uid: null, serverId: null, platform: null, accountKey: null, issuedAt: null };
+    return {
+      ok: false,
+      uid: null,
+      serverId: null,
+      platform: null,
+      accountKey: null,
+      issuedAt: null,
+    };
   }
 }
 
@@ -259,9 +266,8 @@ export function mergeRecords(doc, records, now) {
  * @returns {object}
  */
 export function serializeAccount(rec, now) {
-  const uidNum = /^\d+$/.test(rec.uid) && Number.isSafeInteger(Number(rec.uid))
-    ? Number(rec.uid)
-    : rec.uid;
+  const uidNum =
+    /^\d+$/.test(rec.uid) && Number.isSafeInteger(Number(rec.uid)) ? Number(rec.uid) : rec.uid;
   return {
     serverInfoToken: rec.serverInfoToken,
     serverId: Number(rec.serverId) || 0,

@@ -39,7 +39,7 @@
  */
 import { Battle } from '../../../core/battle.js';
 import { createCycle } from '../../../core/cycle.js';
-import { sessionGate } from './session.js';
+import { sessionGate, effectiveDay } from './session.js';
 
 /** 无队伍时建队/列表扫描间隔；队伍内对账间隔（12-05 问题1：检查频率限制在 10s） */
 const TEAM_SCAN_MS = 10000;
@@ -547,11 +547,14 @@ export class TeamEngine {
       this.#warnedProtocols = false;
     }
 
-    // 场次闸（session.js）：报名场次必须等于配置场次且尚未开战，否则服务端按 FAQ10/FAQ23 拒绝；
-    // 未报名(fightTime=0)游戏内连组队按钮都不出（PabTeamBtn），同样停写等玩家选场次。
-    const gate = sessionGate(snap, c.day, Date.now());
+    // 场次闸（session.js）：报名场次必须等于参赛场次且尚未开战，否则服务端按 FAQ10/FAQ23 拒绝；
+    // 未报名(fightTime=0)游戏内连组队按钮都不出（PabTeamBtn），同样停写等服务端自动登记/玩家选场次。
+    // 参赛场次取 effectiveDay：配置场次已过、另一场未开战且本号报名未指向已过场次时跟随当日场
+    //   （旧档默认 sat，周日不跟随就会整场停在已过的周六场空转）；是否放行仍由 sessionGate 复核。
+    const day = effectiveDay(c.day, snap, Date.now());
+    const gate = sessionGate(snap, day, Date.now());
     if (!gate.ok) {
-      this.#logSession(gate.reason, c.day);
+      this.#logSession(gate.reason, day);
       // 未报名/报名场次还在未来：玩家可能刚在游戏内改选，60s 重判一次；
       // 报名场次已过（周六已参加/已错过且配置周日）：报名自战备阶段起冻结（FAQ4/17/19），
       // 本窗口内不会再变，直接睡到阶段边界，窗口内不空转、不发包。

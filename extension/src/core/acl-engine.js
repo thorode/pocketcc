@@ -57,8 +57,10 @@ export const SYM = {
     nWorldMapData: 'NWorldMapData', // 新图世界数据单例（subpack2）：instance.placeFlags 为 cell 级占用 Map，settle 就绪门按邻域命中计数（符号缺失软失败）
     gameTools: 'GameTools', // 游戏工具：isKVK() 读 eightServerType 形态位（整季为真，不是「此刻在哪张图」），迁城落点「仅本服图拦别盟领地」分区闸门（符号缺失保守当本服）
     mechaTowerCtrl: 'MechaTowerController', // 重装母舰（Mecha 塔）控制器门面：具名导出 MechaTowerController 类，静态 getInstance() 由 subpack2 Real 接管后实例才有 isOpenFunc（一键领取子玩法闸只读查询）
+    mechaCtrl: 'MechaController', // 机甲控制器门面（Script 核心包）：具名导出 MechaController 类（无 .default），静态 getInstance() 由 subpack2 Real 接管后才返回实例；模块顶层还导出 MechaState/MechaResType 枚举（机甲坞只读面）
     enigmaBeastCtrl: 'EnigmaBeastController', // 异能兽控制器门面：default=类（静态 getInstance() 由 subpack Real 接管后才有实例），模块顶层还导出 BeastOpenType/BeastServerStatus 枚举（培育开启闸只读查询）
     mailData: 'MailData', // 邮件数据层（CommonJS 直挂 exports）：MailShowGroupType 展示分组枚举 + mailManager（NMailModel 实例，由 SubpackMain 载入时 `m.mailManager=new I.default` 挂上，故晚于核心就绪）
+    msgBox: 'MsgBox', // fws 系统确认框（CommonJS 直挂 exports）：isMsgBoxShowing()=模态栈非空（不入 UIManager.DataPool，DOM HUD 让位判据单独算）
   },
   /** 新图单例属性链：module[cls][inst]，枚举对象 module[goType] */
   newMap: { cls: 'NWorldMapTodoController', inst: 'instance', goType: 'NWorldMapGoType' },
@@ -92,6 +94,9 @@ export const SYM = {
   dataProps: {
     allianceBoss: 'AllianceBossData',
     allianceScience: 'scienceData',
+    // 联盟技能（Alliance Skill，联盟科技面板第二个 TAB）：AllianceSkillData 实例，内部 _skillData 是
+    // Map<stateId,{stateId,energy,startTime,recommend}>；由 1197 应答的 stateArr 填充、push 10363 增量刷新。
+    allianceSkill: 'AllianceSkillData',
     allianceBehemoth: 'allianceBehemothData',
     worldCoord: 'WorldCoord',
     buffPool: 'Buff',
@@ -253,6 +258,16 @@ export const SYM = {
     changeScene: 'CHANGE_SCENE',
     mapTypeChange: 'MapTypeChange',
     crossServerStateUpdate: 'CrossServerStateUpdate',
+  },
+  /**
+   * 原生 UI 开闭事件名（值即 EventId 常量值本身，实证 EventId：e.OpenUIEvent="OpenUIEvent"、
+   * e.CloseUIEvent="CloseUIEvent"；UIManagerImpl 里 dealOpenUI 首开路径在加载预制体前 emit
+   * OpenUIEvent（载荷面板名 name）、LastCloseUI 拆除后 emit CloseUIEvent（此时 DataPool[name] 已清）。
+   * 用途：DOM 层 HUD（机甲坞）在原生浮层打开时主动让位——canvas 内面板压不住 z-index 固定层。
+   */
+  uiEvents: {
+    open: 'OpenUIEvent',
+    close: 'CloseUIEvent',
   },
 };
 
@@ -424,7 +439,7 @@ export const CAPS = {
     return !!(m && m.default && m.default.instance);
   },
   heroController: () => !!game.get('HeroController'),
-  mechaController: () => !!game.get('MechaController'),
+  mechaController: () => !!game.get(SYM.modules.mechaCtrl),
   // 一键领取（TaskRelax）重装母舰子玩法闸依赖；软依赖（'?'）——subpack2 未接管时 isOpenFunc 不可用，该子玩法按未开降级
   mechaTower: () => {
     var m = game.get(SYM.modules.mechaTowerCtrl);

@@ -2,7 +2,8 @@
  * 军火库生产材料（reactor 说明书形态）
  *
  * 玩法：全自动运转「军火库材料生产」——到期即收割已完成产物，队列有空位就补满。
- *   每个空槽都重算「当前持有最少」的家族基础料并排产它。稀缺度按融合链把所有等级折算成基础料等价单位求和，
+ *   补产择优：**勾选了材料**则只在勾选集合里按「家族折算持有最少」挑（勾多个自动均衡）；
+ *   **未勾选任何材料**则回退旧全自动——在全部可生产家族里取最缺者。稀缺度按融合链把所有等级折算成基础料等价单位求和，
  *   并把在途队列按每单产量（920002）投影计入持有——即「排队中的家族也算上它即将到手的量」。
  *   投影按真实产量计（每条 = 一单产量），故当某家族显著比其余稀缺（差距 > 单槽投影×剩余槽数）时，
  *   允许把多个槽连排同一种直到追平（口径经用户确认：严格「取最少者」，不强制摊开分散）。
@@ -27,7 +28,7 @@
  * 生命周期由 reactor 托管：install/run 两钩子，places 限定 base/world（Home/NWorldMap），战斗模式暂停（offInCombat）。
  *
  * 当日次数口径（定稿）：动作类计脚本——1643 排产受理成功逐次 +1、1645 应答带 reward（真收割）逐次 +1，
- *   纯权威读/探测（无 reward）不计；core/daily-stats 日账跨页持久，面板「排产 N · 收割 M」。
+ *   纯权威读/探测（无 reward）不计；core/daily-stats 日账跨页持久（仅供内部/日志，不再面板展示）。
  */
 import { parseData, rejectText } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -35,9 +36,16 @@ import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
+import { l10n } from '../../../core/game-api.js';
 
-import { CMD_PRODUCE, CMD_PRODUCE_GET } from './constants.js';
+import { CMD_PRODUCE, CMD_PRODUCE_GET, CMD_COMPOSE } from './constants.js';
 import { armoryNative } from './api.js';
+import {
+  buildMaterialOptions,
+  pickFromSelected,
+  planCompose,
+  resolveSelection,
+} from './model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ARMORY-MATERIAL） */
 const log = createLog('ARMORY-MATERIAL');
@@ -50,6 +58,12 @@ const ARMY_MATERIAL_TYPE = 85;
 
 /** @type {number} 可生产的最低等级品质（融合链头，quality=1） */
 const BASE_QUALITY = 1;
+
+/**
+ * @type {number} 合成目标品质：紫色=4（bundle bg_icon_purple=quality4、quality5=金为天花板）。
+ * 自动合成只把 1/2/3 级逐级熔到紫，**不把紫色熔成金色**。
+ */
+const TARGET_QUALITY = 4;
 
 /** @type {number} DATACONFIG 键：每单生产耗时（秒），收割到期判据用 */
 const CFG_PRODUCE_TIME = 920001;
@@ -87,6 +101,16 @@ const cfg = {
    *  有在产料时 cycleRun 会直接睡到队首到期（见 nextWakeDelayMs），不再固定 30 秒轮询 */
   cycleInterval: 1000 * 30,
 };
+
+/**
+ * 面板配置（configure 灌入 toModuleCfg 产物）：用户勾选要生产的基础料 id 列表 + 是否自动合成到紫色。
+ * materials 空数组=未勾选 → 回退全自动（全体可生产家族取最缺）；autoCompose=false=只产不合（默认）。
+ * @type {{materials:number[], autoCompose:boolean}}
+ */
+var modCfg = { materials: [], autoCompose: false };
+
+/** @type {boolean} 「勾选全失效」告警去过重（configure 变更勾选时复位） */
+var selectionWarned = false;
 
 /** @type {object} 原生收割应答桥；单测可注入假实现 */
 var nativeBridge = armoryNative;
@@ -274,6 +298,20 @@ function tableRow(id) {
 }
 
 /**
+ * 懒解析 TableManager.TABLE（面板渲染材料的 options 函数可能早于 install 触发——feat 默认关闭时
+ * 用户先开面板选料才启用，此刻 install 尚未跑，模块 tableMgr 仍是 null；这里就地补解析）。
+ * @returns {object|null}
+ */
+function ensureTableMgr() {
+  if (tableMgr) return tableMgr;
+  try {
+    var m = game.get('TableManager');
+    if (m && m.TABLE) tableMgr = m.TABLE;
+  } catch (e) {}
+  return tableMgr;
+}
+
+/**
  * 可生产的基础料行数组：ITEM 表 type=85 且 quality=1（每家族一个）。
  * @returns {object[]}
  */
@@ -320,33 +358,43 @@ function familyNormalizedHoldings(baseId) {
 }
 
 /**
- * 选出下一槽该生产的家族基础料 id：家族归一持有 + 在途队列投影（该家族排队条数 × 每单产量），
- * 取投影最小者；并列最小按基础料 id 升序定序（确定性）。
+ * 选出下一槽该生产的基础料 id：
+ *   - 用户勾选了材料 → 只在**勾选集合**里按「家族归一持有 + 在途投影」取最缺者（勾多个自动均衡）；
+ *   - 用户未勾选任何材料 → **回退旧全自动**：在全部可生产家族里取最缺者；
+ *   并列按 id 升序（确定性）。无任何可生产家族 → null。
  * @param {number[]} wait 当前队列（含本轮已排入的投影）
  * @returns {number|null} 该排的基础料 id；无可生产集回 null
  */
-function scarcestBase(wait) {
+function pickNextBase(wait) {
   var bases = producibleBases();
   if (!bases || !bases.length) return null;
-  var perYield = configNum(CFG_YIELD, 1);
-  // 统计各基础料在队列中的条数（wait 里存的就是基础料 id）
-  var queuedCount = {};
-  for (var i = 0; i < wait.length; i++) {
-    var id = Number(wait[i]);
-    if (id > 0) queuedCount[id] = (queuedCount[id] || 0) + 1;
-  }
-  var best = null;
-  var bestScore = Infinity;
-  for (var j = 0; j < bases.length; j++) {
-    var b = Number(bases[j].id);
-    if (!(b > 0)) continue;
-    var score = familyNormalizedHoldings(b) + (queuedCount[b] || 0) * perYield;
-    if (score < bestScore || (score === bestScore && best != null && b < best)) {
-      bestScore = score;
-      best = b;
+  var allIds = [];
+  var allowed = {};
+  for (var i = 0; i < bases.length; i++) {
+    var id = Number(bases[i].id);
+    if (id > 0 && !allowed[id]) {
+      allowed[id] = true;
+      allIds.push(id);
     }
   }
-  return best;
+  if (!allIds.length) return null;
+  var sel = resolveSelection(modCfg.materials, allIds);
+  if (sel === null) {
+    // 未勾选任何材料 → 回退旧全自动：全体可生产家族参与稀缺度择优
+    sel = allIds;
+  } else if (!sel.length) {
+    // 勾了但全部不在当前可生产集（表更新/家族下架/脏数据）：不静默放大成全自动
+    if (!selectionWarned) {
+      selectionWarned = true;
+      log.warn(
+        'selected materials not producible, skip produce. want=%s',
+        modCfg.materials.join(','),
+      );
+    }
+    return null;
+  }
+  var perYield = configNum(CFG_YIELD, 1);
+  return pickFromSelected(sel, wait, familyNormalizedHoldings, perYield);
 }
 
 // ─────────────────────── 生产/收割动作 ───────────────────────
@@ -424,7 +472,7 @@ async function fillQueue() {
   var queue = currentState().wait.slice();
   var guard = 0;
   while (queue.length < MAX_QUEUE && aliveFn() && guard++ < MAX_QUEUE) {
-    var base = scarcestBase(queue);
+    var base = pickNextBase(queue);
     if (base == null) {
       log.debug('no producible base.');
       return;
@@ -486,11 +534,91 @@ function nextWakeDelayMs() {
 }
 
 /**
- * 单轮调和主体（core/cycle 承载单飞闸门 + 触发合并 + 绝不停摆）：先收割到期，再补满队列。
+ * 某家族从基础料（quality=1）沿融合链 para2 逐级展开的各级快照，供 planCompose 使用。
+ * @param {number} baseId 家族基础料 id
+ * @returns {Array<{id:number, quality:number, amount:number, ratio:number}>}
+ */
+function familyTiers(baseId) {
+  var tiers = [];
+  var cur = Number(baseId);
+  var seen = new Set();
+  var guard = 0;
+  while (cur > 0 && guard++ < MAX_CHAIN_DEPTH) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    var row = tableRow(cur);
+    if (!row) break;
+    var q = Number(row.quality);
+    tiers.push({
+      id: cur,
+      quality: Number.isFinite(q) ? q : tiers.length + 1,
+      amount: itemAmount(cur),
+      ratio: Number(row.para1) > 0 ? Number(row.para1) : DEFAULT_FUSION_RATIO,
+    });
+    var next = Number(row.para2);
+    if (!(next > 0) || next === cur) break;
+    cur = next;
+  }
+  return tiers;
+}
+
+/**
+ * 自动合成：把**全部可生产家族（7 种）**的低级材料逐级 4→1 熔到紫色(quality=4)，不熔成橙色(quality=5)。
+ * 与「生产材料」勾选无关（生产选哪种只管排产，合成对所有家族生效）。每家族按 planCompose 生成级联步骤后
+ * 串行发 1646 {itemId,num}（V1 JSON）；被任一拒绝即中止该家族，下轮自愈重试。
+ * 未开 autoCompose / 表不可用 → 直接返回。
+ * @returns {Promise<void>}
+ */
+async function composeDue() {
+  if (!modCfg.autoCompose) return;
+  var bases = producibleBases();
+  if (!bases || !bases.length) return;
+  var fams = [];
+  for (var i = 0; i < bases.length; i++) {
+    var fam = Number(bases[i].id);
+    if (fam > 0) fams.push(fam);
+  }
+  for (var f = 0; f < fams.length && aliveFn(); f++) {
+    var steps = planCompose(familyTiers(fams[f]), TARGET_QUALITY);
+    for (var s = 0; s < steps.length && aliveFn(); s++) {
+      var step = steps[s];
+      if (net.isSending(CMD_COMPOSE)) return; // 同 cmd 在途：本轮停手，下拍继续
+      var threw = false;
+      var ret = await net.sendGuarded(
+        CMD_COMPOSE,
+        { itemId: step.itemId, num: step.num },
+        {
+          protocol: 'send',
+          onError: function (e) {
+            log.warn('compose send threw.', e);
+            threw = true;
+          },
+        },
+      );
+      if (threw || !aliveFn()) return;
+      if (!ret || !ret.ok) {
+        log.info(
+          'compose rejected. itemId=%d;num=%d;code=%s;data=%s',
+          step.itemId,
+          step.num,
+          ret && ret.code,
+          rejectText(ret) || '-',
+        );
+        break; // 该家族本轮中止，下一拍按新持有重算重试
+      }
+      log.debug('compose ok. itemId=%d;num=%d', step.itemId, step.num);
+    }
+  }
+}
+
+/**
+ * 单轮调和主体（core/cycle 承载单飞闸门 + 触发合并 + 绝不停摆）：先收割到期，再（可选）合成到紫，最后补满队列。
  * @returns {Promise<number>} 下拍间隔（毫秒）；在飞攒到触发则立即补扫
  */
 async function cycleRun() {
   await harvestDue();
+  if (!aliveFn()) return 0;
+  await composeDue();
   if (!aliveFn()) return 0;
   await fillQueue();
   if (cycle.pending) return 0;
@@ -563,8 +691,26 @@ function run(ctx) {
 }
 
 /**
+ * 配置灌入：接收 toModuleCfg 产物（materials 列表），存模块变量并唤醒一轮让新选择即时生效。
+ * 运行中即时生效；未运行/未装时 cycle.kick 由 alive=false 安全空转。
+ * @param {{materials?:number[], autoCompose?:boolean}} partial 运行时配置
+ */
+function configure(partial) {
+  if (partial && Array.isArray(partial.materials)) {
+    modCfg.materials = partial.materials.map(Number).filter(function (x) {
+      return x > 0;
+    });
+    selectionWarned = false;
+  }
+  if (partial && partial.autoCompose != null) modCfg.autoCompose = !!partial.autoCompose;
+  try {
+    cycle.kick();
+  } catch (e) {}
+}
+
+/**
  * 向 reactor 注册本功能说明书：places 限定 base/world（Home/NWorldMap），战斗模式暂停（offInCombat）。
- * 面板出启用开关 + 一行只读当日进度；轮询/队列上限/融合折算均为上方内置常量，不作为可持久化配置项（与 domainTreasure 同口径）。
+ * 面板出启用开关 + 材料多选（不选=全自动最稀缺；勾选=只产勾选的）+ 「产出自动合成到紫色」复选框（默认关）。
  */
 reactor.register({
   id: 'armoryMaterial',
@@ -574,21 +720,46 @@ reactor.register({
   places: ['base', 'world'],
   kinds: ['homeland'],
   offInCombat: true,
-  defaults: { enabled: false },
+  defaults: { enabled: false, materials: [], autoCompose: false },
   fields: [
     {
-      key: '_armoryInfo',
-      type: 'text',
-      label: '今日',
-      get: function () {
-        if (!armoryLedger.loaded()) return '—';
-        return '排产 ' + armoryLedger.get('produce') + ' · 收割 ' + armoryLedger.get('harvest');
+      key: 'materials',
+      type: 'multiopts',
+      label: '单选/多选',
+      section: '生产材料',
+      hint: '勾选要生产的材料执行生产；不勾选则按最缺的材料生产；勾多个材料时则在勾选里均衡产最缺的材料',
+      options: function () {
+        var tm = ensureTableMgr();
+        var rows;
+        try {
+          rows =
+            (tm &&
+              tm.getTableByKey(ITEM_TABLE, 'type', ARMY_MATERIAL_TYPE, 'quality', BASE_QUALITY)) ||
+            [];
+        } catch (e) {
+          rows = [];
+        }
+        return buildMaterialOptions(rows, function (rawName, id) {
+          var t = rawName ? l10n.text(rawName) : '';
+          return t && t !== String(rawName) ? t : '材料 ' + id;
+        });
       },
     },
+    {
+      key: 'autoCompose',
+      type: 'checkbox',
+      label: '自动合成到紫色材料',
+      section: '材料合成',
+      hint: '7 种材料的低级料都按 4→1 逐级熔到紫色(质量4)，不熔成橙色；不勾=只产不合',
+    },
   ],
-  toModuleCfg: function () {
-    return {};
+  toModuleCfg: function (c) {
+    return {
+      materials: Array.isArray(c && c.materials) ? c.materials.map(Number) : [],
+      autoCompose: !!(c && c.autoCompose),
+    };
   },
+  configure: configure,
   install: install,
   run: run,
 });

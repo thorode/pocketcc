@@ -854,14 +854,7 @@ test('玩家表按昵称/等级/战力/兵力/护盾排列，最右侧为定位�
     overlay.indexOf('const PLAYER_COLS'),
     overlay.indexOf('const SHIP_COLS'),
   );
-  const labels = [
-    '玩家昵称',
-    '等级',
-    '战力',
-    '兵力',
-    '护盾',
-    '定位',
-  ];
+  const labels = ['玩家昵称', '等级', '战力', '兵力', '护盾', '定位'];
   let last = -1;
   for (const label of labels) {
     const at = cols.indexOf(`label: '${label}'`);
@@ -894,9 +887,18 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
 
   const natural = proto._naturalColumnWidths.call({}, 'player', rows);
   assert.ok(natural.level > 0 && natural.level < 100, `等级列自适应过宽: ${natural.level}`);
-  assert.ok(natural.basePower > 0 && natural.basePower < 140, `战力列自适应过宽: ${natural.basePower}`);
-  assert.ok(natural.baseTroops > 0 && natural.baseTroops < 140, `兵力列自适应过宽: ${natural.baseTroops}`);
-  assert.ok(natural.shieldEnd > 0 && natural.shieldEnd < 160, `护盾列自适应过宽: ${natural.shieldEnd}`);
+  assert.ok(
+    natural.basePower > 0 && natural.basePower < 140,
+    `战力列自适应过宽: ${natural.basePower}`,
+  );
+  assert.ok(
+    natural.baseTroops > 0 && natural.baseTroops < 140,
+    `兵力列自适应过宽: ${natural.baseTroops}`,
+  );
+  assert.ok(
+    natural.shieldEnd > 0 && natural.shieldEnd < 160,
+    `护盾列自适应过宽: ${natural.shieldEnd}`,
+  );
   assert.ok(natural.locate >= 58 && natural.locate <= 90, `定位列宽度不合理: ${natural.locate}`);
 
   const table = { clientWidth: 800, style: {}, querySelectorAll: () => [] };
@@ -917,7 +919,10 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
   proto._syncGrid.call(overlay, 'player', rows);
   const parts = overlay._gridTemplates.player.split(' ');
   assert.equal(parts.length, 6);
-  assert.ok(parts.every((part) => /^\d+px$/.test(part)), `列模板未全部使用像素: ${overlay._gridTemplates.player}`);
+  assert.ok(
+    parts.every((part) => /^\d+px$/.test(part)),
+    `列模板未全部使用像素: ${overlay._gridTemplates.player}`,
+  );
   assert.equal(
     parts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0),
     798,
@@ -926,7 +931,13 @@ test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先�
 
   overlay._manualWidths.player.basePower = 90;
   proto._syncGrid.call(overlay, 'player', [
-    { name: '乙', level: 100, basePower: 987654321, baseTroops: 987654321, shieldEnd: Date.now() + 7200000 },
+    {
+      name: '乙',
+      level: 100,
+      basePower: 987654321,
+      baseTroops: 987654321,
+      shieldEnd: Date.now() + 7200000,
+    },
   ]);
   assert.ok(overlay._gridTemplates.player.includes(' 90px'), '手动拖宽的列不应被自适应宽度覆盖');
   assert.equal(proto._resizableWidth.call(overlay, 'player', 'basePower'), 90);
@@ -1006,7 +1017,10 @@ test('横屏与竖屏各自使用默认列宽比例，手动拖列只固化当�
     const landscapeTemplate = overlay._gridTemplates.player.split(' ');
     const landscapeWidths = landscapeTemplate.map((value) => Number.parseInt(value, 10));
     assert.equal(landscapeWidths.length, 6);
-    assert.equal(landscapeWidths.reduce((sum, value) => sum + value, 0), 798);
+    assert.equal(
+      landscapeWidths.reduce((sum, value) => sum + value, 0),
+      798,
+    );
 
     globalThis.window = {
       innerWidth: 500,
@@ -1019,7 +1033,10 @@ test('横屏与竖屏各自使用默认列宽比例，手动拖列只固化当�
     const portraitTemplate = overlay._gridTemplates.player.split(' ');
     const portraitWidths = portraitTemplate.map((value) => Number.parseInt(value, 10));
     assert.equal(portraitWidths.length, 6);
-    assert.equal(portraitWidths.reduce((sum, value) => sum + value, 0), 798);
+    assert.equal(
+      portraitWidths.reduce((sum, value) => sum + value, 0),
+      798,
+    );
     assert.equal(overlay._orientation, 'portrait');
     assert.ok(
       portraitWidths[0] !== landscapeWidths[0],
@@ -1043,8 +1060,13 @@ test('横屏与竖屏各自使用默认列宽比例，手动拖列只固化当�
     assert.deepEqual(overlay._manualWidths.player, {});
     useTable(800);
     overlay._syncGrid('player', rows);
-    const captured = overlay._gridTemplates.player.split(' ').map((value) => Number.parseInt(value, 10));
-    assert.equal(captured.reduce((sum, value) => sum + value, 0), 798);
+    const captured = overlay._gridTemplates.player
+      .split(' ')
+      .map((value) => Number.parseInt(value, 10));
+    assert.equal(
+      captured.reduce((sum, value) => sum + value, 0),
+      798,
+    );
 
     globalThis.window = {
       innerWidth: 1200,

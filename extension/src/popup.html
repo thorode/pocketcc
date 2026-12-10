@@ -70,6 +70,13 @@
             padding: 12px 14px 0;
         }
 
+        /* 常驻「打开游戏页登录」按钮：有/无账号都显示，统一登录入口（内边距与空态主按钮同口径） */
+        .login-bar {
+            width: 100%;
+            margin-top: 8px;
+            padding: 7px 8px;
+        }
+
         .head {
             font-size: 14px;
             font-weight: 600;
@@ -539,6 +546,7 @@
         <div class="pad">
             <div class="head">账号管理<span class="sub">多标签多账号</span></div>
             <div class="status" id="status">正在探测游戏页…</div>
+            <button id="btn-login" class="primary login-bar">打开游戏页登录</button>
         </div>
 
         <div class="list" id="list"></div>

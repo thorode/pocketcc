@@ -32,11 +32,11 @@ npm run rec        # 等价 node cli.js，跑下文「离线分析 CLI」（不�
 
 ### 环境变量
 
-| 变量                 | 默认值          | 说明                                   |
-| -------------------- | --------------- | -------------------------------------- |
-| `DASHCAM_PORT`       | `7391`          | 监听端口（仅绑 `127.0.0.1`）           |
-| `DASHCAM_OUT`        | `dashcam/store` | 落盘根目录（已在 `.gitignore`）        |
-| `DASHCAM_LOG_MAXSEG` | `33554432`     | 日志单段字节保险丝（超限滚下一序号段）。**只收数字字节数**，写 `32MB` 这类字符串会被 `Number()` 判非数并回落到默认值 |
+| 变量                 | 默认值          | 说明                                                                                                                 |
+| -------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `DASHCAM_PORT`       | `7391`          | 监听端口（仅绑 `127.0.0.1`）                                                                                         |
+| `DASHCAM_OUT`        | `dashcam/store` | 落盘根目录（已在 `.gitignore`）                                                                                      |
+| `DASHCAM_LOG_MAXSEG` | `33554432`      | 日志单段字节保险丝（超限滚下一序号段）。**只收数字字节数**，写 `32MB` 这类字符串会被 `Number()` 判非数并回落到默认值 |
 
 ## 与扩展的链路
 
@@ -59,20 +59,36 @@ npm run rec        # 等价 node cli.js，跑下文「离线分析 CLI」（不�
 
 ## 报文命名规范
 
-一次「开 → 关」= 一个文件：
+一次「开 → 关」= 一次会话，落盘 **至少一个文件**（跨本地日自动分段）：
 
 ```
-store/rec/<uid>/dashcam-rec-<startLocal>[-<note>][-<slug>].ndjson
+store/rec/<uid>/dashcam-rec-<segStartLocal>[-<note>][-<slug>].ndjson
 例：store/rec/14179309129759/dashcam-rec-20260929T101432-芯片祝福STEP2.ndjson
     store/rec/14179309129759/dashcam-rec-20260929T103201-airdrop-info+chip-airdrop.ndjson   ← 无 note 时自动派生 slug
 ```
 
 - **统一 `dashcam-rec-` 前缀 + `store/rec/` 目录**双保险，与日志侧 `dashcam-log-`/`store/log/` 互不误吞（任一侧 glob 都不会命中另一侧）。
 
-- `<startLocal>`：录制启动时刻本地紧凑时间 `YYYYMMDDTHHMMSS`（可排序、可读）。
-- `<note>`：面板「本次标签」预填（可空；**优先作用作主题词**，保留中文，仅去路径/控制字符）。
+- `<segStartLocal>`：**该段首条报文的**本地紧凑时间 `YYYYMMDDTHHMMSS`（可排序、可读；因此文件名日期 = 内容所属日）。
+- `<note>`：面板「本次标签」预填（可空；**优先作主题词**，保留中文，仅去路径/控制字符）。
 - `<slug>`：自动派生——本段 cmd 统计去掉噪声（心跳 / `GET_WORLD_INFO` 等高频轮询）与 `GET_` 等前缀后，取 top 请求名（无 note 时作主题）。
 - 会话进行中先写 `dashcam-rec-*.part.ndjson`；收到 `x-done` 或空闲超时后**定稿**：算 slug → 重命名为最终名 → 追加索引。
+
+### 跨天分段（文件名日期 = 内容所属日）
+
+- 报文按**行内 `ts` 的本地日**切段：一批数据跨过 00:00 时，先定稿前一段，再以次日首条报文开新段（同一会话 `seg+1`）。
+- 因此**一次会话可能对应两个及以上文件**（长挂机跨多天就多段）。分析时按 `dashcam-rec-index.ndjson` 聚合（或 `cli.js sessions`），不要假设「文件名前缀 = 整次会话」。
+- 首段文件名时间 = `x-start`（与旧版一致）；首批已跨日时改用首条报文 ts，避免给前一天造空段；后续段用该段首条报文 ts。
+- 历史跨天单文件不做迁移（旧数据保留原样）；分析旧文件时按行内 `ts` 过滤即可。
+
+### 刷新续录
+
+- 扩展把会话身份（`sessionId` / `startTs` / `last`）存进 **sessionStorage**：页面刷新保留、关标签即清（天然按标签隔离）。
+- 刷新后 `start()` 在 **10 分钟窗口**内且 uid 相同 → 沿用原会话：服务端命中活动会话直接续写同一 `.part`；若旧会话已被空闲兜底定稿（或 server 重启过），服务端在窗口内**重开最后一段文件继续 append**（名字不变，索引覆盖同一行）。
+- 用户主动关掉「报文录制」会清凭据，重新开启即新会话；超窗刷新按新录制处理，绝不把隔夜两段拼进同一文件。
+- 页面 `pagehide` 时会尽力 flush 一次余量，但页面销毁不保证送达——极端情况下丢失最后一个 `flushSec`（默认 2s）批次。
+
+> 实现位置：`server.js` 的 `resumeSession`（.part 后缀扫 + index 窗口重开）/ `rollSegment`（跨天）；扩展 `core/net-collect.js` 的 `readResume/writeResume/clearResume` 与 `pagehide` 监听。
 
 ## 日志命名与轮转（长期常开，按天直写）
 
@@ -90,11 +106,15 @@ store/log/<uid>/dashcam-log-<YYYYMMDD>[-NN].ndjson
 
 ## 索引侧车
 
-路径 `store/rec/<uid>/dashcam-rec-index.ndjson`。每定稿一次会话追加一行（按 `start` 升序整体重写），作为「行程表」。固定机器友好名 `dashcam-rec-index.ndjson`（与同目录 `dashcam-rec-*.ndjson` 录制体共用前缀，但不带时间戳不会归入录制）：
+路径 `store/rec/<uid>/dashcam-rec-index.ndjson`。每定稿一个**段**追加一行（按 `start` 升序整体重写），作为「行程表」。固定机器友好名 `dashcam-rec-index.ndjson`（与同目录 `dashcam-rec-*.ndjson` 录制体共用前缀，但不带时间戳不会归入录制）：
 
 ```json
-{"file":"rec/<uid>/dashcam-rec-<name>.ndjson","uid":...,"sessionId":...,"start":...,"end":...,"durMs":...,"lines":...,"slug":"...","note":"...","finalized":true,"top":[["GET_WORLD_INFO",19]],"logRef":{"dir":"log/<uid>","from":...,"to":...}}
+{"file":"rec/<uid>/dashcam-rec-<name>.ndjson","uid":...,"sessionId":...,"session":...,"seg":0,"start":...,"end":...,"durMs":...,"lines":...,"slug":"...","note":"...","finalized":true,"top":[["GET_WORLD_INFO",19]],"logRef":{"dir":"log/<uid>","from":...,"to":...}}
 ```
+
+- `sessionId`：**段唯一键**——首段沿用原会话标识，其后为 `<sessionId>#1`、`#2`…；`session`：扩展侧的原始会话标识（跨段聚合用它，旧行无此字段时取 `sessionId` 的 `#` 前缀）。
+- `seg`：段号（0 起）；`start/end/durMs/lines/top` 都是**该段**口径，`logRef` 也按段给窗口。
+- 聚合一次完整会话：`node cli.js sessions store/rec/<uid>`（按 `session` 求和段数/行数），或自行按 `session` 分组。
 
 > `file` / `logRef.dir` 均为相对 `DASHCAM_OUT`（store 根）的路径：录制在 `rec/<uid>/…`，日志在 `log/<uid>/…`。
 >
@@ -139,10 +159,11 @@ store/log/<uid>/dashcam-log-<YYYYMMDD>[-NN].ndjson
 
 ## 离线分析 CLI
 
-入口 `dashcam/cli.js`：录制读取原语（纯格式层，`lib/rec.js`）+ 六个子命令，无三方依赖：
+入口 `dashcam/cli.js`：录制读取原语（纯格式层，`lib/rec.js`）+ 七个子命令，无三方依赖：
 
 ```bash
 cd dashcam
+node cli.js sessions store/rec/<uid>                        # 会话行程表：index 多段聚合成一次「开→关」
 node cli.js index <file.ndjson>                          # 全局概览：cmd×dir 频次/首末 ts/name
 node cli.js series <file> --cmd 8521 --dir req --fields x,y   # 时序抽取（自带间隔分位数）
 node cli.js shape  <file> --cmd 901 --dir resp           # 字段形态：path→覆盖数+样例
@@ -151,7 +172,13 @@ node cli.js push   <file> --cmd 21534 --field num --gt 0 # 推送标量分布/�
 node cli.js log    <目录|段文件|报文会话文件> --grep stall # 日志流/聚合（双轨对照）
 ```
 
-通用旗标（`cli.js` 的 usage 为准）：`--cmd` 命令号、`--dir=req|resp|push`（req:* 归一为 req）、`--from/--to` 相对首行 ts 的秒（`--anchor` 改锚点）、`--limit`（缺省 200）、`--fields x,y` 抽字段、`--json`（机器可读）、`--width`（截断宽）。子命令专属：`shape` 的 `--min`/`--all`（低覆盖字段默认折叠）、`push` 的 `--field` + `--eq/--ne/--gt` 标量过滤。大文件流式扫，153MB 单命令约 10s。
+**跨天会话先跑 `sessions`**：它把 `sessionId` 的段 0 / `#1` / `#2` 聚合后列出所有文件路径，再拿具体文件跑 `index/slice/...`。例子：
+
+```bash
+node cli.js sessions ../dashcam/store/rec/14179309129759 --from=20261207 --to=20261209
+```
+
+通用旗标（`cli.js` 的 usage 为准）：`--cmd` 命令号、`--dir=req|resp|push`（req:* 归一为 req）、`--from/--to` 相对首行 ts 的秒（`--anchor` 改锚点）、`--limit`（缺省 200）、`--fields x,y` 抽字段、`--json`（机器可读）、`--width`（截断宽）。子命令专属：`sessions` 的 `--from/--to=YYYYMMDD` 按会话起始日过滤、`shape` 的 `--min`/`--all`（低覆盖字段默认折叠）、`push` 的 `--field` + `--eq/--ne/--gt` 标量过滤。大文件流式扫，153MB 单命令约 10s。
 
 log 专属旗标：`--hour=20261104` 选段（天粒度；旧版 `--hour=20261104T15` 小时段仍兼容）、`--ms=from[,to]` 绝对毫秒窗（接 slice 窗口的双轨对照；缺 to 意为「此刻往后」，与软引用窗同时给则取**交集**）、`--lvl` 最低档（debug|info|warn|error 只升不降）、`--mod`/`--grep` 子串过滤、`--group=mod|lvl|modlvl` 聚合计数（诊断哪个模块在刷屏）。位置参数传**报文会话文件**时自动经 `dashcam-rec-index.ndjson` 的 `logRef` 解析日志目录并限定会话窗。
 
@@ -177,6 +204,10 @@ node repair-store.js finalize <uid> [<startLocal|sessionId>] [--note=<note>] [--
 ```
 
 纪律：默认 dry-run；`--apply` 前自动探测端口（server 在跑则拒绝）；merge 校验 seq 跨片从 1 连续铺满且 ts 单调才并（不满足=不同会话，拒绝、退码 2）；写出回读行数==源总和才删源；index tmp+rename 按 start 升序；x-note 不在 .part 文件名里，finalize 缺省留空不臆造。
+
+> 当前版本已无「跨天必须一个文件」的约束：跨天由服务端自动分段，刷新续录会把同一会话接回原文件——`merge` 只用于历史遗留的 base/base-NN 碎片；`finalize` 只用于确实无人接手的孤儿 `.part`。新版 `finalize` 生成的 index 行不带 `session/seg` 字段（旧格式），不影响 `sessions` 聚合（会回落到 `sessionId`）。
+
+> 多段会话的 `index.lines` 是**服务端累加计数**：重开 `.part` 续写时会扫描已有部分恢复行数/cmd 统计（≤ `PART_SCAN_MAX` 16MB）；超过该上限或进程被杀前来不及统计时可能少算历史（文件名不变、数据不丢）。要权威行数就 `wc -l` / 逐行数文件。
 
 也可逐行 `JSON.parse` 自写脚本统计：
 

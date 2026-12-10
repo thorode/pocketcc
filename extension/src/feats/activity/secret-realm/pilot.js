@@ -8,7 +8,7 @@
  *   • 资源/平台：901 GET_WORLD_INFO 每 `tuning.driveViewMs`(3s) 以自己（或开台中的 BOSS）为中心主动拉
  *     `{x,y,k,rid:0,width:20,height:30,marchInfo:true}`，结果并入 `#tiles`（`src:'v'` 覆盖 push 的旧值）；
  *     空闲态（WORK 驻留/bossWait 让路/无候选）自适应降频到 `driveViewIdleMs`(12s)，kick 唤醒立即恢复（四-1，判据见 view-throttle.js）；
- *     连续失败 `driveViewOffAfter` 次 → `#viewOff` 降级（仍可开商店/BOSS，巡航选点本轮停选等快照恢复），`driveViewRetryMs`(60s) 后重试。
+ *     连续失败 `driveViewOffAfter` 次 → `#viewOff` 降级（仍可开商店/BOSS，巡航选点本轮停选等快照恢复），`driveViewRetryMs`(30s) 后重试。
  *   push 10018 是「镜头扫过才推」的增量包，只作兜底——候选池若只靠它，会被镜头位置限死在 2~3 个点上。
  *
  * 四层：S0 数据 `#syncAnchors`/`#awaitView`(串行 await 901→`#ingestView` 落账) → S1 阶段 `#bossWindow`（21 开打 / 22 开台读秒）/`#shopWant`
@@ -472,6 +472,13 @@ export class PilotEngine {
   /** @type {boolean} 连输败退待办：21523 判连输达阈 → true，#tick 头部派 evade（8521 在飞未发出时逐拍重试） */
   #pvpFleePending = false;
   /**
+   * @type {string} 交战锁点键（用户拍板）：本点正式交战（瓦片 state=12 或 21523 非终局推）后，
+   *   避战档暂停 evade 奉陪到底（含轮次间隙 state=11 也不逃）。出口仅三条：
+   *   ① ⓪连输败退派发（本块之前已判）；② 21534 num=0 威胁解除；③ 被迫离场（revive 清锁）；
+   *   另手动接管/换场复位。''=无交战锁。
+   */
+  #fightLockKey = '';
+  /**
    * @type {Map<string,{at:number,isEnd:boolean}>} 本场「哪些点推过 21523」事实账（点键 → 最近一次）。
    *   只增不删（上限 64 条）：警告验真的证伪层用它兜底——本场某点一旦有过玩家战，
    *   「本体计数波」「本点无敌人」对该点永久失效（21523 在 BOSS 平台可能只推一条 isEnd）。
@@ -493,6 +500,8 @@ export class PilotEngine {
   #workDeadline = 0;
   /** @type {number} 进入 WORK 驻留时的点型（`#enterWork` 记录，供 `#workTick` 稳定判 BOSS/商店相位，不依赖实时 pointType） */
   #workPt = 0;
+  /** @type {number} HOLD 驻留点型（④ 闸每拍锁存/清零）：硬刚档 BOSS 域不进 WORK，败后回攻补记靠它认出「败前在 BOSS 相关点」 */
+  #holdPt = 0;
   /** @type {boolean} 刷店止损信号（四-2，仅本次 WORK）：shop.js 连续刷不中目标品 → 截短驻留且缺口不续留，当拍离店 */
   #shopGiveUp = false;
   /** @type {TtlLedger} 21522/21532 按点空位数账：点键 → {kind,bagFree,buffFree,dropFree,beastFree,at}（无 TTL 载荷） */
@@ -593,6 +602,8 @@ export class PilotEngine {
       this.#threatEvaded = false;
       this.#threatEvadeAt = 0;
       this.#threatReEvade = 0;
+      // 交战锁出口②：威胁解除 → 锁清，避战档恢复常态（下次正式交战重新记锁）
+      this.#fightLockKey = '';
     }
   }
 
@@ -940,6 +951,17 @@ export class PilotEngine {
     const fightKey = tileKey(x, y);
     const base = this.#env.secret ? this.#env.secret.getRoomBaseInfo() : null;
     const bp = base && base.startPoint;
+    // 交战锁记账（用户拍板）：本点非终局 21523 = 正式交战事实（BOSS 点也记，1 局定胜负）；
+    //   瓦片 state=12 路径在 #tick 头部同记，出口见 #fightLockKey 字段注。
+    //   已败退（#pvpFled）不再记：遭遇已弃，防后续推送把锁复活。
+    if (
+      !this.#pvpFled &&
+      !Number(info.isEnd) &&
+      bp &&
+      fightKey === tileKey(Math.floor(toNum(bp.x)), Math.floor(toNum(bp.y)))
+    ) {
+      this.#fightLockKey = fightKey;
+    }
     const fightPt =
       bp && fightKey === tileKey(Math.floor(toNum(bp.x)), Math.floor(toNum(bp.y)))
         ? Number(base.pointType) || 0
@@ -1030,6 +1052,7 @@ export class PilotEngine {
     this.#escapeFrom = null;
     this.#workMode = '';
     this.#pvpFleePending = false;
+    this.#fightLockKey = '';
     this.#env.log.info(
       'pilot: manual takeover detected (user 8521 to %d,%d), drive checkbox auto-unchecked. reason=manual_takeover',
       x,
@@ -1318,7 +1341,7 @@ export class PilotEngine {
     if (
       this.#viewOff &&
       this.#viewAt &&
-      now - this.#viewAt < (Number(tuning.driveViewRetryMs) || 60000)
+      now - this.#viewAt < (Number(tuning.driveViewRetryMs) || 30000)
     )
       return;
     this.#viewAt = now;
@@ -2423,7 +2446,9 @@ export class PilotEngine {
             esrId: t ? t.esrId : null,
           }
         : null;
-      this.#returnPending = isBossish(curPt);
+      // 避战让路不清已有回攻意图（硬刚败后补记可能被同拍野外 evade 抹掉）；
+      //   弃战语义（⓪败退/①′不抓宠即离）在各自派发后显式清，不靠这里覆写。
+      if (isBossish(curPt)) this.#returnPending = true;
     }
     // 先记 cd 后发 8521（§2.3 硬要求：竞品决策前即写 cd_time.march）——行军最小间隔的唯一「TO 锁」。
     //   对所有发车档统一记（BOSS/逃袭/回攻也顺带抬一次 march cd，与竞品 cd 语义一致，不单独网开一面）。
@@ -3227,6 +3252,14 @@ export class PilotEngine {
         const minQ =
           Number.isFinite(bq) && bq >= 1 && bq <= 4 ? bq : Number(tuning.driveBeastMinQuality) || 4;
         const now = Date.now();
+        // 单跳车程封顶（用户拍板：秘境任何长途行军都易被设伏，打野也不例外）：与资源档同一把尺子
+        //   （cfg.drive.hopMaxSec 回落 tuning.driveHopMaxSec，× driveMapUPS）；scout.js 主动扫图半径同闸。
+        //   圈外四星不追：巡航把车带近后，缓存情报（本场终态）自然选中，不改最长车程限制。
+        const dCfg = this.#env.cfg().drive || {};
+        const hopSec = Number.isFinite(dCfg.hopMaxSec)
+          ? dCfg.hopMaxSec
+          : Number(tuning.driveHopMaxSec) || 10;
+        const hopMaxDist = hopSec * (Number(tuning.driveMapUPS) || 2.8);
         const pts = this.#viewPointsFresh(now);
         if (pts) {
           const env = this.#env;
@@ -3235,7 +3268,7 @@ export class PilotEngine {
           const sel = pickBeast(pts, {
             startPoint: snap.cur,
             minQuality: minQ,
-            maxDist: 99999,
+            maxDist: hopMaxDist,
             isRoundOpen: (id) => this.#roundOpen(id),
             myTeamIdNum: toNum(base && base.teamId),
             qualityFor: (x, y) => {
@@ -3248,6 +3281,7 @@ export class PilotEngine {
           this.#pickDbg = {
             src: 'view901',
             seen: pts.length,
+            hopMaxDist,
             best: sel ? tileKey(sel.x, sel.y) + ' q=' + sel.quality : '',
           };
           return sel ? { x: sel.x, y: sel.y } : null;
@@ -3600,11 +3634,18 @@ export class PilotEngine {
         Math.floor(toNum((base.startPoint || {}).x)),
         Math.floor(toNum((base.startPoint || {}).y)),
       );
+      // 交战锁出口③：被迫离场（战败被打回商店复活）→ 锁清。
+      this.#fightLockKey = '';
+      // BOSS 域败后回攻意图补记：硬刚档不派 evade，被打回商店时没有 #dispatch('evade') 的留档，
+      //   回攻意图在这里补（②回攻 quiet 闸保证威胁未消时让路）；仅败前驻留点是 BOSS 相关才补。
+      //   HOLD 驻留（硬刚档常态）不进 WORK、workPt=0，用 #holdPt 锁存兼顾。
+      if (isBossish(this.#workPt) || isBossish(this.#holdPt)) this.#returnPending = true;
       this.#clearTo();
       this.#workMode = '';
       this.#workDeadline = 0;
       this.#workUntil = 0;
       this.#workPt = 0;
+      this.#holdPt = 0;
       this.#shopGiveUp = false;
       this.#cooldownUntil = 0;
     }
@@ -3671,10 +3712,17 @@ export class PilotEngine {
     const curPt = Number(base.pointType) || 0;
     const moored = Number(base.marchState) === arrived && env.secret.teamIsMooring();
 
+    // 交战锁记账（瓦片路径）：本点 state=12 = 正式交战；21523 非终局推在 onPvpInfo 同记。
+    //   只在威胁存活且未败退时记：num=0 清锁后陈旧 state=12 不得把锁复活，败退后同理。
+    const lockTile = this.#tiles.get(curKey);
+    if (this.#threat && !this.#pvpFled && lockTile && lockTile.state === ST_PVP_FIGHTING) {
+      this.#fightLockKey = curKey;
+    }
+
     // ── ⓪ 遭遇战连输即逃（1115 问题9，系统默认连输 2 场）：21523 判连输达阈 → 当拍派 evade ────────
     //   置于威胁块/在途相位之前：败退优先。8521 在途不能改道（158），故仅 TO 空时派发；
     //   未真发出（包在飞）保持 pending 逐拍重试。落点走 #pickFleeTarget（D1 后 teams=0 全空井）。
-    //   仅非 BOSS 点适用：BOSS 平台与玩家是 1 局定胜负，处置由 driveWarnStand 档定（onPvpInfo 点型闸已拦，此处 curPt 硬检查兑底）。
+    //   仅非 BOSS 点适用：BOSS 平台与玩家是 1 局定胜负，处置由 BOSS 域迎敌档 drive.bossEngage 定（onPvpInfo 点型闸已拦，此处 curPt 硬检查兑底）。
     if (
       this.#pvpFleePending &&
       !this.#toKind &&
@@ -3691,7 +3739,10 @@ export class PilotEngine {
         // 遭遇输 = 弃战：清 evade 可能为 BOSS 点记下的回攻意图，不再回攻
         this.#returnPending = false;
         this.#escapeFrom = null;
-        if (this.#toKind) this.#pvpFleePending = false; // 真发出才销账；未发出保持 pending 下拍重试
+        if (this.#toKind) {
+          this.#pvpFleePending = false; // 真发出才销账；未发出保持 pending 下拍重试
+          this.#fightLockKey = ''; // 交战锁出口①：连输败退接管，奉陪到底结束
+        }
         this.#heartbeat(now);
         return this.#sleepAfterDispatch();
       }
@@ -3729,27 +3780,45 @@ export class PilotEngine {
     //   竞品语义：威胁拍并非全停——扎营避过一次后落回常规阶梯继续收益（avoid_attacked 同旨），
     //   但跳过 BOSS 档（`quiet` 位向下传导）；当前瓦片正处 PVP 交战（state 11/12）则原地全停。
     let quiet = false;
-    // 攻击警告硬刚到底（面板 driveWarnStand，仅队长自动驾驶生效，1115 用户拍板全点位口径）：
-    //   勾=任何点位（含资源井/捕获平台/BOSS 平台）原地应战不自动撤离、照常干活（quiet=false）；
-    //   未勾（缺省）=验真后的攻击警告即撤往就近安全点（BOSS 平台不再豁免，1 局定胜负真攻击即撤）。
+    // 迎敌档分域（用户拍板，取代 1115 全点位 driveWarnStand 单档）：
+    //   BOSS 域（176/177/178）读 drive.bossEngage（缺省 'stand' 硬刚：平台是稀缺争夺位、1 局定胜负）；
+    //   野外域读 drive.wildEngage（缺省 'evade' 主动避战：警告第一优先级，任何进行中的事情让位）。
+    //   硬刚=任何点位原地应战不自动撤离、照常干活（quiet=false）；避战=验真后的警告即撤往就近安全点。
     //   误告（本点无敌方 UID）已在 onWarnPush 验真层忽略，不会走到这里。
-    const stand = !!((env.cfg().drive || {}).warnStand === true);
+    const bossHere = isBossish(curPt);
+    const engage = (env.cfg().drive || {})[bossHere ? 'bossEngage' : 'wildEngage'];
+    const stand = bossHere ? engage !== 'evade' : engage === 'stand';
     // 1115 问题7：WORK 相位已判 leave（拿空/exhausted/驻留满）→ 本拍 leave-ASAP 豁免全局路由锁
     let workLeft = false;
     // 四-5：本拍威胁块是否判「该扎营」（hold）并落回常规链——供 TO 到点首拍 evade 优先闸复用。
     let threatHold = false;
     if (this.#threat && env.secret.isTeamLeader()) {
-      if (this.#captureBusy()) {
-        // 拍宠中不打断：保持让路（等本次拍完），仅记一次「threat during capture」
+      if (bossHere && this.#captureBusy()) {
+        // BOSS 域拍宠中（大BOSS 捕获窗）不打断：挪队会丢本窗捕获进度，保持让路，仅记一次。
+        //   野外域拍宠不再豁免（用户拍板：野外警告第一优先级，任何进行中的事情让位）。
         this.#note(
           'threat-capture',
-          'pilot: threat while capturing enigma-beast/BOSS, do not interrupt capture. reason=threat_during_capture',
+          'pilot: threat while capturing BOSS, do not interrupt capture. reason=threat_during_capture',
         );
       } else {
-        // 战力差探针已废弃（检查方式未定案）：威胁档恒按保守照逃（hold 恒 true）。
+        // 战力差探针已废弃（检查方式未定案）：避战档恒按保守照逃（hold 恒 true）。
         threatHold = true;
         this.#lastBranch = 'threat';
-        // 硬刚到底（见上 stand）：全点位视同安全点原地应战；未勾 → 仅营帐/普通平台算安全，其余撤离（回攻档威胁解除后返台）。
+        // 交战锁（用户拍板）：主动避战只作用于正式交战之前；本点已正式交战
+        //   （state=12 或 21523 非终局推）→ 暂停 evade 奉陪到底，轮次间隙（state=11）也不逃。
+        //   出口仅三条：⓪连输败退（本块之前已派发）/ num=0 威胁解除 / 被迫离场（revive），见字段注。
+        if (!stand && this.#fightLockKey === curKey) {
+          this.#note(
+            'threat-fight-lock',
+            'pilot: formal engagement at ' +
+              curKey +
+              ', evade paused until loss-streak flee / threat clear / forced leave. reason=fight_lock',
+          );
+          this.#stage = 'evade';
+          this.#heartbeat(now);
+          return tuning.driveScanMs;
+        }
+        // 硬刚档全点位视同安全点原地应战；避战档 → 仅营帐/普通平台算安全，其余撤离（回攻档威胁解除后返台）。
         const safeHere = stand ? true : curPt === PAB_TENT || curPt === PAB_COMMON_PLANE;
         // 可再逃（D.2）+ 落点回退（D.3）：首逃一次；持续威胁可再挪（上限内）；#pickFleeTarget 返 null 时回退 #explorePoint 当跳板。
         if (!safeHere && this.#mayEvade(now)) {
@@ -3883,6 +3952,32 @@ export class PilotEngine {
         this.#enterWork(curKey);
         this.#heartbeat(now);
         return 0; // 到点当拍即重评：空井可立刻走
+      }
+      // 到站≠在途目标：服务器用同一 marchId 改道（被打出平台弹去商店等）→ marchState 已 ARRIVED 但 curKey 是他处，
+      //   到达复核与 march_timeout 都抓不住 → 撤单当拍重评（lead 窗由 bossPlaneLead 重新落脚，open 窗由②回攻接手）。
+      //   宽限一个兜底拍：#sleepAfterDispatch 发车后下一拍立即重入，marchState 还是旧点的 ARRIVED，无宽限会误撤刚发的单。
+      //   WORK 字段连带清：发车前的陈旧 dwell 不得复活，且避免离店时抬 driveShopStayMs 全局锁拖慢重派。
+      if (
+        now - this.#toAt > tuning.driveScanMs &&
+        Number(base.marchState) === arrived &&
+        curKey &&
+        curKey !== this.#toXY
+      ) {
+        env.log.info(
+          'pilot: arrived %s (pt=%d) but in-flight target was %s (%s), game rerouted us; drop order and re-evaluate. reason=arrived_elsewhere',
+          curKey,
+          curPt,
+          this.#toXY,
+          this.#toKind,
+        );
+        this.#clearTo();
+        this.#workMode = '';
+        this.#workUntil = 0;
+        this.#workDeadline = 0;
+        this.#workPt = 0;
+        this.#shopGiveUp = false;
+        this.#heartbeat(now);
+        return 0;
       }
       if (now - this.#toAt > tuning.driveMarchTimeoutMs) {
         this.#lastBranch = 'to-timeout';
@@ -4054,7 +4149,14 @@ export class PilotEngine {
         this.#returnPending = false;
         this.#escapeFrom = null;
       } else {
-        this.#dispatch('return', win.boss, false, win.boss);
+        // 已被打出停在商店：先在 BOSS 平台重新找落脚点（直打本体可能被顺延/占用白跑一趟），
+        //   选不到平台再回落打本体；带 boss 参数让平台死亡可撤单（isBossTier 含 return）
+        const plane = curPt === PAB_SHOP ? this.#pickPlane(win.boss, curKey) : null;
+        if (plane) {
+          this.#dispatch('return', plane, false, win.boss);
+        } else {
+          this.#dispatch('return', win.boss, false, win.boss);
+        }
         this.#heartbeat(now);
         return this.#sleepAfterDispatch();
       }
@@ -4105,6 +4207,7 @@ export class PilotEngine {
         }
         this.#lastBranch = 'hold';
         this.#stage = 'hold';
+        this.#holdPt = curPt; // 锁存 HOLD 驻留点型：硬刚档败后回攻补记读它（workPt 在 HOLD 下恒 0）
         this.#gateState('hold', true, 'pt=' + curPt + ' mode=' + win.mode);
         this.#heartbeat(now);
         return tuning.driveScanMs;
@@ -4125,8 +4228,10 @@ export class PilotEngine {
           : 'pilot: on plane ' + curKey + ' (' + curPt + ') with no open BOSS window → leave.',
       );
       this.#gateState('hold', false, win ? 'not-here' : 'no-window');
+      this.#holdPt = 0;
     } else {
       this.#gateState('hold', false, '');
+      this.#holdPt = 0;
     }
 
     // ── ⑤⑥⑦⑧ 驾驶阶梯（BOSS 档 / 收场店 / 日常链 / 探索档）：判据与顺序在 plans.js，
@@ -4302,6 +4407,7 @@ export class PilotEngine {
     this.#pvpLossStreak = 0;
     this.#pvpFled = false;
     this.#pvpFleePending = false;
+    this.#fightLockKey = '';
     // 警告判据账：21523 事实、到达/出发同拍锚、最近判定，均按场清零
     this.#pvpSeen.clear();
     this.#lastArriveAt = 0;
@@ -4693,6 +4799,8 @@ export class PilotEngine {
         pvpLossStreak: this.#pvpLossStreak,
         pvpFled: this.#pvpFled,
         pvpFleePending: this.#pvpFleePending,
+        // 交战锁（用户拍板）：正式交战后避战档暂停 evade 奉陪到底；''=无锁
+        fightLockKey: this.#fightLockKey,
       },
       cfgDrive: cfgDrive,
       anchors: {

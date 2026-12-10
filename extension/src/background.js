@@ -579,11 +579,7 @@ function wakeCheck(opts) {
 }
 
 /** @type {Set<string>} page-boot 可代读/代注入的本地产物白名单：主程序固定随包发布，不含远程正文 */
-const BOOT_READ_ALLOW = new Set([
-  'dist/token-shim.js',
-  'dist/anti-throttle.js',
-  'dist/remote.js',
-]);
+const BOOT_READ_ALLOW = new Set(['dist/token-shim.js', 'dist/anti-throttle.js', 'dist/remote.js']);
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'pcc-wd-beat') {

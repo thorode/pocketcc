@@ -5,6 +5,7 @@
  * 勾选/取消整批重存 number[]；maxSelect>0 时满额回弹（只 refresh 不提交，恢复 disabled 口径，不静默改配置），
  * 「全选」有上限时退化为「取前 N 项」。options 可为运行时函数 fd.options(cfg)。
  * 矩阵布局（fd.matrix）：用行列头代替平铺标签，options 按行优先排列（每行 cols.length 项）。
+ * 短标签字段（fd.nowrap）：选项名不折字，列宽不够时撑开列而非把词拆两行。
  *
  * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
  */
@@ -13,7 +14,7 @@ import { escAttr } from '../dom.js';
 /**
  * 内层 HTML：标题行（计数 + 全选/清空）+ 选项栅格（每项 checkbox）或矩阵布局。
  * @param {number[]} selected 当前选中值数组
- * @param {object} fd 字段描述符（label / options / hint / gridMin / stack / maxSelect / matrix）
+ * @param {object} fd 字段描述符（label / options / hint / gridMin / stack / maxSelect / matrix / nowrap）
  * @param {object} cfg 该功能当前配置（透传给 fd.options 函数）
  * @returns {string}
  */
@@ -39,12 +40,13 @@ function multiOptsInnerHTML(selected, fd, cfg) {
   }
 
   // 平铺布局（原有）
+  const nwCls = fd.nowrap ? ' pc-moptnw' : '';
   const cells = opts
     .map((o) => {
       const on = sel.indexOf(o.value) >= 0;
       const dis = full && !on ? ' disabled' : '';
       return (
-        `<label class="pc-mopt${full && !on ? ' pc-moptdis' : ''}">` +
+        `<label class="pc-mopt${nwCls}${full && !on ? ' pc-moptdis' : ''}">` +
         `<input type="checkbox" class="pc-moptchk" value="${o.value}"${on ? ' checked' : ''}${dis}>` +
         `${escAttr(String(o.label))}</label>`
       );

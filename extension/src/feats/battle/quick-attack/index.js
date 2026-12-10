@@ -93,11 +93,19 @@
  * 20261126T035440 证伪：since855 1.37/1.82/1.86s 三发全限流）；每波 902 上线时
  * 把实际间隔记成 `since855` 进日志，日后想再压档直接按「间隔 → 过/拒」对表；仍撞限流 → 同一载荷退避重发（不限流类拒绝依旧“被拒即中止”，不拿空兵白打）；
  * 本波确定没打出去 → 按待机档归位（revertSkinOnAbort），不让皮整场停在出征皮。
+ *
+ * 缺格补兵与英雄闸（本轮新增）：
+ *   - 英雄闸：预设配了英雄但可派名单有缺（外出/死亡/治疗/驻防，任何原因）→ 整波不发，
+ *     并 toast「预设英雄未全部归队，未发兵」；按键时先同步预检（零发包、不切皮），
+ *     build 后再复检一次兜住竞态。攻击与增援统一拦；预设本来就没配英雄（如采集预设）不受影响。
+ *   - 补兵（随功能常开，雷神默认不参与）：adjust 校准后因兵在外/机甲出征整格被剔的空缺格，
+ *     自动用本队军种（出征英雄军种投票，平票看战力）等级最高的闲置部队补满；
+ *     本军种没兵退用其它军种最高级的；补不到保持空缺照常发。三连波1 照常补，minimal 陪次波天然不补。
  */
 import { sleep, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
-import { march as marchApi, gameConf, gameData, l10n } from '../../../core/game-api.js';
+import { march as marchApi, gameConf, gameData, l10n, ui } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
@@ -1304,10 +1312,10 @@ function rejectErrKey(data) {
 }
 
 /**
- * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」区段归一。
- * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」，
- *   与旧版无面板字段时的行为逐字节一致（零回归）。
- * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap }
+ * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」「缺格补兵」区段归一。
+ * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」、
+ *   补军区段回落「不用雷神」，与旧版无面板字段时的行为逐字节一致（零回归）。
+ * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap, refillThor }
  */
 function buildModuleCfg(c) {
   var targets = {};
@@ -1320,6 +1328,8 @@ function buildModuleCfg(c) {
     touchBarSlots: normalizeTouchBarSlots(c && c.touchBarSlots),
     targets: targets,
     skinSwap: normalizeSkinSwapCfg(c || {}),
+    // 缺格补兵：补兵随功能常开，只有「是否允许占用雷神兵」一个面板项（默认关）
+    refillThor: !!(c && c.refillThor),
   };
 }
 
@@ -1770,6 +1780,21 @@ function dispatchFire(digit, triple) {
     planList.push({ kind: 'minimal' }, { kind: 'minimal' });
   }
 
+  // 英雄闸（同步预检，零发包）：预设配了英雄但可派名单有缺（外出/死亡/治疗/驻防，任何原因）→ 整波不发。
+  // 放在这里而非 attackFlow 内：不进流程就不白切皮、不吃 855 节奏；build 后还有一次同口径复检兜住竞态。
+  var heroChk = new Battle().plan().preset(digit).heroStatus();
+  if (heroChk && heroChk.missing.length) {
+    log.info(
+      'hero not ready, skip. key=%s;digit=%d;expected=%d;ready=%d',
+      spec.key,
+      digit,
+      heroChk.expected,
+      heroChk.ready,
+    );
+    ui.toast('预设英雄未全部归队，未发兵');
+    return;
+  }
+
   attackFlow(spec, target, planList, branch, comp).catch(function (err) {
     log.warn('attack flow threw!', err);
   });
@@ -1992,9 +2017,43 @@ async function attackFlow(spec, target, planList, branch, comp) {
     if (!(await waitMarchRhythm(spec.key, i + 1))) return;
 
     var plan = new Battle().plan();
-    if (step.kind === 'preset') plan.preset(step.index).adjust();
+    if (step.kind === 'preset') plan.preset(step.index).adjust().autoFill({ allowThor: !!cfg.refillThor });
     else plan.minimal();
     var marchData = plan.build();
+
+    // 补位摘要（明细 BATTLE tag 在 core/battle.js，这里补一行 QUICK_ATTACK 供跨 tag 关联排查）
+    var af = marchData.autoFillInfo;
+    if (af && af.filled.length) {
+      log.info(
+        'auto fill. key=%s;step=%d;branch=%d;filled=%s;skipped=%s',
+        spec.key,
+        i + 1,
+        af.branch,
+        af.filled
+          .map(function (f) {
+            return f.pos + ':' + f.armyId + (f.cross ? '*' : '');
+          })
+          .join(','),
+        af.skipped.length ? af.skipped.join(',') : '-',
+      );
+    }
+
+    // 英雄闸复检（build 后再读一次可派名单，兜住预检→切皮→build 之间的竞态）：口径同 heroStatus，
+    // 不做 heroList 长度比较——那是「可派遣+数量上限」双重截断，会把上阵名额缩减误报成英雄外出。
+    // 攻击（902）与增援（1205）共用本流程，统一拦；命中时可能已白切一次皮，由 revertSkinOnAbort 归位。
+    var heroChk = plan.heroStatus();
+    if (heroChk && heroChk.missing.length) {
+      log.info(
+        'hero not ready after recalc, abort. key=%s;step=%d;expected=%d;ready=%d',
+        spec.key,
+        i + 1,
+        heroChk.expected,
+        heroChk.ready,
+      );
+      await revertSkinOnAbort(full, swap);
+      ui.toast('预设英雄未全部归队，未发兵');
+      return;
+    }
 
     if (!marchData.armyListNew.length) {
       log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
@@ -2179,9 +2238,9 @@ function resolveMarchType(spec, target, branch) {
 
 /**
  * 注入模块配置：`tripleIntervalMs`/`targets` 是内置常量（面板不出这两项，随 toModuleCfg 原样推入），
- * `skinSwap` 是面板「城皮切换」区段的可调项 —— 热更后下一波攻击即生效（相位 D 的宿主面现读 cfg()，无需重挂订阅）。
+ * `skinSwap`/`refillThor` 是面板可调区段 —— 热更后下一波攻击即生效（相位 D 的宿主面与补位决策都现读 cfg）。
  * enabled=false 时顺带摘净钩子（reactor 稍后会 pause；此处保证停用不留常驻包装）。
- * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap }
+ * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap, refillThor }
  * @returns {object} 当前 cfg
  */
 function configure(partial) {
@@ -2205,6 +2264,8 @@ function configure(partial) {
   }
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
+  // 缺格补兵：只调「是否允许占用雷神兵」，热更立即生效（下一波 build 即按新值）
+  if (typeof partial.refillThor === 'boolean') cfg.refillThor = partial.refillThor;
   // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
   if (partial.touchBar != null) {
     cfg.touchBar = normalizeTouchBarMode(partial.touchBar);
@@ -2408,6 +2469,21 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
+ * 面板字段：「缺格补兵」区段（补兵随功能常开，只留雷神勾选 + 一行说明）。
+ * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
+ * @type {Array<object>}
+ */
+const REFILL_FIELDS = [
+  { key: 'refillThor', type: 'checkbox', label: '补兵使用雷神兵', section: '缺格补兵' },
+  {
+    key: '_refillNote',
+    type: 'note',
+    section: '缺格补兵',
+    text: '队伍有空位时自动补兵：优先同军种最高级闲置部队，没兵再用其它军种；勾选后雷神兵优先参与。',
+  },
+];
+
+/**
  * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk','csb','adp_war']（B 档，基地与大世界都放行），
  * 不声明 offInCombat（战斗设置本就是战斗时的手动辅助）。
  */
@@ -2442,8 +2518,10 @@ reactor.register({
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
+    // 缺格补兵：补兵常开，雷神兵默认不参与（勾选后才按等级参与排序）
+    refillThor: false,
   },
-  fields: TOUCH_BAR_FIELDS.concat(SKIN_SWAP_FIELDS),
+  fields: TOUCH_BAR_FIELDS.concat(SKIN_SWAP_FIELDS, REFILL_FIELDS),
   toModuleCfg: buildModuleCfg,
   install: install,
   configure: configure,

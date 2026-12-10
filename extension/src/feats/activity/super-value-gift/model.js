@@ -43,6 +43,22 @@ function isValidId(value) {
 }
 
 /**
+ * 发往服务端的活动 ID 形态。服务端按 JSON 参数类型校验，不是只比数值相等：
+ * 3135 传字符串必被 common_159995（param error）拒——全仓 72 次 3135 中字符串 69 次全拒、
+ * 数字 3 次全成；同会话同活动 9 分钟内直接对照（dashcam 12-06T205738，账号 14179309129759）：
+ * seq 79277 发 "973000" 得 s=3，seq 88715 发 973000 得 s=0 并领到 gold:10。
+ * 841/3103 快照的 id 恒为 number（1590/1590），故安全整数内一律下发 number；
+ * 超出 2^53 的 string id 转 Number 会丢精度，保持原值（无实证场景，优先不猜错 ID）。
+ * @param {*} value 快照原始 ID
+ * @returns {number|string}
+ */
+function wireActivityId(value) {
+  if (typeof value === 'number') return value;
+  const n = Number(value);
+  return Number.isSafeInteger(n) ? n : value;
+}
+
+/**
  * 活动是否处于客户端使用的严格开放窗口。
  * @param {object} activity 841/3103 原始活动对象
  * @param {number} now 服务器时间（秒）
@@ -111,6 +127,32 @@ export function claimableScoreTiers(activity, inAlliance = null) {
     if (claimable) out.push(pt);
   }
   return out;
+}
+
+/**
+ * 客户端 DoubleBpModel.getLoopBoxRedNum 的循环盒可领数。DoubleBp 系活动（双倍 BP / BP merge）
+ * 除积分档外还有一套循环盒红点：box_score 每 baseScore 分可领 1 盒，封顶
+ * act_paras.infinite_reward 第三段（实测 500|542949|300 = 500 分/盒、奖励 id、上限 300）。
+ * 该红点与积分档红点并列参与 getBPRedNum，UI 的 1777 一键领取会把循环盒一并领掉：
+ * 报文实证 dashcam-rec-20261206T141124，38015416 的 rp/rap/rsa 全部领满时，手动 1777
+ * 仍把 box_score 800 → 300、revice_box_num 8 → 9 并返回盒内奖励；feat 只看积分档导致漏领。
+ * 配置缺失或状态非法时 fail-closed 返回 0，与客户端「无红点」等价。
+ * @param {object} activity 活动快照
+ * @returns {number} 可领盒数（0 表示无）
+ */
+export function claimableLoopBoxCount(activity) {
+  if (!activity) return 0;
+  const paras = activity.act_paras;
+  if (!paras || typeof paras !== 'object' || Array.isArray(paras)) return 0;
+  const cfg = typeof paras.infinite_reward === 'string' ? paras.infinite_reward.split('|') : [];
+  const base = finiteNumber(cfg[0]);
+  const max = finiteCount(cfg[2]);
+  if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(max) || max < 0) return 0;
+  const extra = extraObject(activity);
+  const boxScore = finiteCount(extra.box_score);
+  const received = finiteCount(extra.revice_box_num);
+  if (!Number.isFinite(boxScore) || !Number.isFinite(received)) return 0;
+  return Math.max(0, Math.min(Math.floor(boxScore / base), max - received));
 }
 
 /**
@@ -258,7 +300,7 @@ function isUnrewarded(rewarded) {
  */
 export function claimableSpecialRewards(activity, inAlliance = null) {
   if (!activity || !isValidId(activity.id)) return [];
-  const aid = String(activity.id);
+  const aid = wireActivityId(activity.id);
   const extra = extraObject(activity);
   const type = activity.showUiType;
 

@@ -195,3 +195,12 @@
 - **仍保留的边界说明**：`shell.json` 只作为壳安装包提醒清单（纯 JSON 元数据）保留；整包 zip 的下载链接由用户手动点击触发，不构成远程执行。
 
 本轮仍未改变的结论：静态复扫只能证明「没有可执行的远程代码入口」，不能把结论说成数学上绝对无后门。后续每次合并上游，都应优先复查 `shell.js`、`shellGroup`、`new Function` 与 `BOOT_READ_ALLOW` 这四处。
+
+### 7.1 上游合并复审（2026-12-10）
+
+- 合并来源：`oldmanpushcart/pocketcc` 的 `main`，本次 HEAD 为 `02fc435`（PR #11 `dev-20261203`，51 个提交），合并基点为 `16a4bf8`，本地加固线为 `e46ad00`。
+- **上游第三次带回后门**：同一份 `extension/src/shell.js` 仍在（第 137 行 `new Function(text)()`），`esbuild.config.mjs` 仍带 `shellGroup`，`manifest.json` 的 `web_accessible_resources` 与 `background.js` 的 `BOOT_READ_ALLOW` 仍写 `dist/shell.js`。三处全部拒绝，`extension/src/shell.js` 不存在于合并结果，产物里也没有 `dist/shell.js`。
+- **九处冲突处置**：`BOOT_READ_ALLOW` 再次收敛为 `token-shim.js` / `anti-throttle.js` / `remote.js` 三份；`page-boot.js` 取上游新增的 `LOGIN_MODE_KEY` / `LOGIN_PARAM_RE` 导入（后续逻辑在用）；`panel.js` 取本地单行「版本」口径，拒绝上游「壳版本 / 远程体版本」双行（后者暗示远程可换主程序，与安全边界相反）；`update-display.test.js`、`update-host.test.js` 的两处上游断言随之改回本地渲染文案；`extension/README.md` 与两份 UI 快照 fixture 取本地；`docs/README.md` 取上游新增的两条 feat 索引、ADR 表取本地（`0002` superseded + `0004-remote-config-only` accepted）。
+- **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 433 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`extension/manifest.json` 中 `shell.js` 出现 0 次。
+- **验证**：安全与更新相关测试 10/10 通过；`esbuild.config.mjs` 七个入口全部构建成功；`arch-size-guard.mjs` 与 `check-slice-fns.mjs` 通过；ESLint 以 `--format json` 跑（本机 Node 18.6.0 下 stylish 报告器依赖 `util.styleText` 不可用）得 0 错误 1 警告。
+- **未跑通的部分**：`dependency-cruiser` 与 115 个测试文件中的 38 个在本机失败，根因是 Node 18.6.0 的 `node:test` 没有 `mock` 导出（28 个模块级 `does not provide an export named 'mock'`，80 处 `reading 'timers'` 为同一根因），与本次合并无关；需 Node 20.6+ 才能跑。

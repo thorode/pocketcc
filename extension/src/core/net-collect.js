@@ -52,6 +52,10 @@ export let netCollectApi = null;
   var MAX_LINES = 20000;
   /** @type {boolean} 溢出是否已告警（防刷屏，落一次盘后复位） */
   var overflowWarned = false;
+  /** @type {string} 续录凭据键：sessionStorage 刷新保留、关标签即清，天然按标签隔离 */
+  var RESUME_KEY = 'pocketcc.netRecord.resume';
+  /** @type {number} 续录窗口：最后一批落盘到此之内才复用原会话，超窗视为新录制 */
+  var RESUME_WINDOW_MS = 10 * 60 * 1000;
 
   /**
    * 取 net 底座（懒取；面板 apply 触发时通常已 install）
@@ -59,6 +63,42 @@ export let netCollectApi = null;
    */
   function netBase() {
     return netApi;
+  }
+
+  /**
+   * 读刷新前的续录凭据（sessionStorage；不可用/损坏一律当没有）。
+   * @returns {{sessionId:string, startTs:number, uid:string, last:number}|null}
+   */
+  function readResume() {
+    try {
+      var raw = window.sessionStorage.getItem(RESUME_KEY);
+      if (!raw) return null;
+      var r = JSON.parse(raw);
+      if (!r || typeof r.sessionId !== 'string' || !(r.startTs > 0) || !(r.last > 0)) return null;
+      return r;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * 记下当前会话凭据：刷新后 start() 据此续到同一会话、同一 .part 文件。
+   * 写失败（隐私模式/存储满）只影响续录能力，绝不影响录制。
+   */
+  function writeResume() {
+    try {
+      window.sessionStorage.setItem(
+        RESUME_KEY,
+        JSON.stringify({ sessionId: sessionId, startTs: startTs, uid: uid, last: Date.now() }),
+      );
+    } catch (e) {}
+  }
+
+  /** 清掉续录凭据（主动停止录制后不得再续）。 */
+  function clearResume() {
+    try {
+      window.sessionStorage.removeItem(RESUME_KEY);
+    } catch (e) {}
   }
 
   /**
@@ -127,6 +167,7 @@ export let netCollectApi = null;
     } catch (err) {
       log.warn('flush postMessage failed, dropped %d lines.', n, err);
     }
+    if (recording) writeResume(); // 刷新后续录的依据：最后一批送达时刻
   }
 
   /**
@@ -150,8 +191,16 @@ export let netCollectApi = null;
     }
     applyConfig(config);
     uid = getUid() || 'anon';
-    startTs = Date.now();
-    sessionId = uid + '-' + startTs;
+    var resume = readResume();
+    if (resume && resume.uid === uid && Date.now() - resume.last <= RESUME_WINDOW_MS) {
+      // 刷新/页面重载：沿用原会话身份，dashcam 侧据此续写同一个 .part（跨天仍由服务端自动分段）
+      sessionId = resume.sessionId;
+      startTs = resume.startTs;
+    } else {
+      startTs = Date.now();
+      sessionId = uid + '-' + startTs;
+    }
+    writeResume();
     // 全量常开：filter 恒真（心跳已在 net.recordInbound/recordSend 首行滤除）
     unstream = net
       .stream()
@@ -211,6 +260,7 @@ export let netCollectApi = null;
   function stop() {
     if (!recording) return false;
     recording = false;
+    clearResume(); // 主动停止 = 本次录音结束，刷新后绝不自作主张续上
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -235,6 +285,17 @@ export let netCollectApi = null;
   function isRecording() {
     return recording;
   }
+
+  /**
+   * 页面卸载（刷新/跳转/壳重载）前抢救最后一批缓冲：
+   * postMessage→bridge→background 链路不依赖页面继续存活，尽力把 ≤flushSec 的尾巴送出；
+   * 刷新后 start() 凭 sessionStorage 凭据续写同一会话，旧 .part 不再等 3 分钟空闲定稿。
+   */
+  window.addEventListener('pagehide', function () {
+    if (!recording) return;
+    writeResume();
+    flush(false);
+  });
 
   /** 对外接口面，挂到 window.pocketcc.netCollect */
   var api = {

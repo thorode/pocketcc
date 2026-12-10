@@ -1551,6 +1551,7 @@ reactor.register({
       label: '目标品级',
       hint: '勾选要拦截的运输车品级；全不勾=不限制品级',
       gridMin: 48, // 5 个短标签（普通/高级/…）收进一行（默认 72px 列宽会排成 4+1 两行）
+      nowrap: true, // 两字标签不折字（列宽不够时撑开列）
       options: ALL_GRADES.map(function (g) {
         return { value: g, label: GRADE_LABELS[g] || '' + g };
       }),

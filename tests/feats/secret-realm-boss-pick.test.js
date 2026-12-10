@@ -158,6 +158,11 @@ test('面板契约：defaults.smallBossMode=1；fields 在「自动驾驶」区�
   assert.equal(f.type, 'select');
   assert.equal(f.label, '小BOSS 攻打');
   assert.equal(f.section, '自动驾驶');
+  // 小BOSS 攻打随自动驾驶开关显隐（与抓宠等级/开车方案等自动驾驶子项同口径）
+  assert.equal(typeof f.showIf, 'function', '必须有 showIf');
+  assert.equal(f.showIf({ driveEnabled: false }), false, 'drive 关时隐藏');
+  assert.equal(f.showIf({ driveEnabled: true }), true, 'drive 开时显示');
+  assert.equal(f.showIf({}), false, '缺省 driveEnabled=false 时隐藏');
   assert.deepEqual(f.options, [
     { value: 0, label: '不打' },
     { value: 1, label: '只打一只' },

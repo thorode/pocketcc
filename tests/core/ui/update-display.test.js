@@ -129,6 +129,8 @@ test('系统 tab 升级区：快照与来源都缺失时照常摆事实，不抛
   const html = buildUpdateSys();
   assert.match(html, /软件更新/);
   assert.match(html, /data-upd-body="1"/, '重绘要锚这块壳内的 body');
+  assert.match(html, /pc-ulab">版本</, '远程只发配置，不再有「壳版本」「远程体版本」两行');
+  assert.match(html, /pc-ulab">运行环境</, '运行环境行说明主程序随包发布');
   assert.match(html, /从未/, '没检查过就明说从未');
   assert.match(html, /未就绪/);
   assert.ok(html.includes('id="pc-upd-check"') && html.includes('id="pc-upd-clear"'));

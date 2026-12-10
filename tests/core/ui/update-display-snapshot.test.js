@@ -36,6 +36,8 @@ const { welcomeCardHTML } = await import('../../../extension/src/core/ui/welcome
 const RUN_SHA = '03b3905465cc522a000000000000000000000000000000000000000000000000';
 /** @type {string} 本地就绪那份配置的摘要（刚下载的同号新配置） */
 const READY_SHA = 'aa11bb2233445566000000000000000000000000000000000000000000000000';
+/** @type {string} 本机壳安装包的内容身份（dist/shell-id.json，快照通道的壳身份靠它） */
+const SHELL_ID = 'e61e2d96aaaa0000000000000000000000000000000000000000000000000000';
 /** @type {number} 固定检查时刻 */
 const TS = Date.UTC(2026, 10, 23, 9, 30);
 
@@ -60,6 +62,7 @@ function snap(over) {
       lastErr: '',
       notes: '',
       shellVer: '1.0.0',
+      shellId: SHELL_ID,
       autoCheck: true,
       dismissedId: '',
       blockedId: '',
@@ -70,7 +73,7 @@ function snap(over) {
   );
 }
 
-test('系统 tab 三处版本读数都挂摘要：正在运行 / 本地已就绪 / 待生效', () => {
+test('系统 tab 四处身份都挂摘要：壳 / 远程体 / 本地已就绪 / 待生效', () => {
   const src = { ver: '1.0.0', from: 'baseline', degraded: false, shellVer: '1.0.0' };
   const html = buildUpdateSys(snap(), src);
   assert.ok(html.includes('v1.0.0@03b39054（包内默认）'), html);
@@ -82,7 +85,7 @@ test('系统 tab 三处版本读数都挂摘要：正在运行 / 本地已就绪
 });
 
 test('系统 tab 同号而摘要未取到时不编造：版本号孤零零也要说得出口', () => {
-  const html = buildUpdateSys(snap({ runningSha: '', readySha: '', pendingId: '' }), {
+  const html = buildUpdateSys(snap({ shellId: '', runningSha: '', readySha: '', pendingId: '' }), {
     ver: '1.0.0',
     from: 'cache',
     degraded: false,

@@ -295,7 +295,7 @@ ISOLATED world 的 `bridge` 每个扩展各自一份，不在此列。
 - **分叉只由通道常量得出**：`core/update.js` 里 `DIGEST_IDENTITY = CHANNEL_NAME !== 'release'`，`identityOf(ver, sha)` 在未注入通道的构建里退化成纯版本号，所以 release 侧的行为与既有断言一字不变。`tests/core/channel-isolation.test.js` 把这个分叉也守成了源码级纪律（不许有人自己比通道字面量）。
 - **人工位按身份记账**：「稍后」与隔离存的是身份串（`dismissedId` / `blockedId`）而不是版本号——快照通道里「稍后」掉的只是 `1.0.0@aa11bb22` 那一份，同号的另一份正文照旧会提示。旧键 `dismissedVer` / `blockedVer` 仍可读出（一次性兼容迁移，不抹存量配置）。
 
-用户侧两处可见（只有快照通道带摘要，正式通道一个都不出现）：欢迎页页脚 `pocketcc v1.0.0@03b39054 · snapshot`；系统 tab 的软件更新区里「正在运行 / 本地已就绪 / 待生效」三行读数都挂身份，另有一行「就绪包摘要」给出 sha256 前 12 位供排查。判据与展示分别由 `tests/core/update-snapshot-identity.test.js`、`tests/core/ui/update-display-snapshot.test.js` 锁住。
+用户侧两处可见（只有快照通道带摘要，正式通道一个都不出现）：欢迎页页脚 `pocketcc v1.0.0@03b39054 · snapshot`；系统 tab 的软件更新区里「壳版本 / 远程体版本 / 本地已就绪 / 待生效」四行读数都挂身份——壳取壳包内容摘要前 8 位，远程体取正文 sha256 前 8 位，有壳更新时壳行追加「可升 v<目标身份>」。不再单列「就绪包摘要」行，完整 sha256 收在「远程体版本 / 本地已就绪」行的悬停提示里。判据与展示分别由 `tests/core/update-snapshot-identity.test.js`、`tests/core/ui/update-display-snapshot.test.js` 锁住。
 
 ### 三档构建速查
 

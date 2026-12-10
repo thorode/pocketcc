@@ -34,6 +34,10 @@
  * 加入前的家族闸门（判据收在 FAMILY_GATES 这张数据表里：pointType → 前置检查，新增一族只加一行数据；逐条对齐游戏 AllianceAssemlbyController.joinAssemlby 的 if-else 链，身份取当次推送自带的 pointType）：
  *   pointType 缺失 / 1 玩家城市 / 15 世界遗迹 / 41~49 KVK 建筑 → 游戏走「查目标护盾 + 二次确认弹窗」的 PVP 链路，
  *     玩家亲自点过确认是其语义前提，自动加入不在本 feat 口径内 → 拒绝（学习阶段也不登记，免得面板堆无意义行）；
+ *   pointType 10 玩家王座（WorldMapEntityType.Throne）→ 目标占座者恒为玩家，打王座即打玩家（实测 12003 带
+ *     targetUid/targetPlayerInfo/targetPower）；游戏侧虽走默认分支直接加入，PVP 属性不变 → 学习/加入都拒；
+ *   另设一道与 pointType 正交的载荷闸 playerTargetReject：targetUid / targetPlayerInfo 非空即「目标为玩家」，
+ *     覆盖未来新增、尚未登记进 FAMILY_GATES 的 PVP 实体（打怪集结 4 族共 4.7 万条语料里这两个字段恒为空）；
  *   pointType 79 混合集结 → 加入报文是 Assembly_Mix_Join 且 allowArmyTypes 受队长兵种约束，报文形态不同 → 拒绝；
  *   pointType 12 战锤 → 账号等级须 ≥ data_config 950008（游戏 ShowTips 100273），读数不可得则放行；
  *   pointType 86 惧星 → 须持有 buff 941222 且 Value≠0（游戏缺则 tips thor_monster_cant_assembly；我们原先裸发，只拿得到服务器拒绝）；
@@ -91,6 +95,8 @@ const MARCH_STATE_INIT = 0;
 // ── WorldMapEntityType（游戏 WorldMapCommon 枚举的实证值）：家族闸门的判据身份 ────────────
 /** @type {number} 玩家城市（PVP 集结，需护盾查询 + 二次确认） */
 const PT_CITY = 1;
+/** @type {number} 玩家王座（WorldMapEntityType.Throne）：占座者恒为玩家，打王座即打玩家 */
+const PT_THRONE = 10;
 /** @type {number} 战锤集结怪 */
 const PT_RALLY_BOSS = 12;
 /** @type {number} 世界遗迹（PVP 集结） */
@@ -333,6 +339,8 @@ function thorBuffReject() {
 const FAMILY_GATES = [
   // PVP 族：游戏要先查目标护盾 + 弹二次确认（玩家亲自点过确认是其语义前提），自动加入不在本 feat 口径内
   { pt: PT_CITY, always: 'PVP 集结' },
+  // 玩家王座：游戏虽走默认分支直接加入，但占座者恒为玩家（打王座即打玩家），口径同 PVP → 拒学习也拒加入
+  { pt: PT_THRONE, always: '玩家王座 PVP 集结' },
   { pt: PT_WORLD_SITE, always: 'PVP 集结' },
   { from: PT_KVK_FROM, to: PT_KVK_TO, always: 'KVK 建筑 PVP 集结' },
   // 混合集结：加入报文是 Assembly_Mix_Join 且 allowArmyTypes 受队长兵种约束，报文形态不同
@@ -364,6 +372,23 @@ function familyReject(pointType) {
       if (why) return why;
     }
   }
+  return '';
+}
+
+/**
+ * 「目标是否玩家」的载荷闸（与 FAMILY_GATES 的 pointType 维度正交）：12003 里 targetUid / targetPlayerInfo
+ *   是目标玩家身份段。语料实证：战锤/惧星/难民营/雷达集结怪 4 族共 4.7 万条，两者恒为空（targetUid='0'、
+ *   targetPlayerInfo=''）；打玩家集结（城市 13 条、玩家王座 2 条）则必带 targetUid + targetPlayerInfo + targetPower。
+ *   命中即拒：学习阶段不登记、加入阶段不发包，覆盖未来新增但未登记进 FAMILY_GATES 的 PVP 实体。
+ * 读不到（字段缺失 / 空串 / '0'）一律放行：没有玩家身份证据就按打怪集结处理，宁少拦不误伤。
+ * @param {object} d 12003 载荷
+ * @returns {string} ''=非玩家目标或无从判定；非空=拒因
+ */
+function playerTargetReject(d) {
+  var uid = d && d.targetUid != null ? String(d.targetUid) : '';
+  if (uid && uid !== '0') return '目标为玩家 uid=' + uid;
+  var info = d && d.targetPlayerInfo;
+  if (typeof info === 'string' && info.trim()) return '目标带玩家资料';
   return '';
 }
 
@@ -571,6 +596,7 @@ function learnTarget(d) {
   var itemId = Number(d.itemId);
   if (!(itemId > 0)) return false;
   if (familyReject(d.pointType)) return false;
+  if (playerTargetReject(d)) return false; // 打玩家的集结不学习（族表之外的载荷证据，见 playerTargetReject）
   if (tableGatedGroups && tableGatedGroups.has(itemId)) {
     // 表里确有这个 group 且被闸门明确关掉（功能开关关 / 走别的报文）：推送不该把它当「新目标」学进来
     log.debug('itemId is known to the table but gated off, not learning. itemId=%s', itemId);
@@ -840,6 +866,16 @@ function onAssemblyCreated(ev) {
       );
       return;
     }
+    var pvReason = playerTargetReject(d);
+    if (pvReason) {
+      log.debug(
+        'rally player target, not learning. itemId=%s;pointType=%s;reason=%s',
+        d.itemId,
+        d.pointType,
+        pvReason,
+      );
+      return;
+    }
     if (learnTarget(d)) {
       var made = rowOfItem(d.itemId);
       if (!made) {
@@ -889,6 +925,19 @@ function onAssemblyCreated(ev) {
       target.label,
       d.pointType,
       reject,
+      d.teamId,
+    );
+    return;
+  }
+
+  // 玩家目标闸（载荷证据）：即使行已被勾选，打玩家的集结也不自动加入
+  var pvReject = playerTargetReject(d);
+  if (pvReject) {
+    log.debug(
+      'player target gate rejected, skip. target=%s;pointType=%s;reason=%s;teamId=%s',
+      target.label,
+      d.pointType,
+      pvReject,
       d.teamId,
     );
     return;

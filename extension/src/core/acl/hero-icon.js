@@ -3,11 +3,16 @@
  *
  * bundle 内 SpriteFrame（image/hero_icon/<n>、image/hero_skill/<n>）DOM 面板拿不到单帧：
  * 走游戏 LoadManager.loadSpriteFrame(path, cb)（回调第二参，fixPicPath 自动剥扩展名）转 dataURL 供 <img>。
- * 转换双路径：① DOM 源（texture.getHtmlElementObj → 2d canvas 按 rect 裁剪）——探针 v2 实证
+ * 转换三路径：① DOM 源（texture.getHtmlElementObj → 2d canvas 按 rect 裁剪）——探针 v2 实证
  * cc 引擎把图集源图以 ImageBitmap 上传 GPU 后释放（drawImage 报 "The image source is detached"），
  * 此路径在真机恒不可用；② GL 帧缓冲回读（自建 FBO 绑该纹理 → readPixels → 按行翻转 →
- * putImageData → rect 裁剪）——项目已验证的成熟方案（世界地图小地图抓取同款，绕开 detached），
- * 状态存取全程保存/恢复不破坏引擎渲染。
+ * putImageData → rect 裁剪）——桌面 Chrome（PNG/RGBA 纹理）可用，状态存取全程保存/恢复；
+ * ③ 引擎离屏渲染回读（临时 Sprite 挂进场景 → cc.Camera 渲染进 RGBA RenderTexture →
+ * readPixels）：Android WebView 按 SUPPORT_TEXTURE_FORMATS 走 .astc/.pkm 压缩纹理（引擎源码
+ * `_parseExt` 实证），压缩纹理不能直接绑 FBO 回读（得到全透明/全黑），必须让 GPU 先解码渲染
+ * 到 RGBA 目标再读——与游戏自身 ChangeColorUtil.captrueNode 同款引擎用法（真机黑图实证 20261208）。
+ * 三条路径产物都过 trimCanvasToDataURL 内容校验：无内容像素（全透明/全背景）一律按失败回 ''，
+ * 调用方保留名字首字占位，绝不用空图覆盖文字。
  * 真机探针实证（tools/hero-icon-probe2.devtools.js，20261121）：loadSpriteFrame err-first 双参
  * 回调 21ms 即拿到帧（CCClass[getRect] 在第二参），加载链路完全通，断点只在源图 detached。
  *
@@ -100,6 +105,9 @@ function trimCanvasToDataURL(cv, w, h) {
         if (u3.indexOf('data:image') === 0) return u3;
       }
     }
+    // 扫描成功却找不到内容像素（全透明 / 整帧纯背景色）：压缩纹理直读、错帧等无效产物，
+    // 按转换失败回 '' —— 否则空图会顶掉调用方的文字占位，表现为「黑圆圈」。
+    if (maxX < 0) return '';
   } catch (e) {}
   var u = cv.toDataURL('image/png');
   return u.indexOf('data:image') === 0 ? u : '';
@@ -206,7 +214,7 @@ function gameGl() {
  * @returns {string} dataURL；任何失败回 ''
  */
 function glFrameToDataURL(sf) {
-  var tex = null;
+  var tex;
   try {
     tex = sf.getTexture();
   } catch (e) {
@@ -263,10 +271,11 @@ function glFrameToDataURL(sf) {
   } catch (e) {}
   if (!done) return '';
   // buf → ImageData：flipY=false 时 GPU 纹理 v=0 行 = 上传数据首行 = CPU 顶行，buf 第 0 行
-  // （readPixels 左下原点）即顶行，直写即可；flipY=true 时已反相，需按行翻转（探针 v4 实样定案）
+  // （readPixels 左下原点）即顶行，直写即可；flipY=true 时已反相，需按行翻转（探针 v4 实样定案）。
+  // flipY 的权威字段是 Texture2D._flipY（引擎上传参数实证），ImageBitmap.flipY 仅作兜底。
   var flipY = false;
   try {
-    flipY = !!(tex._image && tex._image.flipY);
+    flipY = tex._flipY === true || !!(tex._image && tex._image.flipY);
   } catch (e) {}
   try {
     var r = sf.getRect();
@@ -299,11 +308,119 @@ function glFrameToDataURL(sf) {
   }
 }
 
-/** SpriteFrame → dataURL：先试 DOM 源（最便宜），'' 再走 GL 帧缓冲回读（detached 真机常态） */
+/** SpriteFrame → dataURL：DOM 源 → GL 直读（桌面 PNG）→ 引擎离屏渲染回读（移动端压缩纹理） */
 function frameToDataURL(sf) {
   var u = domFrameToDataURL(sf);
   if (u) return u;
-  return glFrameToDataURL(sf);
+  u = glFrameToDataURL(sf);
+  if (u) return u;
+  return renderFrameToDataURL(sf);
+}
+
+/**
+ * ③ 引擎离屏渲染回读：临时把 SpriteFrame 画进一枚 1:1 的 RGBA RenderTexture，再整图回读。
+ * 移动端纹理是 ASTC/PKM 压缩格式（引擎 `_parseExt` 按 SUPPORT_TEXTURE_FORMATS 选变体），
+ * 压缩纹理不能直接绑 FBO 直读（实测得全透明/全黑）；先让 GPU 解码渲染到 RGBA 目标即可绕开。
+ * 用法对齐游戏自身 ChangeColorUtil.captrueNode：临时节点挂进场景 → Camera 手动 render → 销毁。
+ * @param {object} sf SpriteFrame
+ * @returns {string} dataURL；引擎 API 缺失/任何失败回 ''
+ */
+function renderFrameToDataURL(sf) {
+  var cc = window.cc;
+  if (!cc || !cc.RenderTexture || !cc.Camera || !cc.Sprite || !cc.Node || !cc.director) return '';
+  var scene = null;
+  try {
+    scene = typeof cc.director.getScene === 'function' ? cc.director.getScene() : null;
+  } catch (e) {}
+  if (!scene) return '';
+  var r;
+  try {
+    r = sf.getRect();
+  } catch (e) {
+    return '';
+  }
+  var w = Math.ceil(r.width);
+  var h = Math.ceil(r.height);
+  if (!(w > 0) || !(h > 0) || w * h > 2048 * 2048) return '';
+  var rt = null;
+  var holder = null;
+  var camNode = null;
+  try {
+    rt = new cc.RenderTexture();
+    rt.initWithSize(w, h);
+    holder = new cc.Node('PocketccIconCapture');
+    var spr = holder.addComponent(cc.Sprite);
+    spr.sizeMode = cc.Sprite.SizeMode.CUSTOM;
+    spr.trim = false;
+    spr.spriteFrame = sf;
+    holder.setContentSize(w, h);
+    scene.addChild(holder);
+    camNode = new cc.Node('PocketccIconCam');
+    scene.addChild(camNode);
+    var cam = camNode.addComponent(cc.Camera);
+    cam.cullingMask = 0xffffffff;
+    if (cc.Camera.ClearFlags && cc.Camera.ClearFlags.COLOR) {
+      cam.clearFlags = cc.Camera.ClearFlags.COLOR; // 只要颜色清屏（RT 无深度/模版附件）
+    }
+    if (cc.color) cam.backgroundColor = cc.color(0, 0, 0, 0); // 透明底
+    cam.targetTexture = rt;
+    // 默认 ortho 覆盖整屏（visibleRect.height），按图高放大到 1:1：orthoHeight = visH/2/zoom = h/2，
+    // 水平向由 RT 宽高比对称收敛，图标恰好铺满
+    var visH = (cc.visibleRect && cc.visibleRect.height) || 0;
+    if (!(visH > 0)) visH = cc.game.canvas.height / cc.view._scaleY || 0;
+    cam.zoomRatio = visH > 0 ? visH / h : 1;
+    cam.render(holder); // 同步离屏一帧（同帧内销毁，主循环无感知）
+    cam.enabled = false;
+    holder.active = false;
+    camNode.active = false;
+    var buf = new Uint8Array(w * h * 4);
+    rt.readPixels(buf, 0, 0, w, h);
+    // 还回默认帧缓冲（camera.render 把 gfx 设备停在 RT 上；不还则销毁 RT 后设备持陈旧句柄）
+    try {
+      if (cc.renderer && cc.renderer.device) cc.renderer.device.setFrameBuffer(null);
+    } catch (e) {}
+    var cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    var cx = cv.getContext('2d');
+    if (!cx) return '';
+    var img = cx.createImageData(w, h);
+    var row = w * 4;
+    for (var y = 0; y < h; y++) {
+      var src = (h - 1 - y) * row; // readPixels 左下原点 → 翻转成自上而下
+      img.data.set(buf.subarray(src, src + row), y * row);
+    }
+    // 2D sprite 正常混合落盘是预乘 alpha，需还原直通 alpha 再交 canvas（否则半透明边缘发黑）
+    for (var p = 0; p < img.data.length; p += 4) {
+      var a = img.data[p + 3];
+      if (a > 0 && a < 255) {
+        var k = 255 / a;
+        img.data[p] = Math.min(255, img.data[p] * k);
+        img.data[p + 1] = Math.min(255, img.data[p + 1] * k);
+        img.data[p + 2] = Math.min(255, img.data[p + 2] * k);
+      }
+    }
+    cx.putImageData(img, 0, 0);
+    return trimCanvasToDataURL(cv, w, h);
+  } catch (e) {
+    return '';
+  } finally {
+    try {
+      if (holder && holder.isValid) {
+        holder.active = false;
+        holder.destroy();
+      }
+    } catch (e) {}
+    try {
+      if (camNode && camNode.isValid) {
+        camNode.active = false;
+        camNode.destroy();
+      }
+    } catch (e) {}
+    try {
+      if (rt && rt.isValid) rt.destroy();
+    } catch (e) {}
+  }
 }
 
 export const heroIcon = {
@@ -347,10 +464,13 @@ export const heroIcon = {
    * 在途重入只挂回调不重复加载；bundle 未就绪本次回调 '' 且不落缓存（下次 load 自愈重探）。
    * @param {string} path bundle 资源路径
    * @param {(url:string)=>void} onReady
+   * @param {{retry?:boolean}} [opt] retry=true：失败（含转 dataURL 失败）不落终态缓存，
+   *   调用方可反复补试——用于资源包晚就绪场景（如未进过机库时的机甲图标）
    */
-  load(path, onReady) {
+  load(path, onReady, opt) {
     var p = String(path == null ? '' : path);
     if (!p || typeof onReady !== 'function') return;
+    var keepFail = !(opt && opt.retry);
     if (waiters[p]) {
       waiters[p].push(onReady); // 在途：只挂回调
       return;
@@ -376,10 +496,11 @@ export const heroIcon = {
             : err && typeof err.getRect === 'function'
               ? err
               : null;
-        settle(p, frame ? frameToDataURL(frame) : '', true);
+        var url = frame ? frameToDataURL(frame) : '';
+        settle(p, url, url ? true : keepFail);
       });
     } catch (e) {
-      settle(p, '', true); // 收口本身抛错：真失败，落缓存
+      settle(p, '', keepFail); // 收口本身抛错：默认落缓存，retry 调用方留待补试
     }
   },
 };

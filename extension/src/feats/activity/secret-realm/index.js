@@ -130,12 +130,12 @@ var offWorld = null;
  *     场次键变化即清零，pilot 只读同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
  *   shop=商店补货派生总闸 {enabled}（enabled 非用户勾选，而是 pickItems 是否存在 shop=1 项的派生态；且**只在队伍已停靠 161 商店点时**补货，见 shop.js；
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
- *   drive=自动驾驶 {enabled,warnStand,shopDwellMs,hopMaxSec,petLevel,planeLeadSec,drivePlan}（enabled=面板 driveEnabled 总闸（默关）；warnStand=driveWarnStand 攻击警告硬刚到底（缺省 false=验真后立即转移，勾=全点位原地应战不自动撤离，仅队长自动驾驶生效）；BOSS 窗上平台/大BOSS 前定点商店勤务归开车方案（plans.js 含 BOSS 档即上平台、default 方案 shopErrand 旗标即勤务）；战败复活/连输 2 场即逃为系统默认行为（无子闸）；shopDwellMs=到店驻留毫秒（面板秒×1000，默认 25000）；hopMaxSec=巡航单跳车程上限秒（面板 driveHopSec，默认 10；超限不长途直冲、就近资源/平台/野怪作跳板，见 pilot.js）；petLevel=drivePetLevel 抓宠等级 select（0=不抓宠：全程不去 172、已在 172 立即撤出且 capture 拒拍普通野宠窗；1~4=至少 N 星，喂给 #objective('beast') 的 minQ，见 pilot.js/plans.js beastOff）；planeLeadSec=drivePlaneLeadSec 大BOSS 开台前预置挪台窗口秒（夹 [0,600]，缺省 60=1 分钟，见 pilot.js #bossWindow lead 档）；drivePlan=开车方案 id（缺省 'default'，§15.8），见 pilot.js）。
+ *   drive=自动驾驶 {enabled,wildEngage,bossEngage,shopDwellMs,hopMaxSec,petLevel,planeLeadSec,drivePlan}（enabled=面板 driveEnabled 总闸（默关）；wildEngage=driveWildEngage 野外区域迎敌 select（'evade'=主动避战（缺省，验真后的攻击警告即撤往就近安全点，警告第一优先级、任何进行中的事情让位）/'stand'=硬刚到底（原地应战不自动撤离））；bossEngage=driveBossEngage BOSS区域迎敌 select（'stand'=硬刚到底（缺省，平台是稀缺争夺位、1 局定胜负）/'evade'=主动避战）；两域仅队长自动驾驶生效，主动避战受交战锁约束（正式交战后奉陪到底、连输败退，见 pilot.js #fightLockKey）；BOSS 窗上平台/大BOSS 前定点商店勤务归开车方案（plans.js 含 BOSS 档即上平台、default 方案 shopErrand 旗标即勤务）；战败复活/连输 2 场即逃为系统默认行为（无子闸）；shopDwellMs=到店驻留毫秒（面板秒×1000，默认 25000）；hopMaxSec=巡航单跳车程上限秒（面板 driveHopSec，默认 10；超限不长途直冲、就近资源/平台/野怪作跳板，见 pilot.js）；petLevel=drivePetLevel 抓宠等级 select（0=不抓宠：全程不去 172、已在 172 立即撤出且 capture 拒拍普通野宠窗；1~4=至少 N 星，喂给 #objective('beast') 的 minQ，见 pilot.js/plans.js beastOff）；planeLeadSec=drivePlaneLeadSec 大BOSS 开台前预置挪台窗口秒（夹 [0,600]，缺省 60=1 分钟，见 pilot.js #bossWindow lead 档）；drivePlan=开车方案 id（缺省 'default'，§15.8），见 pilot.js）。
  *   侦察无 modCfg 键：scout.js 直读 drive.enabled && drive.petLevel>0 派生闸（选抓宠即默认先侦察确认星级）。
- * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,autoGo:boolean,goDelayMin:number,presets:number[]}}}
+ * @type {{pickItems:Object<string,{on:number,max:number,shop?:number}>, pickOrder:string[], pickRank:Object<string,number>, buffEffects:number[], boss:object, shop:{enabled:boolean}, drive:{enabled:boolean,wildEngage:string,bossEngage:string,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}, team:{mode:string,day:string,uids:Array<{uid:string,name:string,on:boolean}>,autoMarch:boolean,autoGo:boolean,goDelayMin:number,presets:number[]}}}
  */
 /**
- * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
+ * BOSS 攻打固定档（面板只留一项「小BOSS 攻打」smallBossMode，其余无开关；该行随自动驾驶开关显隐）：攻打/投喂/石头恒开、轮次无限、就近选档，relocate（自动挪台，风险最高）恒关。
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
  *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
@@ -163,7 +163,8 @@ var modCfg = {
   shop: { enabled: false },
   drive: {
     enabled: false,
-    warnStand: false,
+    wildEngage: 'evade',
+    bossEngage: 'stand',
     shopDwellMs: 25000,
     hopMaxSec: 10,
     drivePlan: 'default',
@@ -410,6 +411,29 @@ function buildPickPool() {
 }
 
 /**
+ * 活动快照的「场次相关」指纹：面板状态行与「参赛场次」置灰只依赖这四项。
+ * @returns {string} 无快照回空串
+ */
+function sessionRevision() {
+  const s = secretRealm.activitySnapshot();
+  if (!s) return '';
+  return [s.state, s.fightMs, s.stageEndMs, (s.battlesMs || []).join(',')].join('|');
+}
+
+/**
+ * 落一次活动快照（9470 应答 / 21538 推送的统一入口）：场次相关字段翻转时推一次面板刷新。
+ *   select 的函数式 options 只在渲染时求值一次，不播报则面板开着时「周日」置灰不会自愈
+ *   （服务端 19:30 自动登记 fightTime 后仍灰）。只发 ui.refresh（重算只读文本与函数式下拉），
+ *   不 rebuild 卡片，避免打断用户正在操作的面板。
+ * @param {object|null} info 服务端 info
+ */
+function noteActivityAndRefresh(info) {
+  const before = sessionRevision();
+  secretRealm.noteActivityInfo(info);
+  if (sessionRevision() !== before) bus.emit(EVT.UI_REFRESH);
+}
+
+/**
  * 装配注入两引擎的运行底座（全走 getter 惰性读实时态，引擎不反向 import 本文件避免循环依赖）。
  * 引擎自己 import 的 constants（tuning/specId/表名）不经 env 透。
  * @returns {object} env
@@ -443,6 +467,8 @@ function buildEnv() {
     //   不再白等满 4s 超时窗；其余只读方法原样透传。引擎侧 18 处调用点零改动。
     //   8521 双口（sendSecret/sendMarch）额外记 intent（手动接管检测，见 buildEnv 头部队列注）。
     secret: Object.assign({}, secretRealm, {
+      // 引擎自己拉的 9470 也走统一入口：落地后场次翻转即时刷面板（与 21538 推送同口径）
+      noteActivityInfo: noteActivityAndRefresh,
       sendSecret: function (cmd, data) {
         if (cmd === CMD_MARCH_MOVE) noteMarchIntent(data);
         return secretRealm.sendSecret(cmd, data, ctxRef && ctxRef.signal);
@@ -672,12 +698,13 @@ function shopRestockWanted(pickItems) {
 /**
  * 面板的平铺自动驾驶字段 → 引擎用的嵌套对象（秒字段保留原值，sanitizeDrive 负责编毫秒）。
  * @param {object} c 面板原配置
- * @returns {{enabled:boolean,warnStand:boolean,shopDwellSec:number,hopSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}
+ * @returns {{enabled:boolean,wildEngage:string,bossEngage:string,shopDwellSec:number,hopSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}
  */
 function pickDriveRaw(c) {
   return {
     enabled: c && c.driveEnabled === true,
-    warnStand: c && c.driveWarnStand === true,
+    wildEngage: c && c.driveWildEngage != null ? String(c.driveWildEngage) : 'evade',
+    bossEngage: c && c.driveBossEngage != null ? String(c.driveBossEngage) : 'stand',
     shopDwellSec: c && c.driveShopDwell != null ? c.driveShopDwell : 25,
     hopSec: c && c.driveHopSec != null ? c.driveHopSec : 10,
     petLevel: c && c.drivePetLevel != null ? c.drivePetLevel : 4,
@@ -687,9 +714,9 @@ function pickDriveRaw(c) {
 }
 
 /**
- * drive 归一化：enabled/warnStand 归布尔（warnStand 缺省 false=验真后立即转移）；秒→毫秒并夹 [0,300s]（非法回默认 25s）；drivePlan 校验为已注册方案 id（非法回落 'default'）。
+ * drive 归一化：enabled 归布尔；wildEngage/bossEngage 归 'stand'/'evade'（野外缺省 'evade'=验真后立即转移，BOSS 缺省 'stand'=硬刚到底）；秒→毫秒并夹 [0,300s]（非法回默认 25s）；drivePlan 校验为已注册方案 id（非法回落 'default'）。
  * @param {*} raw pickDriveRaw 产物
- * @returns {{enabled:boolean,warnStand:boolean,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}
+ * @returns {{enabled:boolean,wildEngage:string,bossEngage:string,shopDwellMs:number,hopMaxSec:number,petLevel:number,planeLeadSec:number,drivePlan:string}}
  */
 function sanitizeDrive(raw) {
   const e = raw && typeof raw === 'object' ? raw : {};
@@ -713,7 +740,8 @@ function sanitizeDrive(raw) {
   const plan = PLANS[e.drivePlan] ? String(e.drivePlan) : 'default';
   return {
     enabled: e.enabled === true,
-    warnStand: e.warnStand === true,
+    wildEngage: e.wildEngage === 'stand' ? 'stand' : 'evade',
+    bossEngage: e.bossEngage === 'evade' ? 'evade' : 'stand',
     shopDwellMs: sd * 1000,
     hopMaxSec: hs,
     petLevel: plv,
@@ -849,7 +877,7 @@ function run(ctx) {
   engines.shop.start(ctx);
   // 自动驾驶引擎（driveEnabled，默关）：商店坐标读表锚点、BOSS 坐标读服务器权威态、
   //   候选池靠 901 主动拉视口（10018 只作兑底）；受击逃帐/回攻/上平台/到店买货/资源巡航统一方向盘（仅队长发 8521）；
-  //   攻击警告应对（21534 验真后撤离/硬刚，driveWarnStand）已并入本引擎威胁块；
+  //   攻击警告应对（21534 验真后按野外/BOSS 分域迎敌档 driveWildEngage/driveBossEngage 处置）已并入本引擎威胁块；
   //   开启时 boss.js 让出非 BOSS 点的攻打行军，见 pilot.js 文件头
   engines.drive = new PilotEngine(env);
   engines.drive.start(ctx);
@@ -859,8 +887,9 @@ function run(ctx) {
   //   `pocketcc.secretRealmDrive.debugState()`。
   exposeDebug('secretRealmDrive', engines.drive);
   // 侦察囤情报引擎（无面板开关，派生闸＝drive.enabled && drive.petLevel>0：选抓宠即默认先侦察确认星级，
-  //   不抓宠/drive 关时情报无消费者且省勘察车）：对 10018 快照里就近野生点（172）先 8536 免费预检、无 beastId 且道具/冷却允许才 8537 花 41001 侦察；
-  //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（172 不在巡航档）；订阅 10018 需 ctx，仅本人背包动作不要求队长，见 scout.js 文件头
+  //   不抓宠/drive 关时情报无消费者）：候选双源＝10018 视口 push + 无候选时主动 901 扫图（只收单跳车程内野生点，
+  //   与打野派车同尺）；先 8536 免费预检、无 beastId 且库存/冷却允许才 8537 花 41001 侦察（产量巨大不设余量预算）；
+  //   品质攒进内存缓存喂抓宠品质闸、不改变任何行车/攻打行为（猎宠发车归 pilot 打野档）；仅本人背包动作不要求队长，见 scout.js 文件头
   engines.scout = new ScoutEngine(env);
   engines.scout.start(ctx);
   // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
@@ -872,7 +901,7 @@ function run(ctx) {
   if (tp.pushInfo > 0) {
     ctx.on.push(tp.pushInfo, (ev) => {
       const body = ev && ev.data ? ev.data.info || ev.data : null;
-      if (body) secretRealm.noteActivityInfo(body);
+      if (body) noteActivityAndRefresh(body);
       const t = engines.team;
       if (t && typeof t.kick === 'function') t.kick();
     });
@@ -886,7 +915,7 @@ function run(ctx) {
     });
   }
   log.info(
-    'started (item overrides=%d, buff classes=%d, boss=%s/%s, stone=%s, shop=%s, drive=%s/stand=%s/petLevel=%d).',
+    'started (item overrides=%d, buff classes=%d, boss=%s/%s, stone=%s, shop=%s, drive=%s/wild=%s/boss=%s/petLevel=%d).',
     Object.keys(modCfg.pickItems).length,
     modCfg.buffEffects.length,
     modCfg.boss.enabled ? 'on' : 'off',
@@ -894,7 +923,8 @@ function run(ctx) {
     modCfg.boss.stone ? 'on' : 'off',
     modCfg.shop.enabled ? 'on' : 'off',
     modCfg.drive.enabled ? 'on' : 'off',
-    modCfg.drive.warnStand ? 'on' : 'off',
+    modCfg.drive.wildEngage,
+    modCfg.drive.bossEngage,
     modCfg.drive.petLevel,
   );
   // 跑前录制提醒（只读提醒，不改任何面板默认值与日志等级定义）：本 feat 的决策依据几乎全在 debug，
@@ -931,7 +961,8 @@ reactor.register({
     pickOrder: [],
     buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
     driveEnabled: false,
-    driveWarnStand: false,
+    driveWildEngage: 'evade',
+    driveBossEngage: 'stand',
     driveShopDwell: 25,
     driveHopSec: 10,
     drivePetLevel: 4,
@@ -948,20 +979,30 @@ reactor.register({
     teamMarchPreset2: 0,
     teamMarchPreset3: 0,
   },
-  // 配置版本 v3：组队模式/UID/三槽派兵字段；v2 的抓宠与侦察迁移仍保留。
+  // 配置版本 v4：野外/BOSS 双域迎敌 select（driveWarnStand 布尔废弃）；v3 组队字段、v2 抓宠与侦察迁移仍保留。
   // teamDay（参赛场次）为后加键：读盘时 assignDefaults 先给存量档补默认值，无需升版本。
-  version: 3,
+  version: 4,
   /**
-   * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)；v3 增加组队字段。
+   * 旧档迁移：v0/v1 的 driveBeast(布尔)+driveBeastQuality(1~5) → v2 的 drivePetLevel(0~4)；v3 增加组队字段；
+   *   v4 把 driveWarnStand 布尔拆成野外/BOSS 双域迎敌 select：勾过=两域都 'stand'（保留旧意愿）；
+   *   未勾 → 野外 'evade'、BOSS 落新缺省 'stand'（有意的行为变更：BOSS 平台 1 局定胜负，撤离无正收益）。
    * 不替用户猜新意愿：原来关打野→不抓宠(0)；原来开→旧星级夹 [1,4]（旧 5 星夹到 4，select 上限）。
-   * 四个旧键迁移后删除（返回新对象：registry 会先清 c 再 assign 产物，同引用返回会丢配置）。
+   * 旧键迁移后删除（返回新对象：registry 会先清 c 再 assign 产物，同引用返回会丢配置）。
    * @param {object} c 存量配置（已与 defaults 合并）
    * @param {number} from 存量版本号（无 _v 的旧数据为 0）
    * @returns {object} 迁移后配置
    */
   migrate: function (c, from) {
-    if (from >= 3) return c;
+    if (from >= 4) return c;
     const out = Object.assign({}, c);
+    // v4：攻击警告硬刚到底 checkbox → 野外/BOSS 双域迎敌 select（按 UID 隔离的存量档各自迁移）
+    out.driveWildEngage = out.driveWarnStand === true ? 'stand' : 'evade';
+    out.driveBossEngage = 'stand';
+    delete out.driveWarnStand;
+    if (from >= 3) {
+      log.info('config migrated to v4 (from v%d): wildEngage=%s.', from | 0, out.driveWildEngage);
+      return out;
+    }
     out.teamMode = out.teamMode === 'member' ? 'member' : 'leader';
     out.teamUids = sanitizeTeamUids(out.teamUids);
     out.teamAutoMarch = out.teamAutoMarch === true;
@@ -980,7 +1021,7 @@ reactor.register({
     delete out.driveBeastQuality;
     delete out.autoLeaveEnabled;
     delete out.scoutEnabled;
-    log.info('config migrated to v3 (from v%d): drivePetLevel=%d.', from | 0, out.drivePetLevel);
+    log.info('config migrated to v4 (from v%d): drivePetLevel=%d.', from | 0, out.drivePetLevel);
     return out;
   },
   fields: [
@@ -1010,7 +1051,7 @@ reactor.register({
           },
         ];
       },
-      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写（未报名请先在游戏内选场次）。周日置灰=本周期已无法参加周日（周六场已开战且报名未顺延到周日）。',
+      hint: '每周两场一个号只能参加一场：周六=本周期第一场、周日=第二场。发建队/申请/审批/派兵前校验本号报名场次与该选择一致且尚未开战，不一致或已过即停写。配置场次已过而另一场未开战、且本号未报名或已顺延到该场时，自动跟随当日场（周日 19:30 战备开始服务端自动登记，无需在游戏内选）。周日置灰=本周期已用掉（报名指向已过的周六场）或周日场已开战。',
     },
     {
       key: 'teamMode',
@@ -1124,14 +1165,32 @@ reactor.register({
       hint: '默认关（风险最高）：开启后自动驾驶统一决定去向——受击逃营帐、BOSS 窗上平台、缺料去商店、空闲巡航资源/掉落箱。仅队长生效。',
     },
     {
-      key: 'driveWarnStand',
-      type: 'checkbox',
-      label: '攻击警告硬刚到底',
+      key: 'driveWildEngage',
+      type: 'select',
+      label: '野外区域迎敌',
       section: '自动驾驶',
+      options: [
+        { value: 'evade', label: '主动避战' },
+        { value: 'stand', label: '硬刚到底' },
+      ],
       showIf: function (cfg) {
         return !!(cfg && cfg.driveEnabled);
       },
-      hint: '未勾=立即转移（默认）：验真后的受击警告自动撤往就近安全点；勾=任何点位原地应战不自动撤离（照常干活）。仅队长自动驾驶生效；无敌方 UID 的误告始终忽略。',
+      hint: '野外=井/掉落箱/野宠点/商店/营帐等非 BOSS 点。主动避战（默认）：验真后的攻击警告第一优先级，任何进行中的事情让位，自动撤往就近安全点；硬刚到底：任何点位原地应战不自动撤离（照常干活）。避战只作用于正式交战之前：一旦正式交战即奉陪到底，连输 2 场才败退。仅队长自动驾驶生效；无敌方 UID 的误告始终忽略。',
+    },
+    {
+      key: 'driveBossEngage',
+      type: 'select',
+      label: 'BOSS区域迎敌',
+      section: '自动驾驶',
+      options: [
+        { value: 'stand', label: '硬刚到底' },
+        { value: 'evade', label: '主动避战' },
+      ],
+      showIf: function (cfg) {
+        return !!(cfg && cfg.driveEnabled);
+      },
+      hint: 'BOSS区域=大小BOSS 停泊平台与本体。硬刚到底（默认）：平台是稀缺争夺位、1 局定胜负，被打原地应战，战败复活后自动回平台重新找落脚点；主动避战：交战前收到警告即撤，正式交战后同样奉陪到底。仅队长自动驾驶生效。',
     },
     {
       key: 'driveShopDwell',
@@ -1184,6 +1243,10 @@ reactor.register({
         { value: 1, label: '只打一只' },
         { value: 2, label: '两只都打' },
       ],
+      // 与抓宠等级/开车方案等自动驾驶子项同口径：driveEnabled 关时整行隐藏（值保留，重开后恢复）。
+      showIf: function (cfg) {
+        return !!(cfg && cfg.driveEnabled);
+      },
       hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
     },
     {

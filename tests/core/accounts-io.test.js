@@ -106,7 +106,7 @@ test('normalizeRecord：无 token / 无 uid 判非法，token 自述优先于传
 test('parseImport：v2 聚合（entries 键兜底 uid）', () => {
   const text = JSON.stringify({
     v: 2,
-    entries: { '14179309129759': { name: '主号', serverInfoToken: TOKEN_A } },
+    entries: { 14179309129759: { name: '主号', serverInfoToken: TOKEN_A } },
   });
   const r = parseImport(text);
   assert.equal(r.kind, 'v2');
@@ -153,7 +153,7 @@ test('parseImport：扁平 JSON 全部解不出 uid 时保留 flat 交给调用�
 });
 
 test('parseImport：uid 被 token 修正时给出提示', () => {
-  const r = parseImport(JSON.stringify({ v: 2, entries: { '999': { serverInfoToken: TOKEN_A } } }));
+  const r = parseImport(JSON.stringify({ v: 2, entries: { 999: { serverInfoToken: TOKEN_A } } }));
   assert.deepEqual(r.corrected, ['999→14179309129759']);
   assert.equal(r.records[0].uid, '14179309129759');
 });
@@ -173,7 +173,7 @@ test('parseImport：坏记录计入 bad，不整份报废', () => {
 });
 
 test('normalizeDoc：容错旧结构（直接 entries 映射）并剔除坏记录', () => {
-  const doc = normalizeDoc({ '14179309129759': { serverInfoToken: TOKEN_A }, bad: { uid: '1' } });
+  const doc = normalizeDoc({ 14179309129759: { serverInfoToken: TOKEN_A }, bad: { uid: '1' } });
   assert.equal(doc.v, 2);
   assert.deepEqual(Object.keys(doc.entries), ['14179309129759']);
 });
@@ -182,7 +182,7 @@ test('mergeRecords：同 uid 覆盖凭证，保留旧自定义名', () => {
   const base = normalizeDoc({
     v: 2,
     entries: {
-      '14179309129759': {
+      14179309129759: {
         name: '主号',
         serverInfoToken: TOKEN_A,
         lastLoginTime: 1,

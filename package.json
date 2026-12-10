@@ -36,6 +36,7 @@
     "verify:auto-farm-skill": "node scripts/replay/run.mjs --manifest auto-farm-skill",
     "verify:cq26-ice-shake": "node scripts/replay/run.mjs --manifest cq26-ice-shake",
     "verify:cq26-feast": "node scripts/replay/run.mjs --manifest cq26-feast",
+    "verify:mail-auto-read": "node scripts/replay/run.mjs --manifest mail-auto-read",
     "protocol:extract": "node scripts/protocol/extract.mjs",
     "skill:install": "node scripts/skill-install.mjs",
     "format": "prettier --write \"**/*.{js,mjs,cjs,json}\"",

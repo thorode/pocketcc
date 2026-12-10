@@ -3,6 +3,7 @@
  *
  * 双九宫格槽位编辑器：左侧金色格 = 已装配（值数组的位置即格子），右侧中性格 = 未装配
  * （池值按序填入）。把右侧数字拖进左格即启用，左格间拖动换位，左格拖回右侧即移除。
+ * 两栏之间一条双向箭头提示可互相拖拽（纯装饰，不参与命中与拖拽）。
  * 值 = 长度 rows*cols 的数组（行优先，空位为 0），与消费方的
  * 空位语义一致。典型消费者：快捷战斗的触屏快捷条按钮布局（空行空列由消费方渲染时裁掉，
  * 本控件始终按完整网格展示，便于继续拖放）。
@@ -17,10 +18,15 @@
 import { escAttr, findFieldDescriptor } from '../dom.js';
 import { configs, findFeature } from '../../registry.js';
 
-/** @type {number} 格子边长（px；两个九宫格并排需留在面板内容宽内） */
-const CELL_PX = 40;
 /** @type {number} 起拖位移阈值（px）：小于它算点按，不改数据 */
 const DRAG_SLOP_PX = 4;
+
+/**
+ * 两栏之间的双向箭头路径（viewBox 16×18 的实心双头箭头，一条 path 一次填充）：
+ * 杆厚 4.5、两端三角高 5.2、左右尖分别在 x=0.4 / 15.6。用填充而非描边，窄尺寸下不会发细。
+ * @type {string}
+ */
+const ARROW_D = 'M.4 9L5 3.8V6.75H11V3.8L15.6 9L11 14.2V11.25H5V14.2Z';
 
 /**
  * 值是否算「已占用」（0 / 空串 / null / undefined 均为空位，与触屏快捷条的槽位语义对齐）。
@@ -64,12 +70,15 @@ function slotGridInnerHTML(arr, fd) {
         : `<div class="pc-sgcell"></div>`,
     );
   }
-  const tpl = `grid-template-columns:repeat(${cols},${CELL_PX}px)`;
+  // 格子边长由 CSS 变量控制（窄屏 40→36/32px，给两栏之间的换向箭头腾位，见 panel-css）
+  const tpl = `grid-template-columns:repeat(${cols},var(--pc-sg-cell))`;
   return (
     `<div class="pc-sgtitle"><span class="pc-rngtitle">${escAttr(fd.label || '布局')}</span>` +
     `<span class="pc-rnghint">拖动数字排布，空行空列自动收起</span></div>` +
     `<div class="pc-sgcols">` +
     `<div class="pc-sggrid" style="${tpl}">${cells.join('')}</div>` +
+    '<div class="pc-sgswap" aria-hidden="true"><svg class="pc-sgvec" viewBox="0 0 16 18" ' +
+    `preserveAspectRatio="xMidYMid meet" aria-hidden="true"><path d="${ARROW_D}"/></svg></div>` +
     `<div class="pc-sgpoolgrid" style="${tpl}">${poolCells.join('')}</div>` +
     `</div>` +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')

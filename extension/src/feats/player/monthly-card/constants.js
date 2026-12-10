@@ -8,7 +8,8 @@ export const CMD_GET_AD_MONTH_CARD_WATCH_INFO = 9706;
 export const CMD_GET_ALL_AD_MONTH_CARD_REWARD = 9708;
 
 /**
- * @type {number} 至尊月卡商店档位（公开客户端 ExchangeController.MONTHLYCARD_SHIT_ID_NEW）。
- * 同一张卡同时承载每日礼包与广告 x2 特权，两个子链共用此 cardId。
+ * 至尊月卡商店档位（公开客户端 ExchangeController.MONTHLYCARD_SHIT_ID_NEW）。
+ * 同一张卡同时承载每日礼包与广告 x2 特权，两个子链共用此 cardId；广告奖励 feat 也读它判活，
+ * 故常量下沉 core/acl/game-data.js（feat 间禁止互相 import）。
  */
-export const CARD_ID_MONTHLY = 5003;
+export { CARD_ID_MONTHLY } from '../../../core/acl/game-data.js';

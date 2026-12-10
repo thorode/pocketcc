@@ -17,22 +17,25 @@ description: pocketcc dashcam 报文录制服务（Node.js）工程规范，覆�
 - **仅绑定 `127.0.0.1`**，任何情况下不得改成 `0.0.0.0`。
 - 用户可控字符串（uid/sessionId/note）进文件路径前**必须过 `sanitize`/`sanitizeNote`**：只留 `[\w.\-]`、强制剥离 `..`；note 允许中文，仅去路径/控制字符。
 - 单批 body 上限 `MAX_BODY = 32MB`，超限拒收，不得放开。
-- 环境变量契约只有两个：`DASHCAM_PORT`（默认 7391）、`DASHCAM_OUT`（默认 `dashcam/store`，已 gitignore）。新增配置沿用它俩的模式，不引入配置文件。
+- 环境变量契约：`DASHCAM_PORT`（默认 7391）、`DASHCAM_OUT`（默认 `dashcam/store`，已 gitignore）、`DASHCAM_LOG_MAXSEG`（日志单段字节保险丝，默认 32MB）。新增配置沿用它仨的模式，不引入配置文件。
 
 ## 落盘模型（改动前必须先理解）
 
 ```
-会话进行中：store/rec/<uid>/dashcam-rec-<startLocal>-<sessionId>.part.ndjson   只 append，稳定
-定稿触发：  x-done=1 请求头 ∥ 空闲超 IDLE_FINALIZE_MS(3min)，sweeper 每 30s 扫
-定稿动作：  算 slug → .part 重命名为最终名 → dashcam-rec-index.ndjson 追加/更新一行（按 start 升序整体重写）→ 出 active 表
-最终命名：  store/rec/<uid>/dashcam-rec-<startLocal>[-<note>][-<slug>].ndjson
-  startLocal = 本地紧凑时间 YYYYMMDDTHHMMSS（可排序）
-  slug       = cmd 统计剥噪声(NOISE_NAMES)与 GET_ 等前缀后的 top 请求名（无 note 时作主题）
+会话进行中：store/rec/<uid>/dashcam-rec-<segStartLocal>-<sessionId>.part.ndjson   只 append，稳定
+定稿触发：  x-done=1 ∥ 空闲超 IDLE_FINALIZE_MS(3min)（sweeper 每 30s）∥ 跨本地日滚段前先定稿当前段
+定稿动作：  算 slug → .part 重命名为最终名 → dashcam-rec-index.ndjson 写入该段一行（按 start 升序整体重写）→ 出 active 表
+最终命名：  store/rec/<uid>/dashcam-rec-<segStartLocal>[-<note>][-<slug>].ndjson
+  segStartLocal = 该段首条报文的本地紧凑时间 YYYYMMDDTHHMMSS（文件名日期 = 内容所属日）
+  slug          = cmd 统计剥噪声(NOISE_NAMES)与 GET_ 等前缀后的 top 请求名（无 note 时作主题）
 ```
+
+- **一次会话 ≥ 一个文件（跨天分段）**：`ingest` 按行内 ts 的本地日切段，跨 00:00 先 `finalizeSegment` 再 `resetSegment(seg+1)`；索引键段 0 沿用原 `sessionId`、其后 `sessionId#N`，行内另有 `session`（原会话）/`seg`（段号）字段，分析侧按 `session` 聚合（`cli.js sessions`）。
+- **刷新/重启续录**：扩展 sessionStorage 带原 sessionId/x-start 回来；服务端 `resumeSession` 先按 `-<sessionId>.part.ndjson` 后缀扫盘续写（server 重启后段号从 index 同会话 maxSeg 推断，不能无脑归 0 否则覆盖已定稿段行），否则在 `RESUME_WINDOW_MS`(10min) 内重开 index 最后一段（名字不变、覆盖同一行）；`.part` ≤ `PART_SCAN_MAX`(16MB) 时从文件恢复行数/cmd 统计，超限少算历史（权威行数以文件为准）。
 
 - **存储分层 + 文件名前缀**：报文→`store/rec/<uid>/`、日志→`store/log/<uid>/`，文件名分别强制带 `dashcam-rec-`/`dashcam-log-` 前缀；rec/log 双保险隔离，任一侧 glob 不会误吞另一侧。索引固定名 `dashcam-rec-index.ndjson`。
 
-- 会话状态只在内存双 Map（`active`: sessionId→会话态；`indexes`: uid→session→索引条目），不引入持久队列/数据库；定稿重命名失败时保留 `.part` 交下次 sweep 重试。
+- 会话状态只在内存双 Map（`active`: sessionId→会话态；`indexes`: uid→session→索引条目），不引入持久队列/数据库；会话态带段字段（`seg/entryKey/segStart/segLines/segCounts…`），改段化逻辑要同时维护这些字段与 index 行口径；定稿重命名失败时保留 `.part` 交下次 sweep 重试。
 - `SIGINT`/`SIGTERM` 时 shutdown 收尾全部活跃会话——新增会话态时要同步保证能被收尾。
 
 ## ingest 协议（与扩展的契约）

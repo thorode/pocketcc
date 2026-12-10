@@ -31,3 +31,17 @@ export const CRED_KEY = `${STORAGE_ROOT}.credentials`;
 
 /** @type {number} 凭证库结构版本（v2 = {v:2, entries:{uid:rec}}） */
 export const CRED_SCHEMA = 2;
+
+/** @type {string} 登录模式 URL 参数名（`<入口>?pcc_login=1`：跳过 token 回放，停在游戏扫码登录界面） */
+export const LOGIN_PARAM = 'pcc_login';
+
+/** @type {RegExp} 登录模式 URL 判据（值必须恰为 1）：popup 拼 URL 与两个 world 的判定共用，防改名漂移 */
+export const LOGIN_PARAM_RE = new RegExp(`[?&]${LOGIN_PARAM}=1(?:&|$)`);
+
+/**
+ * 登录模式的会话标记键：page-boot 在 document_start 写入（游戏会改写 URL query），
+ * auto-login 读取跳过回放；LOGIN_SUCCESS 后清除，本标签下一次加载恢复正常免密。
+ * sessionStorage 按标签隔离、跨同标签跳转保留，故必须带通道后缀防多通道串台。
+ * @type {string}
+ */
+export const LOGIN_MODE_KEY = `${STORAGE_ROOT}.loginMode`;

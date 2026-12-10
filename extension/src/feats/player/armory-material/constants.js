@@ -8,3 +8,5 @@
 export const CMD_PRODUCE = 1643;
 /** @type {number} RequestId.ARMYEQUIP_NEW_MATERIAL_PRODUCE_GET，收割已到期的产物 */
 export const CMD_PRODUCE_GET = 1645;
+/** @type {number} RequestId.ARMYEQUIP_NEW_MATERIAL_COMPOSE，合成材料（4 低级→1 高级；body {itemId,num}，num=合成次数，V1 JSON） */
+export const CMD_COMPOSE = 1646;

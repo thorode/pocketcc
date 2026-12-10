@@ -63,6 +63,7 @@ import {
   claimableAllianceTaskTargets,
   claimableGenericTaskIds,
   claimableGenericTaskTargets,
+  claimableLoopBoxCount,
   claimableScoreTiers,
   claimableSpecialRewards,
   isActivityOpen,
@@ -438,9 +439,15 @@ async function processActivity(activity, signal) {
   }
 
   const scores = claimableScoreTiers(current, gameData.inAlliance());
-  if (scores.length) {
+  const loopBox = claimableLoopBoxCount(current);
+  if (scores.length || loopBox > 0) {
     const item = { cmd: CMD_GET_ALL_SCORE_REWARD, aid: aid };
-    log.debug('cmd 1777 claimable score tiers. activityId=%s;tiers=%s', aid, scores.join(','));
+    log.debug(
+      'cmd 1777 claimable score tiers. activityId=%s;tiers=%s;loopBox=%d',
+      aid,
+      scores.join(','),
+      loopBox,
+    );
     const ret = await runner.claim(Object.assign({}, item, { signal: signal }));
     if (!roundAlive(signal)) {
       result.stop = true;
@@ -477,15 +484,17 @@ async function processActivity(activity, signal) {
         return result;
       }
       const remaining = claimableScoreTiers(current, gameData.inAlliance()).length;
-      if (remaining === 0) {
+      const boxRemaining = claimableLoopBoxCount(current);
+      if (remaining === 0 && boxRemaining === 0) {
         result.claimed++;
         runner.confirm(item);
         log.info('cmd 1777 score rewards confirmed. activityId=%s', aid);
       } else {
         runner.noProgress(item);
         log.debug(
-          'cmd 1777 accepted but score tiers remain=%d; re-scan before retry. activityId=%s',
+          'cmd 1777 accepted but score tiers remain=%d; loopBox=%d; re-scan before retry. activityId=%s',
           remaining,
+          boxRemaining,
           aid,
         );
         result.retry = true;
@@ -810,6 +819,7 @@ async function cycleRun() {
   pendingCount = claimableOpen.filter(function (activity) {
     return (
       claimableScoreTiers(activity, allianceState).length ||
+      claimableLoopBoxCount(activity) > 0 ||
       claimableAllianceTaskIds(activity, allianceState).length ||
       claimableGenericTaskIds(activity).length ||
       claimableSpecialRewards(activity, allianceState).length
@@ -834,6 +844,7 @@ async function cycleRun() {
     const itemAlliance = gameData.inAlliance();
     if (
       !claimableScoreTiers(activity, itemAlliance).length &&
+      claimableLoopBoxCount(activity) <= 0 &&
       !claimableAllianceTaskIds(activity, itemAlliance).length &&
       !claimableGenericTaskIds(activity).length &&
       !claimableSpecialRewards(activity, itemAlliance).length

@@ -63,6 +63,7 @@ import {
   CMD_FLOAT_PARADE_QUERY_CAN_REWARD_BAG,
   CMD_FLOAT_PARADE_REWARD_LUCKY_BAG,
 } from './constants.js';
+import { COORD_SHADOW_GUARD_MS, coordShadowReason } from './dispatch-guard.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=FLOAT_CAR） */
 const log = createLog('FLOAT_CAR');
@@ -205,6 +206,14 @@ const cfg = {
    * E 前终查提前量：reconcile 事件在窗口硬止前这么久做最后一次 8852，替代旧 tailConfirmed 就地闭合逻辑
    */
   tailCheckLeadMs: 1000 * 10,
+
+  /**
+   * 同坐标影子保护窗：坐标不是箱身份（花车路线循环复用投放点），只在这段时间内把同坐标命中
+   * 视为"同一箱"。902 受理到到账推送/行军快照收尾实测 5~20 秒，取一个箱周期（30s）兜底；
+   * 超窗且无在途行军后 8852 仍返回同坐标 = 复用点新箱，必须重新派（旧版按坐标永久去重，
+   * 10 箱车后段每箱都漏，实证 12-06/12-07 新年弹珠均只领到 8/10）
+   */
+  redispatchGuardMs: COORD_SHADOW_GUARD_MS,
 
   /**
    * 同一坐标被拒后的重试退避基数：第 n 次被拒后等 base × 2^(n-1)（封顶 rejectBackoffMaxMs）再派。
@@ -697,8 +706,14 @@ function newFlow(seed, nowMs) {
     missStreak: 0,
     /** @type {number} 本流程因无名额被按住的累计次数（收摊对账用，埋点④ slotWaits） */
     slotWaits: 0,
-    /** @type {Set<string>} 本流程已派出的坐标（"x,y"）；902 队满/退避时退回。size 即已拿到的唯一箱数 */
-    dispatched: new Set(),
+    /**
+     * @type {Map<string,{at:number}>} 本流程派出过的坐标 → 最近一次派出时刻（本地 ms）。
+     * 坐标会被花车路线循环复用，故它只用于短期防重复派遣（见 coordShadowReason），不能当箱数；
+     * 箱数看 boxCount；值对象同时作为"本次认账凭据"，被拒/箱消失时按对象身份退账
+     */
+    dispatched: new Map(),
+    /** @type {number} 本流程已派出的箱数（含坐标复用后的后续箱）；902 被拒/箱消失时回退 */
+    boxCount: 0,
     /** @type {number} 卡片推算的箱数（0=未能推算），只用于放宽收摊阈值与事后对账 */
     expect: expect,
     /**
@@ -716,14 +731,15 @@ function newFlow(seed, nowMs) {
 }
 
 /**
- * 本拍结算时应比对的收摊阈值：已拿下的唯一箱数达到卡片推算值后，只需 1 个真空拍确认；
+ * 本拍结算时应比对的收摊阈值：已拿下的箱数达到卡片推算值后，只需 1 个真空拍确认；
  * 推算不可用（缺 t/exp 或非 180 整倍）或尚未领满时，仍按 M 拍保守停止。
- * 这里刻意用 dispatched.size（唯一坐标）而不是命中事件数：902 被拒会让同一箱再次命中，事件数会虚高
+ * 计数刻意用 boxCount 而不是命中事件数：902 被拒会让同一箱再次命中，事件数会虚高；
+ * 也不能用 dispatched 坐标数——路线复用点上同一坐标会贡献多个箱（旧版按坐标计数的漏领根因）
  * @param {object} flow 目标流程
  * @returns {number} 需要的连续真空拍数
  */
 function stopThreshold(flow) {
-  return flow.expect > 0 && flow.dispatched.size >= flow.expect ? 1 : cfg.emptyPeriodStop;
+  return flow.expect > 0 && flow.boxCount >= flow.expect ? 1 : cfg.emptyPeriodStop;
 }
 
 /**
@@ -774,7 +790,7 @@ function dropFlow(flow, reason) {
     flow.floatId,
     reason,
     flow.k,
-    flow.dispatched.size,
+    flow.boxCount,
     flow.expect,
     flow.lastK,
     flow.queries,
@@ -785,11 +801,11 @@ function dropFlow(flow, reason) {
   );
   // 只对"实领多于推算"告警：少于推算是正常的没抢过别人（这种情况下阈值本就未被放宽，流程会走完 M 拍），
   // 而多于推算意味着 exp−t=箱数×180 这条关系改了，我们的拍网格与阈值都得重看
-  if (flow.expect > 0 && flow.dispatched.size > flow.expect) {
+  if (flow.expect > 0 && flow.boxCount > flow.expect) {
     log.warn(
       'more boxes than card prediction. marchId=%s;got=%d;expect=%d;life=%ds',
       flow.marchId,
-      flow.dispatched.size,
+      flow.boxCount,
       flow.expect,
       Math.round((flow.E - flow.S) / 1000),
     );
@@ -956,44 +972,56 @@ async function onProbe(flow, payload) {
 
   if (res.state === 'hit') {
     var key = res.x + ',' + res.y;
-    // 命中已被自己遮蔽（已派/退避中/他支在途占位）→ 中性：不累加 missStreak，也不重复派遣
-    if (
-      flow.dispatched.has(key) ||
-      inBackoff(flow, key) ||
-      (await hasMarchAtTarget(res.x, res.y, flow.getType))
-    ) {
-      if (flow.dispatched.has(key))
+    var nowMs = Date.now();
+    // 命中"派过"的坐标不再一票否决：坐标会被花车路线循环复用（后段箱落回前段投放点），
+    // 只有仍属同一箱时才遮蔽（退避 / 按住未派 / 保护窗内 / 我方行军仍在目标）
+    var shadow = coordShadowReason({
+      since: (flow.dispatched.get(key) || {}).at,
+      now: nowMs,
+      guardMs: cfg.redispatchGuardMs,
+      pending: hasPendingKey(flow, key),
+      inBackoff: inBackoff(flow, key),
+      inTransit: await hasMarchAtTarget(res.x, res.y, flow.getType),
+    });
+    if (shadow) {
+      if (shadow === 'backoff' || shadow === 'pending') {
         log.debug(
-          'box shadowed by own march. marchId=%s;owner=%s;x=%d;y=%d',
+          'box occupied/in-backoff, yield. marchId=%s;why=%s;x=%d;y=%d',
           flow.marchId,
-          marchOwnerAt(key, flow.marchId),
+          shadow,
           res.x,
           res.y,
         );
-      else
+      } else {
+        // recent / in-transit 时优先报自己（本流程刚派过 / 行军未归），否则跨流程反查
         log.debug(
-          'box occupied/in-backoff, yield. marchId=%s;x=%d;y=%d',
+          'box shadowed by own march. marchId=%s;owner=%s;why=%s;x=%d;y=%d',
           flow.marchId,
+          flow.dispatched.has(key) ? flow.marchId : marchOwnerAt(key, flow.marchId),
+          shadow,
           res.x,
           res.y,
         );
+      }
       concludeTick(flow, k, false, false);
       return;
     }
-    // 命中可动新箱：认账 + 清 miss + 推进网格，再按名额决定立即派还是按住
-    flow.dispatched.add(key);
+    // 命中可动新箱（含坐标复用后的后续箱）：认账 + 清 miss + 推进网格，再按名额决定立即派还是按住
+    var reuse = flow.dispatched.has(key);
+    var claim = claimBox(flow, key, nowMs);
     flow.missStreak = 0;
-    if (flow.lastK > 0 && flow.dispatched.size > flow.expect) flow.lastK = 0; // 卡片少报：关提前收摊
+    if (flow.lastK > 0 && flow.boxCount > flow.expect) flow.lastK = 0; // 卡片少报：关提前收摊
     log.info(
-      'box found. marchId=%s;float=%s;x=%d;y=%d;period=%d;free=%d',
+      'box found. marchId=%s;float=%s;x=%d;y=%d;period=%d;free=%d;reuse=%d',
       flow.marchId,
       flow.floatId,
       res.x,
       res.y,
       k,
       await freeSlots(flow.getType),
+      reuse ? 1 : 0,
     );
-    await requestPickup(flow, key, res.x, res.y);
+    await requestPickup(flow, key, res.x, res.y, claim);
     concludeTick(flow, k, true, false);
     return;
   }
@@ -1060,6 +1088,52 @@ function hasPendingFor(flow) {
 }
 
 /**
+ * 本流程是否有某坐标仍按住待派（该坐标的箱还没真正发出过 902，仍是同一箱的证据）
+ * @param {object} flow 目标流程
+ * @param {string} key 坐标键
+ * @returns {boolean}
+ */
+function hasPendingKey(flow, key) {
+  return pendingPickups.some(function (it) {
+    return it.flow === flow && it.key === key;
+  });
+}
+
+/**
+ * 认账一次箱收益（发现新箱 / 复核仍在 / 被拒后重派成功）：坐标记录刷新派出时刻 + 箱数计入。
+ * 同坐标复用后的后续箱也照样 +1（坐标不是箱身份，见 dispatch-guard）
+ * @param {object} flow 目标流程
+ * @param {string} key 坐标键
+ * @param {number} [atMs] 派出时刻（缺省现在）
+ * @param {{at:number}} [claim] 已持有的认账凭据：仍在坐标表里则只刷新时刻不重复计数
+ * @returns {{at:number}} 本次认账凭据（退账时按对象身份核对归属，防误退别项的新认账）
+ */
+function claimBox(flow, key, atMs, claim) {
+  var at = atMs || Date.now();
+  if (claim && flow.dispatched.get(key) === claim) {
+    claim.at = at;
+    return claim;
+  }
+  var fresh = { at: at };
+  flow.dispatched.set(key, fresh);
+  flow.boxCount++;
+  return fresh;
+}
+
+/**
+ * 退回一次箱认账（902 被拒且箱保留 / 按住箱已消失）：坐标记录删除 + 箱数回退。
+ * 只退自己那份：坐标可能已被复用点上的新箱重新认账，不能按坐标盲删
+ * @param {object} flow 目标流程
+ * @param {string} key 坐标键
+ * @param {{at:number}} claim 要退的认账凭据
+ */
+function releaseBox(flow, key, claim) {
+  if (!claim || flow.dispatched.get(key) !== claim) return;
+  flow.dispatched.delete(key);
+  flow.boxCount = Math.max(0, flow.boxCount - 1);
+}
+
+/**
  * 该坐标是否在退避窗口内（被拒后按指数退避再试，未到点前视为中性）
  * @param {object} flow 目标流程
  * @param {string} key 坐标键
@@ -1091,7 +1165,7 @@ function marchOwnerAt(key, selfId) {
  * @param {number} x 横坐标
  * @param {number} y 纵坐标
  */
-async function requestPickup(flow, key, x, y) {
+async function requestPickup(flow, key, x, y, claim) {
   var item = {
     flow: flow,
     marchId: flow.marchId,
@@ -1100,6 +1174,8 @@ async function requestPickup(flow, key, x, y) {
     y: y,
     getType: flow.getType,
     queuedAt: Date.now(),
+    /** @type {{at:number}|null} 这箱的认账凭据（被 902 拒绝后退回，重派成功再计回） */
+    claim: claim || null,
   };
   if ((await freeSlots(flow.getType)) > 0) {
     pushEvent(Date.now(), 'pickup', flow.marchId, { item: item });
@@ -1172,9 +1248,12 @@ async function onSlotFree(getType) {
     if (!aliveFn() || flows.get(item.marchId) !== item.flow) return; // 期间流程收摊/pause
 
     if (res.state === 'empty') {
-      // 对该流程已无任何可领箱：队首项确认消失（被抢/过期/上限），从已派集合退回（中性不重派）；
+      // 对该流程已无任何可领箱：队首项确认消失（被抢/过期/上限），退回认账（中性不重派）；
       // 后续按住项留 pending——若还有活箱，下一次重查会 hit
-      item.flow.dispatched.delete(item.key);
+      if (item.claim) {
+        releaseBox(item.flow, item.key, item.claim);
+        item.claim = null;
+      }
       log.debug(
         'pending box vanished before dispatch. marchId=%s;x=%d;y=%d',
         item.marchId,
@@ -1190,7 +1269,9 @@ async function onSlotFree(getType) {
 
     var qKey = res.x + ',' + res.y;
     if (qKey === item.key) {
-      // 箱仍是当前可领箱：入堆（pickup 闸门保证条间 ≥1s）；名额已被本轮占用，dispatched 计数封顶防超发
+      // 箱仍是当前可领箱：补回认账（可能被上次 902 拒后退回过）+ 刷新派出时刻，再入堆
+      // （pickup 闸门保证条间 ≥1s）；名额已被本轮占用，dispatched 计数封顶防超发
+      item.claim = claimBox(item.flow, item.key, undefined, item.claim);
       pushEvent(
         Math.max(Date.now(), lastPickupAt + cfg.retryMs + dispatched * cfg.retryMs),
         'pickup',
@@ -1203,13 +1284,23 @@ async function onSlotFree(getType) {
 
     // 回的是别的坐标：本项只是"不再是当前可领箱"（大概率更早、还活着），原样回队等下次腾位
     addPending(item);
-    if (item.flow.dispatched.has(qKey) || inBackoff(item.flow, qKey)) {
-      // 该坐标已被本流程按住（在 pending 尾/退避中）：下一轮循环会轮到它，或须等退避到点，让位退出
+    // 该坐标仍属同一箱（按住未派/退避/保护窗内/我方行军在目标）→ 让位退出；
+    // 否则是拍网格之后新冒出来的箱（含路线复用点的后续箱）
+    var qShadow = coordShadowReason({
+      since: (item.flow.dispatched.get(qKey) || {}).at,
+      now: Date.now(),
+      guardMs: cfg.redispatchGuardMs,
+      pending: hasPendingKey(item.flow, qKey),
+      inBackoff: inBackoff(item.flow, qKey),
+      inTransit: await hasMarchAtTarget(res.x, res.y, item.flow.getType),
+    });
+    if (qShadow) {
+      // 该坐标已被本流程按住（在 pending 尾/退避中/保护窗内/在途）：下一轮循环会轮到它，或须等退避到点，让位退出
       break;
     }
-    // 拍网格之后新冒出来的箱（如收摊闸门放开后延迟落地的箱）：当场认账派遣；本轮到此为止，
+    // 拍网格之后新冒出来的箱（含路线复用点的后续箱）：当场认账派遣；本轮到此为止，
     //   下一箱要等这支的 902 真正受理后 8852 才会推进，继续重查只会拿同一个坐标空转
-    item.flow.dispatched.add(qKey);
+    var claim = claimBox(item.flow, qKey);
     log.info(
       'fresh box at slot-free. marchId=%s;x=%d;y=%d;held=%d',
       item.marchId,
@@ -1217,7 +1308,7 @@ async function onSlotFree(getType) {
       res.y,
       pendingPickups.length,
     );
-    await requestPickup(item.flow, qKey, res.x, res.y);
+    await requestPickup(item.flow, qKey, res.x, res.y, claim);
     break;
   }
   // 仍有同类型 pending（名额不够或被本轮漏掉）→ 按最新释放估算续排
@@ -1244,6 +1335,8 @@ async function onPickup(item) {
   if (!aliveFn() || flows.get(item.marchId) !== flow) return;
 
   if (ret.ok) {
+    // 受理即确认这箱认账（被拒重派成功后补计），并刷新派出时刻供同坐标保护窗使用
+    item.claim = claimBox(flow, item.key, undefined, item.claim);
     // 902 受理即计一次派遣（分类型；仅内部对账不上面板——面板分类型行以 21653 成功到账为准）
     dailyLedger.bump('send_' + flow.floatId);
     // 902 走旧 JSON 链路（net.send），受理时应答是整包 JSON 文本、被拒才是 "语言键,参数" 裸串；
@@ -1306,13 +1399,19 @@ async function onPickup(item) {
   // 路由表按 errKey 分派（队满不进 rejects/熔断，上限走熔断，其余走退避）
   if (errKey === ERR_FLOAT_DAILY_LIMIT) {
     flow.rejects.add(errKey);
-    flow.dispatched.delete(item.key);
+    if (item.claim) {
+      releaseBox(flow, item.key, item.claim);
+      item.claim = null;
+    }
     markCapReached(flow, ret.data);
     return;
   }
   if (errKey === ERR_QUEUE_FULL) {
     // 队满=行军根本没发出：坐标退回 pending、不记退避、不进熔断、不进 rejects 汇总；按该 getType 打点 slotFree
-    flow.dispatched.delete(item.key);
+    if (item.claim) {
+      releaseBox(flow, item.key, item.claim);
+      item.claim = null;
+    }
     await logQueueFullEvidence(flow); // 埋点②
     addPending(item);
     await scheduleSlotFree(item.getType);
@@ -1321,7 +1420,10 @@ async function onPickup(item) {
 
   // 其余拒绝（含限流 march_time_control_info001 / 目标被占 / 未知键）：记 rejects，坐标退回，退避/单次重派
   if (errKey) flow.rejects.add(errKey);
-  flow.dispatched.delete(item.key);
+  if (item.claim) {
+    releaseBox(flow, item.key, item.claim);
+    item.claim = null;
+  }
   // 未知键的首次遭遇：单次立即重派，仍拒才降退避（新键发现机制）
   if (errKey && errKey !== ERR_RATE_LIMIT && !item.retriedOnce) {
     log.warn(
@@ -1407,13 +1509,18 @@ async function onReconcile(flow, payload) {
   if (!aliveFn() || flows.get(flow.marchId) !== flow) return;
   if (res.state === 'hit') {
     var key = res.x + ',' + res.y;
-    if (
-      !flow.dispatched.has(key) &&
-      !inBackoff(flow, key) &&
-      !(await hasMarchAtTarget(res.x, res.y, flow.getType))
-    ) {
-      flow.dispatched.add(key);
-      if (flow.lastK > 0 && flow.dispatched.size > flow.expect) flow.lastK = 0;
+    // 终查与拍内探测同口径：命中派过的坐标只有仍属同一箱才遮蔽，复用点新箱照常派
+    var shadow = coordShadowReason({
+      since: (flow.dispatched.get(key) || {}).at,
+      now: Date.now(),
+      guardMs: cfg.redispatchGuardMs,
+      pending: hasPendingKey(flow, key),
+      inBackoff: inBackoff(flow, key),
+      inTransit: await hasMarchAtTarget(res.x, res.y, flow.getType),
+    });
+    if (!shadow) {
+      var claim = claimBox(flow, key);
+      if (flow.lastK > 0 && flow.boxCount > flow.expect) flow.lastK = 0; // 卡片少报：关提前收摊
       log.info(
         'box found (tail). marchId=%s;float=%s;x=%d;y=%d',
         flow.marchId,
@@ -1421,7 +1528,15 @@ async function onReconcile(flow, payload) {
         res.x,
         res.y,
       );
-      await requestPickup(flow, key, res.x, res.y);
+      await requestPickup(flow, key, res.x, res.y, claim);
+    } else {
+      log.debug(
+        'tail box shadowed. marchId=%s;why=%s;x=%d;y=%d',
+        flow.marchId,
+        shadow,
+        res.x,
+        res.y,
+      );
     }
   }
 }

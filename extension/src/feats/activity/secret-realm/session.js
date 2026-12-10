@@ -13,8 +13,10 @@
  *     （FAQ23）。即 fightMs 一旦过期，本周期不能再发任何组队写包。
  *
  * 因此写包闸只有两条：**配置场次 == 报名场次，且该场尚未开战**。
- *   面板侧 sunLocked 用同一口径给「周日」选项置灰：周六场开战后，除非服务端已把 fightTime
- *   顺延到周日（FAQ20 无队指挥官顺延），否则周日视为不可选。
+ *   面板侧 sunLocked 只在「本周期已用掉」（报名指向已过的周六场）时给「周日」置灰；
+ *   fightTime=0 是「还没报名、等服务端在该场战备开始自动登记」，不是锁死——周日场战备
+ *   （20:00-prepareTimeSec=19:30）一到服务端就把有资格号的 fightTime 登记为当日场（录制实证，
+ *   全程无 9473），此前一律置灰会让周日整天选不了场。
  *
  * 场次按**列表序号**判定（0=周六、1=周日），不按本地 Date.getDay()：两场都来自服务端绝对毫秒，
  *   序号口径不受浏览器时区/夏令时影响；面板 label 里的周六/周日就是游戏规则的固定顺序
@@ -64,10 +66,11 @@ export function sessionGate(snap, day, nowMs) {
 }
 
 /**
- * 面板「周日」选项是否置灰：周六场已开战、且服务端没有把报名顺延到未来周日场。
- *   已参加过周六的号服务端不会顺延（FAQ23），fightMs 仍是已过的周六场或 0 → 锁；
- *   未参赛且无队的号战场结束时报名顺延下一场（FAQ20），fightMs 指向周日场 → 不锁。
- *   周六场开战前两场都可自由选择，不锁。
+ * 面板「周日」选项是否置灰：本周期已用掉（报名指向已过的场次）或周日场已开战。
+ *   fightMs=0 = 还没报名：服务端在周日战备开始（sunMs-prepareSec，实机 19:30）自动把有资格号
+ *     登记为当日场，此前不能当成锁死（否则周六场一过到周日 19:30 之间整段选不了周日）；
+ *   fightMs=已过场次（含已参加/已错过周六）= 本周期已用掉，服务端不再顺延（FAQ23）→ 锁；
+ *   fightMs=未来周日场 = 已报名/已顺延 → 不锁；周六场开战前两场都可自由选择，不锁。
  * @param {object|null} snap activitySnapshot
  * @param {number} nowMs 当前毫秒
  * @returns {boolean}
@@ -78,7 +81,33 @@ export function sunLocked(snap, nowMs) {
   const sunMs = daySessionMs(snap, 'sun');
   if (!(satMs > 0) || !(sunMs > 0)) return false;
   if (nowMs < satMs) return false;
-  return (Number(snap.fightMs) || 0) !== sunMs;
+  if (nowMs >= sunMs) return true; // 周日场已开战：本周期已无可参赛场次
+  const fightMs = Number(snap.fightMs) || 0;
+  if (fightMs === sunMs) return false;
+  if (fightMs === 0) return false; // 待服务端自动登记，不锁
+  return fightMs <= nowMs;
+}
+
+/**
+ * 实际参赛场次：配置场次已开战、另一场尚未开战，且本号报名没有指向已过场次时跟随另一场。
+ *   周日场景：旧档默认 sat，周六场已过、周日场未到（19:30 前 fightMs=0、之后由服务端自动登记），
+ *   引擎应打当日场而不是整场停在已过场次空转；报过周六（fightMs=已过场次）本周期已用掉，不跟。
+ *   面板配置值不改写（用户显式选择仍保留），跟随只作用于写包闸；是否放行仍由 sessionGate 复核。
+ * @param {string} day 配置场次 'sat'|'sun'
+ * @param {object|null} snap activitySnapshot
+ * @param {number} nowMs 当前毫秒
+ * @returns {string} 实际场次键（无可跟随时原样返回配置值）
+ */
+export function effectiveDay(day, snap, nowMs) {
+  if (dayIndex(day) < 0 || !snap) return day;
+  const wantMs = daySessionMs(snap, day);
+  if (!(wantMs > 0) || nowMs < wantMs) return day;
+  const other = day === 'sat' ? 'sun' : 'sat';
+  const otherMs = daySessionMs(snap, other);
+  if (!(otherMs > nowMs)) return day;
+  const fightMs = Number(snap.fightMs) || 0;
+  if (fightMs === 0 || fightMs === otherMs) return other;
+  return day;
 }
 
 function pad2(n) {
@@ -102,8 +131,10 @@ function clockText(ms, nowMs) {
 }
 
 /**
- * 面板只读状态行：本周期两场时刻 + 本人报名场次。
+ * 面板只读状态行：本人报名场次 + 本周期两场时刻。
+ *   报名状态放最前：窄面板截断时先保住「本号打哪场」这个关键信息（两场时刻在后被截掉也不影响判断）。
  *   报名场次按 fightMs 精确匹配两场（与 sessionGate 同口径），匹配不上只报时刻，不猜。
+ *   未报名且周六已过、周日未开打时补一句自动登记/截止提示（战备开始 = sunMs-prepareSec）。
  * @param {object|null} snap activitySnapshot
  * @param {number} nowMs 当前毫秒
  * @returns {string} 无快照回 '—'
@@ -118,6 +149,12 @@ export function sessionStatusText(snap, nowMs) {
     if (fightMs === satMs) sign = '已报名周六';
     else if (fightMs === sunMs) sign = '已报名周日';
     else sign = '报名 ' + clockText(fightMs, nowMs);
+  } else if (satMs > 0 && nowMs >= satMs && sunMs > nowMs) {
+    const cutMs = sunMs - Math.max(0, Number(snap.prepareSec) || 0) * 1000;
+    sign =
+      cutMs > nowMs
+        ? '未报名（' + clockText(cutMs, nowMs) + ' 自动登记周日）'
+        : '未报名（报名已截止）';
   }
-  return '周六 ' + clockText(satMs, nowMs) + ' · 周日 ' + clockText(sunMs, nowMs) + ' · ' + sign;
+  return sign + ' · 周六 ' + clockText(satMs, nowMs) + ' · 周日 ' + clockText(sunMs, nowMs);
 }

@@ -61,7 +61,10 @@ const tile = (x, y, pt, teams) => ({
 function mkPilotRig(over = {}) {
   const sent = [];
   const logs = [];
-  const drive = Object.assign({ enabled: false, petLevel: 0, warnStand: false }, over.drive);
+  const drive = Object.assign(
+    { enabled: false, petLevel: 0, wildEngage: 'evade', bossEngage: 'stand' },
+    over.drive,
+  );
   const base = Object.assign(
     {
       teamId: '7700000012345678',

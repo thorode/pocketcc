@@ -257,6 +257,45 @@ test('pickBeast：占用中的兽(teams 非空)即使归属通过也不选（两
   assert.equal(pickBeast(pts, ctx), null);
 });
 
+test('pickBeast 单跳封顶：maxDist 外的四星不追（用户拍板：长途易被设伏，不为四星改最长车程）', () => {
+  const pts = [
+    { x: 40, y: 0, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // d=40 圈外
+    { x: 20, y: 0, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // d=20 圈内
+  ];
+  const ctx = {
+    startPoint: { x: 0, y: 0 },
+    minQuality: 4,
+    maxDist: 28, // 缺省单跳圈 hopMaxSec(10)×driveMapUPS(2.8)
+    isRoundOpen: () => true,
+    myTeamIdNum: 0,
+    qualityFor: () => 4,
+    marches: [],
+    marchPolicy: 0,
+  };
+  const best = pickBeast(pts, ctx);
+  assert.ok(best, '圈内四星可选');
+  assert.equal(best.x, 20, '圈外四星即使品质达标也不追');
+  // 只剩圈外点 → 宁可不猎也不长途直冲
+  assert.equal(pickBeast([pts[0]], ctx), null);
+});
+
+test('pilot 装配：beast 档 maxDist 用单跳尺（hopMaxDist）而非旧直冲 99999，与 scout 扫图同闸', () => {
+  const src = readFileSync(
+    path.join(here, '../../extension/src/feats/activity/secret-realm/pilot.js'),
+    'utf8',
+  );
+  const a = src.indexOf("case 'beast'");
+  const b = src.indexOf("case 'resource'", a);
+  assert.ok(a > 0 && b > a, 'pilot.js 应含 beast/resource 两档');
+  const block = src.slice(a, b);
+  assert.ok(block.includes('maxDist: hopMaxDist'), 'beast 档选点必须传单跳封顶');
+  assert.ok(!block.includes('99999'), 'beast 档不得保留长途直冲口径');
+  assert.ok(
+    block.includes('driveHopMaxSec') && block.includes('driveMapUPS'),
+    '单跳尺与资源档同源：cfg.drive.hopMaxSec 回落 tuning.driveHopMaxSec × driveMapUPS',
+  );
+});
+
 const { resolveHop } = mod;
 
 test('resolveHop：目标在单跳窗内→直冲打分最优目标（不挂 waypoint）', () => {
