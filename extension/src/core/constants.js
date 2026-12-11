@@ -32,6 +32,13 @@ export const CRED_KEY = `${STORAGE_ROOT}.credentials`;
 /** @type {number} 凭证库结构版本（v2 = {v:2, entries:{uid:rec}}） */
 export const CRED_SCHEMA = 2;
 
+/**
+ * 游戏入口地址：popup 打开账号标签、background 开机自启共用（两处必须同值）。
+ * 站点根不是游戏页，不能拿根路径拼 `?uid=`，否则打不开游戏。
+ * @type {string}
+ */
+export const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
+
 /** @type {string} 登录模式 URL 参数名（`<入口>?pcc_login=1`：跳过 token 回放，停在游戏扫码登录界面） */
 export const LOGIN_PARAM = 'pcc_login';
 
@@ -45,3 +52,13 @@ export const LOGIN_PARAM_RE = new RegExp(`[?&]${LOGIN_PARAM}=1(?:&|$)`);
  * @type {string}
  */
 export const LOGIN_MODE_KEY = `${STORAGE_ROOT}.loginMode`;
+
+/**
+ * 开机自动打开账号标签的偏好键（全局字面键，不参与 UID 前缀）。
+ * 由 popup 写入、background 在 `chrome.runtime.onStartup` 后读取；
+ * 形如 `{ uids:string[], delaySec?:number, pinned?:boolean }`：勾选账号、启动后等待秒数、是否固定标签。
+ * 旧值只有 `uids`（无 delaySec/pinned）时按 60 秒、固定标签读；缺省/空集合视为没有账号需要自动打开。
+ * 判据只在 background（浏览器启动时没有游戏页，远程体跑不到）。
+ * @type {string}
+ */
+export const STARTUP_KEY = `${STORAGE_ROOT}.startup`;

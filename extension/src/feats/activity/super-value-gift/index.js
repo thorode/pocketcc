@@ -4,6 +4,8 @@
  * 源码实证（公开 H5 客户端 subpack.2b335.js / subpack2.5c3c4.js；未做账号登录抓包）：
  *   842 GET_ACTIVITY_REWARD，V1 send，{aid,tid}；ActivityController.getActivityReward 的通用任务领取。
  *     覆盖超值活动各分支 task[]/atarget[].state=1 的已完成任务；保留快照原始 ID 类型，联盟 BP 走 3140。
+ *   3119 HALLOWEEN_DAY_TASK_DOUBLE_RECEIVE，V1 send，{aId,tId}；日任务双倍权益，只领取玩家
+ *     付费后已到账的复付费权益（buyTimes>0 且 tIdRewardTimes.rewardTimes=1），永不发起购买/兑换。
  *   1777 ACTIVITY_GET_ALL_SCORE_REWARD，V1 send，{id}；截图“异能兽征程”和“蛋糕等级奖励”
  *     的绿色一键领取都走该协议。请求体没有 adv，故只在本模块确认可领档后发包。
  *   3140 ACTIVITY_GET_ALL_TASK_REWARD，V1 send，{activityId,targetIds}；仅联盟 BP 任务页使用。
@@ -34,7 +36,10 @@
  * （dashcam 12-04 04:39 实证：restored count=1 后 195ms 又发，两会话每次刷新都弹）。
  *
  * 闭环与防重：hub 快照 → 按 model.js 判据领取 → hub.refresh(aid, {force:true}) 权威确认。
- * 通用任务逐个领取并在每次重查后继续权威剩余任务；聚合/专用奖励每类每轮最多尝试一次，
+ * 通用任务批量前一次 3103、842 回执 state=2 直接确认单任务，回执缺失才退回 3103；
+ * 受理但未推进先 3s/6s 短重查，未确认只退避该任务、继续同活动其它任务。
+ * 日任务双倍（3119）在普通任务之后处理：快照有到账候选才 force 3103 复核并发送，
+ * 发后 3103 确认 rewardTimes=2；聚合/专用奖励每类每轮最多尝试一次，
  * 重查仍有可领项则下轮再试，不把 ok 回执当成“已全部领完”。
  * CODE_NOT_SENT 短重试且停止本轮后续写请求；业务拒绝按任务/活动退避后继续其它可领项。
  * 所有 await 后校验本轮 signal，pause/resume 或跨活动结束后的旧回执不会继续发包。
@@ -47,8 +52,10 @@ import { activityHub } from '../../../core/activity-hub.js';
 import { createClaimRunner } from '../../../core/claim-runner.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
+import { sleep } from '../../../core/util.js';
 import {
   ALLIANCE_BP_TERMINAL_REASONS,
+  CMD_DAY_TASK_DOUBLE_RECEIVE,
   CMD_GET_ACTIVITY_REWARD,
   CMD_GET_ALL_SCORE_REWARD,
   CMD_GET_ALL_TASK_REWARD,
@@ -61,12 +68,15 @@ import {
 import {
   claimableAllianceTaskIds,
   claimableAllianceTaskTargets,
+  claimableDoubleTaskTargets,
   claimableGenericTaskIds,
   claimableGenericTaskTargets,
   claimableLoopBoxCount,
   claimableScoreTiers,
   claimableSpecialRewards,
   isActivityOpen,
+  isDoubleTaskClaimed,
+  isTaskClaimedAck,
 } from './model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器 */
@@ -93,6 +103,10 @@ const BUSINESS_RETRY_MS = 1000 * 60 * 15;
 const NO_PROGRESS_BASE_MS = 1000 * 20;
 /** @type {number} 重查无进展退避上限（毫秒），避免活动结束前永久不再尝试 */
 const NO_PROGRESS_MAX_MS = 1000 * 60 * 5;
+/** @type {number} 842/3119 已受理但权威状态未推进时的短重查档位（毫秒），失败后才进入 20s 指数退避 */
+const TASK_RECHECK_DELAYS_MS = [1000 * 3, 1000 * 6];
+/** @type {number[]} 运行期短重查档位；单测注入零等待，生产用 TASK_RECHECK_DELAYS_MS */
+var taskRecheckDelaysMs = TASK_RECHECK_DELAYS_MS.slice();
 /** @type {string} UID 隔离运行数据中的联盟 BP 终态抑制键（aid → 解禁服务器秒） */
 const TERMINAL_KEY = 'superValueGift.terminal';
 
@@ -155,6 +169,15 @@ function ensureRunner(opt) {
       opt || {},
     ),
   );
+  if (opt && Array.isArray(opt.taskRecheckDelaysMs)) {
+    taskRecheckDelaysMs = opt.taskRecheckDelaysMs
+      .map(function (ms) {
+        return Number(ms);
+      })
+      .filter(function (ms) {
+        return Number.isFinite(ms) && ms >= 0;
+      });
+  }
   runner.register(CMD_GET_ALL_SCORE_REWARD, {
     label: 'score-rewards',
     protocol: 'send',
@@ -183,6 +206,16 @@ function ensureRunner(opt) {
     },
     key: function (item) {
       return cooldownKey(CMD_GET_ACTIVITY_REWARD, item.aid, item.targetId);
+    },
+  });
+  runner.register(CMD_DAY_TASK_DOUBLE_RECEIVE, {
+    label: 'double-receive',
+    protocol: 'send',
+    body: function (item) {
+      return { aId: item.aid, tId: item.tid };
+    },
+    key: function (item) {
+      return cooldownKey(CMD_DAY_TASK_DOUBLE_RECEIVE, item.aid, item.targetId);
     },
   });
   const specials = [
@@ -236,6 +269,14 @@ function pruneClaimCooldowns(open, inAlliance) {
         pending = claimableAllianceTaskIds(activity, inAlliance).length;
       } else if (cmd === CMD_GET_ACTIVITY_REWARD) {
         pending = targetId != null && claimableGenericTaskIds(activity).includes(targetId) ? 1 : 0;
+      } else if (cmd === CMD_DAY_TASK_DOUBLE_RECEIVE) {
+        pending =
+          targetId != null &&
+          claimableDoubleTaskTargets(activity).some(function (id) {
+            return String(id) === targetId;
+          })
+            ? 1
+            : 0;
       } else {
         pending = claimableSpecialRewards(activity, inAlliance).filter(function (plan) {
           return plan.key === cmd;
@@ -409,6 +450,201 @@ async function refreshActivity(aid) {
   const result = await activityHub.refreshEx(aid, { force: true });
   if (!result.fresh) log.warn('cmd 3103 verification unavailable. requestedId=%s', aid);
   return { ok: result.fresh, activity: result.activity };
+}
+
+/**
+ * 842 无回执确认时的短重查：立即 3103 一次，仍未推进再按 taskRecheckDelaysMs（生产 3s/6s）。
+ * 命中「目标任务已不在可领列表」即视为确认。ok=false 表示任一环节拿不到权威应答，
+ * 调用方按验证失败处理并升级退避；aborted=true 表示本轮已被取消。
+ * @param {string|number} aid 活动 ID
+ * @param {string} tidKey 目标任务字符串键
+ * @param {AbortSignal|null} signal 本轮取消信号
+ * @returns {Promise<{ok:boolean,aborted:boolean,confirmed:boolean,activity:object|null}>}
+ */
+async function recheckGenericClaim(aid, tidKey, signal) {
+  const delays = [0].concat(taskRecheckDelaysMs);
+  let last = null;
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await sleep(delays[i], signal || null);
+      if (signal && signal.aborted)
+        return { ok: false, aborted: true, confirmed: false, activity: null };
+    }
+    const result = await activityHub.refreshEx(aid, { force: true });
+    if (!result.fresh) {
+      return { ok: false, aborted: false, confirmed: false, activity: result.activity };
+    }
+    last = result.activity;
+    if (!claimableGenericTaskIds(result.activity).includes(tidKey)) {
+      return { ok: true, aborted: false, confirmed: true, activity: result.activity };
+    }
+  }
+  return { ok: true, aborted: false, confirmed: false, activity: last };
+}
+
+/**
+ * 3119 受理后的短重查：按 taskRecheckDelaysMs（生产 3s/6s）依次 force 3103，
+ * 命中 rewardTimes===2 即确认。返回口径同 recheckGenericClaim。
+ * @param {string|number} aid 活动 ID
+ * @param {string|number} tid 任务 ID
+ * @param {AbortSignal|null} signal 本轮取消信号
+ * @returns {Promise<{ok:boolean,aborted:boolean,confirmed:boolean,activity:object|null}>}
+ */
+async function recheckDoubleClaim(aid, tid, signal) {
+  let last = null;
+  for (let i = 0; i < taskRecheckDelaysMs.length; i++) {
+    const delay = taskRecheckDelaysMs[i];
+    if (delay > 0) {
+      await sleep(delay, signal || null);
+      if (signal && signal.aborted)
+        return { ok: false, aborted: true, confirmed: false, activity: null };
+    }
+    const result = await activityHub.refreshEx(aid, { force: true });
+    if (!result.fresh) {
+      return { ok: false, aborted: false, confirmed: false, activity: result.activity };
+    }
+    last = result.activity;
+    if (isDoubleTaskClaimed(result.activity, tid)) {
+      return { ok: true, aborted: false, confirmed: true, activity: result.activity };
+    }
+  }
+  return { ok: true, aborted: false, confirmed: false, activity: last };
+}
+
+/**
+ * 已购日任务双倍权益（3119）：只领取玩家付费后已到账的权益，绝不发起购买/兑换。
+ * 快照无到账证据时直接跳过，不白查 3103；有候选时先 force 3103 复核再逐任务发送，
+ * 发后立即 3103 确认，未推进则走 3s/6s 短重查，仍失败才交给 runner 指数退避。
+ * 单个任务确认失败不中断同活动其它任务（3119 按任务键退避）。
+ * @param {object} current 最新活动快照
+ * @param {AbortSignal|null} signal 本轮取消信号
+ * @param {object} result processActivity 结果累加器
+ * @returns {Promise<object>} 最新活动快照（可能被 3103 更新）
+ */
+async function processDoubleClaims(current, signal, result) {
+  const aid = current.id;
+  const candidates = claimableDoubleTaskTargets(current);
+  if (!candidates.length) return current;
+  // 候选全在退避中时不必白查 3103；仍有可发任务时才做领前复核。
+  const pending = candidates.filter(function (tid) {
+    return !runner.isSuppressed({
+      cmd: CMD_DAY_TASK_DOUBLE_RECEIVE,
+      aid: aid,
+      targetId: String(tid),
+      tid: tid,
+    });
+  });
+  if (!pending.length) {
+    result.retry = true;
+    return current;
+  }
+  const pre = await refreshActivity(aid);
+  if (!roundAlive(signal)) {
+    result.stop = true;
+    return current;
+  }
+  if (!pre.ok) {
+    log.debug('cmd 3119 skipped: pre-claim 3103 unavailable. activityId=%s', aid);
+    result.retry = true;
+    return current;
+  }
+  current = pre.activity;
+  let actionNow = gameData.serverTime();
+  if (!actionNow) {
+    result.stop = true;
+    return current;
+  }
+  if (!isActivityOpen(current, actionNow)) {
+    log.debug('cmd 3119 skipped: activity closed after pre-claim refresh. activityId=%s', aid);
+    return current;
+  }
+  const targets = claimableDoubleTaskTargets(current);
+  for (const tid of targets) {
+    const tidKey = String(tid);
+    actionNow = gameData.serverTime();
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return current;
+    }
+    if (!actionNow) {
+      result.stop = true;
+      return current;
+    }
+    // 多枚双倍任务逐项发送，间隔中可能到点关活动；关闭后必被拒且会弹服务器提示。
+    if (!isActivityOpen(current, actionNow)) {
+      log.debug('cmd 3119 skipped: activity closed. activityId=%s', aid);
+      return current;
+    }
+    // 一次 3119 可能同时确认多个任务的 rewardTimes；每项发送前按最新快照重新过滤。
+    const stillPending = claimableDoubleTaskTargets(current).some(function (id) {
+      return String(id) === tidKey;
+    });
+    if (!stillPending) continue;
+    const item = { cmd: CMD_DAY_TASK_DOUBLE_RECEIVE, aid: aid, targetId: tidKey, tid: tid };
+    log.debug('cmd 3119 double receive claimable. activityId=%s;targetId=%s', aid, tidKey);
+    const ret = await runner.claim(Object.assign({}, item, { signal: signal }));
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return current;
+    }
+    if (ret.status === 'suppressed') {
+      result.retry = true;
+      continue;
+    }
+    if (ret.status === 'rejected') {
+      result.retry = true;
+      runner.suppress(item);
+      continue;
+    }
+    if (ret.status !== 'ok') {
+      result.retry = true;
+      result.stop = true;
+      return current;
+    }
+    const after = await refreshActivity(aid);
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return current;
+    }
+    if (after.ok) current = after.activity;
+    if (after.ok && isDoubleTaskClaimed(current, tid)) {
+      result.claimed++;
+      runner.confirm(item);
+      log.info('cmd 3119 double receive confirmed. activityId=%s;targetId=%s', aid, tidKey);
+      continue;
+    }
+    const recheck = await recheckDoubleClaim(aid, tid, signal);
+    if (!roundAlive(signal) || recheck.aborted) {
+      result.stop = true;
+      return current;
+    }
+    if (recheck.ok && recheck.confirmed) {
+      current = recheck.activity;
+      result.claimed++;
+      runner.confirm(item);
+      log.info(
+        'cmd 3119 double receive confirmed on recheck. activityId=%s;targetId=%s',
+        aid,
+        tidKey,
+      );
+      continue;
+    }
+    runner.noProgress(item);
+    if (recheck.ok) {
+      if (recheck.activity) current = recheck.activity;
+      log.debug(
+        'cmd 3119 accepted but double claim not confirmed. activityId=%s;targetId=%s',
+        aid,
+        tidKey,
+      );
+      result.retry = true;
+      continue;
+    }
+    log.warn('cmd 3103 post-3119 verification unavailable. activityId=%s;targetId=%s', aid, tidKey);
+    result.retry = true;
+    return current;
+  }
+  return current;
 }
 
 /**
@@ -611,7 +847,45 @@ async function processActivity(activity, signal) {
   }
 
   const skippedTaskKeys = new Set();
-  let genericTaskTargets = claimableGenericTaskTargets(current);
+  const genericCandidates = claimableGenericTaskTargets(current);
+  // 全部候选都在退避中时不必白查 3103；仍有可发任务时才做领前复核。
+  let genericTaskTargets = genericCandidates.filter(function (id) {
+    return !runner.isSuppressed({
+      cmd: CMD_GET_ACTIVITY_REWARD,
+      aid: aid,
+      targetId: String(id),
+      tid: id,
+    });
+  });
+  if (genericCandidates.length && !genericTaskTargets.length) result.retry = true;
+  if (genericTaskTargets.length) {
+    // 领前一次 3103：841 周期快照可能滞后，批量发包前用权威单查重新筛任务；
+    // 拿不到可信应答就整批跳过，绝不按旧快照盲发。
+    const pre = await refreshActivity(aid);
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return result;
+    }
+    if (!pre.ok) {
+      log.debug('cmd 842 skipped: pre-claim 3103 unavailable. activityId=%s', aid);
+      result.retry = true;
+      return result;
+    }
+    current = pre.activity;
+    actionNow = gameData.serverTime();
+    if (!actionNow) {
+      result.stop = true;
+      return result;
+    }
+    if (!isActivityOpen(current, actionNow)) {
+      log.debug('cmd 842 skipped: activity closed after pre-claim refresh. activityId=%s', aid);
+      return result;
+    }
+    genericTaskTargets = claimableGenericTaskTargets(current);
+  }
+  let claimedInBatch = false;
+  // 仅回执确认会让 current 过期（任务态未写回快照）；3103 复核成功时 current 已是权威值。
+  let batchSyncNeeded = false;
   while (genericTaskTargets.length) {
     actionNow = gameData.serverTime();
     if (!roundAlive(signal)) {
@@ -630,7 +904,6 @@ async function processActivity(activity, signal) {
       continue;
     }
     const item = { cmd: CMD_GET_ACTIVITY_REWARD, aid: aid, targetId: tidKey, tid: tid };
-    const pendingBefore = claimableGenericTaskIds(current).length;
     log.debug('cmd 842 claimable generic task. activityId=%s;targetId=%s', aid, tid);
     const ret = await runner.claim(Object.assign({}, item, { signal: signal }));
     if (!roundAlive(signal)) {
@@ -655,19 +928,31 @@ async function processActivity(activity, signal) {
       result.stop = true;
       return result;
     }
-    const afterGeneric = await refreshActivity(aid);
-    if (!roundAlive(signal)) {
+    // 842 回执自带 {aid,tid,state:2}：命中即单任务权威确认，省掉逐任务 3103。
+    if (isTaskClaimedAck(ret.ret && ret.ret.data, aid, tid)) {
+      result.claimed++;
+      claimedInBatch = true;
+      batchSyncNeeded = true;
+      runner.confirm(item);
+      skippedTaskKeys.add(tidKey);
+      genericTaskTargets = genericTaskTargets.filter((id) => String(id) !== tidKey);
+      log.debug('cmd 842 task claim acked. activityId=%s;targetId=%s', aid, tid);
+      continue;
+    }
+    // 回执缺失/畸形时退回 3103；前两次短重查（3s/6s）避免过早进入 20s 指数退避。
+    const recheck = await recheckGenericClaim(aid, tidKey, signal);
+    if (!roundAlive(signal) || recheck.aborted) {
       result.stop = true;
       return result;
     }
-    if (!afterGeneric.ok) {
+    if (!recheck.ok) {
       // 842 是逐个任务领取：确认失败时只退避该任务，避免下轮对同一任务连发。
       runner.noProgress(item);
       log.warn('cmd 3103 post-842 verification unavailable. activityId=%s;targetId=%s', aid, tid);
       result.retry = true;
       return result;
     }
-    current = afterGeneric.activity;
+    current = recheck.activity;
     actionNow = gameData.serverTime();
     if (!actionNow) {
       result.stop = true;
@@ -678,9 +963,12 @@ async function processActivity(activity, signal) {
       return result;
     }
     const remainingTaskIds = claimableGenericTaskIds(current);
-    if (remainingTaskIds.length < pendingBefore && !remainingTaskIds.includes(tidKey)) {
+    if (recheck.confirmed) {
       result.claimed++;
+      claimedInBatch = true;
+      batchSyncNeeded = false;
       runner.confirm(item);
+      skippedTaskKeys.add(tidKey);
       genericTaskTargets = claimableGenericTaskTargets(current).filter(function (id) {
         return !skippedTaskKeys.has(String(id));
       });
@@ -696,7 +984,13 @@ async function processActivity(activity, signal) {
       }
       continue;
     }
+    // 未确认只退避该任务并继续同活动其它任务，不再 break 掉整批；
+    // 同时按刚拿到的权威快照重建列表，避免对已在服务端消失的任务继续发包。
     runner.noProgress(item);
+    skippedTaskKeys.add(tidKey);
+    genericTaskTargets = claimableGenericTaskTargets(current).filter(function (id) {
+      return !skippedTaskKeys.has(String(id));
+    });
     log.debug(
       'cmd 842 accepted but requested task claim not confirmed. activityId=%s;targetId=%s;remaining=%d',
       aid,
@@ -704,7 +998,15 @@ async function processActivity(activity, signal) {
       remainingTaskIds.length,
     );
     result.retry = true;
-    break;
+  }
+  if (claimedInBatch && batchSyncNeeded) {
+    // 回执确认后快照仍是旧任务态；3103 一次同步整活动，供后续专用/双倍阶段使用。
+    const sync = await refreshActivity(aid);
+    if (!roundAlive(signal)) {
+      result.stop = true;
+      return result;
+    }
+    if (sync.ok) current = sync.activity;
   }
 
   const specialPlans = claimableSpecialRewards(current, gameData.inAlliance());
@@ -782,6 +1084,7 @@ async function processActivity(activity, signal) {
       result.retry = true;
     }
   }
+  await processDoubleClaims(current, signal, result);
   return result;
 }
 
@@ -822,6 +1125,7 @@ async function cycleRun() {
       claimableLoopBoxCount(activity) > 0 ||
       claimableAllianceTaskIds(activity, allianceState).length ||
       claimableGenericTaskIds(activity).length ||
+      claimableDoubleTaskTargets(activity).length ||
       claimableSpecialRewards(activity, allianceState).length
     );
   }).length;
@@ -847,6 +1151,7 @@ async function cycleRun() {
       claimableLoopBoxCount(activity) <= 0 &&
       !claimableAllianceTaskIds(activity, itemAlliance).length &&
       !claimableGenericTaskIds(activity).length &&
+      !claimableDoubleTaskTargets(activity).length &&
       !claimableSpecialRewards(activity, itemAlliance).length
     ) {
       continue;

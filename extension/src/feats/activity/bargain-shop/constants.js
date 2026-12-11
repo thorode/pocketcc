@@ -8,7 +8,14 @@
  * 分享卡（分享方 `ActivityDiscountShopBargainPanel` 的 `onClickShare` 构造）：
  *   聊天 `llm = {t:ChatShareLinkType.BARGAIN(3), bargain_aid, bargain_item_id, bargain_reward}`，
  *   分享者 uid = 该聊天消息的发件人 uid（FUuid）。
- * 求砍（本人分享后通知联盟）走 `BARGAINSHOP_HELP=4125 {aid,item_id}`，本 feat 不需要。
+ * 求砍（本人分享后通知）走 `BARGAINSHOP_HELP=4125 {aid,item_id}`，砍价分享（所选频道）发出成功后发送。
+ * 自动兑换打折券（活动 `ActivityExchange` 的「兑换」行，如 `活动 id=83200004 / 行 id=83000001 / 奖励 3953010`）：
+ *   `GET_CONVERT_REWARD=860 {aid:活动id, tid:atarget行id, convertNum:数量}`，应答 `s===0`、
+ *   `d={num:今日该行累计兑换次数, reward:{items:[{itemId,itemCount}]}, aid, tid}`
+ *   （dashcam 20261210T182706 打折券兑换 + 20261127T183202 实证）。今日已兑次数也可直接读 841 快照
+ *   `活动.atarget[].num`（10904 推送随兑随更新，同上两条录制实证）。
+ *   注意：这是「常规活动 → 限时兑换」的真实协议；早期误判的 MINING 表 4105/877 路线在真机上不存在对应行。
+ *   （4105/877 相关常量已移除，协议注册表同步更新。）
  *
  * 口径纪律：只收「服务器 ↔ 客户端契约」号与活动窗口；调参与面板项留在实现文件。
  * 注册表：scripts/protocol/registry/activity.mjs（开发期单一真相）；改动后须重跑 npm run protocol:extract。
@@ -16,6 +23,25 @@
 
 /** @type {number} RequestId.BARGAINSHOP_BARGAIN，对聊天分享卡「砍一刀」（成功应答带 bargain_reward） */
 export const CMD_BARGAIN_CUT = 4124;
+
+/**
+ * @type {number} RequestId.BARGAINSHOP_HELP，本人商品卡分享到聊天后「求砍」通知。
+ * 游戏 `ActivityDiscountShopBargainPanel.shareCallBack`：分享卡发出后 `NET.send(4125, {aid:Number(aid), item_id:Number(id)})`。
+ */
+export const CMD_BARGAIN_HELP = 4125;
+
+/**
+ * @type {number} RequestId.GET_CONVERT_REWARD，活动兑换行换取奖励（「常规活动 → 限时兑换」的兑换按钮）。
+ * 游戏 `ActivityController` 兑换回调：`NET.send(860, {aid:activityConfig.id, tid:行id, convertNum:数量})`，
+ * `s===0` 成功、`d={num:今日累计兑换次数, reward:{items:[…]}}`（dashcam 20261210T182706 与 20261127T183202 实证）。
+ */
+export const CMD_GET_CONVERT_REWARD = 860;
+
+/**
+ * @type {string} ActivityShowUIType.ActivityExchange，841 活动列表里「常规活动 → 限时兑换」的活动类型串。
+ * 打折券兑换行（atarget[].rewardXml.item===3953010）挂在这个活动的 atarget 列表里（录制实证）。
+ */
+export const SHOW_UI_TYPE_EXCHANGE = 'ActivityExchange';
 
 /** @type {number} ChatShareLinkType.BARGAIN，聊天分享卡链接类型（llm.t=3） */
 export const LINK_BARGAIN = 3;

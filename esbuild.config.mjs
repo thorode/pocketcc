@@ -1,6 +1,7 @@
 import esbuild from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { UPDATE_PUBKEY_SPKI } from './extension/src/core/update-keys.js';
+import { hashDir } from './scripts/lib/hash-dir.mjs';
 
 const watch = process.argv.includes('--watch');
 const release = process.argv.includes('--release');
@@ -176,8 +177,40 @@ const remoteGroup = [
 ];
 const builds = remoteOnly ? remoteGroup : supportGroup.concat(remoteGroup);
 
+/**
+ * 给本地加载的 extension/ 也写一份 dist/shell-id.json（与分发包 scripts/lib/hash-dir.mjs 同算法），
+ * 面板的「壳版本」才能显示「版本号@摘要前 8 位」。摘要覆盖 dist 里随包分发/执行的全部产物；
+ * 分发包的壳身份仍由 package-release.mjs 按整包重算，两者互不覆盖。
+ * @returns {Promise<string>} 小写十六进制摘要
+ */
+async function writeShellId() {
+  const id = await hashDir('extension/dist', { skip: ['shell-id.json'] });
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile('extension/dist/shell-id.json', JSON.stringify({ id }, null, 2) + '\n');
+  return id;
+}
+
+/** @type {ReturnType<typeof setTimeout>|null} watch 下多入口并行重编，合并成一次写盘 */
+let shellIdTimer = null;
+const shellIdPlugin = {
+  name: 'pcc-shell-id',
+  setup(build) {
+    build.onEnd((res) => {
+      if (res.errors.length) return;
+      if (shellIdTimer) clearTimeout(shellIdTimer);
+      shellIdTimer = setTimeout(() => {
+        shellIdTimer = null;
+        writeShellId().catch((e) => console.warn('[esbuild] 写 dist/shell-id.json 失败', e));
+      }, 200);
+    });
+  },
+};
+
 if (watch) {
-  const ctxs = await Promise.all(builds.map((b) => esbuild.context(b)));
+  const withShellId = remoteOnly
+    ? builds
+    : builds.map((b) => ({ ...b, plugins: [...(b.plugins || []), shellIdPlugin] }));
+  const ctxs = await Promise.all(withShellId.map((b) => esbuild.context(b)));
   await Promise.all(ctxs.map((c) => c.watch()));
   console.log('[esbuild] watching... (Ctrl+C to stop)');
 } else {
@@ -189,6 +222,8 @@ if (watch) {
       new URL('./extension/src/popup.html', import.meta.url),
       new URL('./extension/dist/popup.html', import.meta.url),
     );
+    const shellId = await writeShellId();
+    console.log(`[esbuild] dist 壳身份 ${shellId.slice(0, 8)}`);
   }
   // 构建元信息 sidecar（仅 release）：记录本次产物的版本号，供下游打包脚本消费后删除；
   // 非 release 不产出（旧残留先删）。

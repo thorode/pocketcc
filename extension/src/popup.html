@@ -77,6 +77,98 @@
             padding: 7px 8px;
         }
 
+        /* 行内「自动启动」勾选：位于账号行右上；勾上的号在下次浏览器启动时自动开标签（background 执行） */
+        .startup {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 10px;
+            color: var(--muted);
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .startup input {
+            margin: 0;
+            accent-color: #7cc4ff;
+            cursor: pointer;
+        }
+
+        /* 开机自启设置条：全局设置（等待时长/固定标签），放在登录按钮与账号列表之间，不随列表滚动 */
+        .startup-box {
+            flex: 0 0 auto;
+            margin: 8px 14px 2px;
+            padding: 8px 10px 6px;
+            border-radius: 10px;
+            background: rgba(70, 140, 220, 0.1);
+            border: 1px solid rgba(120, 190, 255, 0.24);
+        }
+
+        .startup-head {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+            font-weight: 600;
+            color: var(--head);
+        }
+
+        .startup-count {
+            font-size: 11px;
+            font-weight: 400;
+            color: #9fc4ea;
+        }
+
+        .startup-line {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 6px;
+            font-size: 11.5px;
+            color: #cfdaea;
+        }
+
+        .startup-line select {
+            font: inherit;
+            font-size: 11.5px;
+            padding: 2px 4px;
+            color: var(--fg);
+            background: rgba(18, 22, 31, 0.9);
+            border: 1px solid rgba(120, 190, 255, 0.3);
+            border-radius: 6px;
+        }
+
+        /* 「固定标签」与等待时长同一行；解释放 title 提示，避免占第二行 */
+        .startup-pin-inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            margin-left: auto;
+            font-size: 11.5px;
+            color: #cfdaea;
+            cursor: help;
+            user-select: none;
+        }
+
+        .startup-pin-inline input {
+            margin: 0;
+            accent-color: #7cc4ff;
+            cursor: pointer;
+        }
+
+        .startup-save {
+            min-height: 15px;
+            margin-top: 2px;
+            font-size: 10.5px;
+            color: var(--muted);
+        }
+
+        .startup-save.ok {
+            color: var(--ok);
+        }
+
         .head {
             font-size: 14px;
             font-weight: 600;
@@ -548,6 +640,29 @@
             <div class="status" id="status">正在探测游戏页…</div>
             <button id="btn-login" class="primary login-bar">打开游戏页登录</button>
         </div>
+
+        <section class="startup-box" aria-label="开机自启设置">
+            <div class="startup-head">
+                <span title="多个通道都勾选自启时，请把等待时间错开（如 30 秒 / 1 分钟），否则可能重复打开同一账号">开机自启</span>
+                <span class="startup-count" id="startup-count">未选择账号</span>
+            </div>
+            <div class="startup-line">
+                <label for="startup-delay">启动后等待</label>
+                <select id="startup-delay">
+                    <option value="60">1 分钟</option>
+                    <option value="120">2 分钟</option>
+                    <option value="180">3 分钟</option>
+                    <option value="300">5 分钟</option>
+                </select>
+                <span>自动打开</span>
+                <label class="startup-pin-inline" id="startup-pin-label"
+                    title="固定标签：只显示图标、常驻最左，避免后台被冻结或丢弃；关闭后为普通标签，显示标题但可能被冻结/丢弃导致掉线">
+                    <input type="checkbox" id="startup-pinned" />
+                    <span>固定标签</span>
+                </label>
+            </div>
+            <div class="startup-save" id="startup-save" aria-live="polite"></div>
+        </section>
 
         <div class="list" id="list"></div>
 

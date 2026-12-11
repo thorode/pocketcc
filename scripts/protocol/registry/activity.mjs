@@ -18,6 +18,21 @@ export default [
     ],
   },
   {
+    cmd: 860,
+    dir: 'C2S',
+    note: '常规活动「限时兑换」兑换按钮（GET_CONVERT_REWARD，V1 JSON send，活动 ActivityExchange）',
+    src: '公开 H5 客户端 game-subpack2.js ActivityController.requestExchangeActivity（NET.send 860）',
+    fields:
+      'req {aid:活动id, tid:atarget行id, convertNum:数量} → resp s===0、d={num:今日累计兑换次数, reward:{items:[{itemId,itemCount}]}, aid, tid}（dashcam 20261210T182706 实证）',
+    usages: [
+      {
+        name: 'CMD_GET_CONVERT_REWARD',
+        feat: 'bargain-shop',
+        file: 'feats/activity/bargain-shop/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1055,
     dir: 'C2S',
     note: '占领发射井活动信息 + 4 井归属（JSON send，{}）',
@@ -117,6 +132,20 @@ export default [
     ],
   },
   {
+    cmd: 3119,
+    dir: 'C2S',
+    note: '日任务双倍权益领取（HALLOWEEN_DAY_TASK_DOUBLE_RECEIVE，{aId,tId}，只领已购权益）',
+    src: '公开 H5 客户端 CommonDailyTask.onDoubleReceiveClick；dashcam-rec-20261211T000000 实证',
+    fields: 'aId,tId',
+    usages: [
+      {
+        name: 'CMD_DAY_TASK_DOUBLE_RECEIVE',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 3135,
     dir: 'C2S',
     note: '应急背包全部待领奖励（MAKESHIFTBAG_RECEIVE，V1 send，rewardAid:-1）',
@@ -169,6 +198,21 @@ export default [
     usages: [
       {
         name: 'CMD_BARGAIN_CUT',
+        feat: 'bargain-shop',
+        file: 'feats/activity/bargain-shop/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 4125,
+    dir: 'C2S',
+    note: '惊喜折扣商城「求砍」——本人商品卡分享到聊天成功后通知联盟（BARGAINSHOP_HELP，V1 JSON send）',
+    src: '公开 H5 客户端 game-subpack2.js ActivityDiscountShopBargainPanel.shareCallBack（分享卡发出后 NET.send）',
+    fields:
+      'req {aid:Number(activityId), item_id:Number(wareId)} → resp s===0 成功；本 feat 在「砍价分享」所选频道发出成功后发送',
+    usages: [
+      {
+        name: 'CMD_BARGAIN_HELP',
         feat: 'bargain-shop',
         file: 'feats/activity/bargain-shop/constants.js',
       },

@@ -100,6 +100,8 @@
 2. 地址栏进入 `edge://extensions`（或 `chrome://extensions`），打开「开发人员模式」，点「加载解压缩的扩展」，选择**解压出来的 `pocketcc-extension/` 目录**（误选压缩包外层目录会报清单缺失）；
 3. 打开游戏页登录，主城就绪后右下角出现浮动图标。
 
+> 若是从源码目录直接导入（而不是下载 zip）：请先在仓库根目录跑 `npm run build`。构建产物 `extension/dist/` 不进版本库，漏了这一步时清单里引用的 background、popup 与 content 脚本一个都不存在，Edge 会在 `edge://extensions` 里直接拒绝加载。
+
 > Chrome/Edge 会定期弹「请停用开发者扩展」提醒，属正常现象，保留即可。
 
 装好后日常升级无需任何操作：后台每 4 小时检查一次，新配置 JSON 经双验（SHA-256 + ECDSA P-256）后只写入缓存，面板提示「新配置已就绪，刷新页面即生效」——**运行期永不热替换**，不会打断进行中的行军。主程序固定随扩展包发布，远程通道绝不执行 JS。OSS 不可用时照旧运行包内默认配置。这套分发的设计缘由（含为何不发 CRX）见 [extension/README.md · 打包与发版](./extension/README.md#打包与发版)。
@@ -212,3 +214,10 @@ Copyright (C) 2026 oldmanpushcart <oldmanpushcart@gmail.com>
 
 2026-12-02 做了一轮后门/供应链安全审查，完整结果见 [security_audit_report.md](./security_audit_report.md)。当前源码未发现硬编码账号密码或明确的数据外传后门。审查发现的两项可利用问题已经修复：`postMessage` 通用存储代理现在拒绝写入 `pccupd:*` 升级键，且缓存正文在每次应用前重新做 SHA-256 + HMAC 双验；录制/日志上送 URL 现在只允许 `127.0.0.1`/`localhost:7391` 的 `/ingest` 与 `/log` 端点。远程更新机制已按推荐方案 A 落地：主程序 JS 固定随扩展包发布并由 `manifest.content_scripts` 直接注入，OSS 远程通道只下发 JSON 配置；配置补丁只能按 descriptor 白名单修改已声明的开关与标量字段，不会执行远程 JS。
 2026-12-07 合并上游 `dev-20261203`（55 个提交，`16a4bf8`）时，上游把 `extension/src/shell.js` 里 `new Function(text)()` 的远程代码执行链又带了回来，这次合并已拒绝该部分：远程仍然只下发 JSON 配置，动态执行点复扫为 0，`dist/shell.js` 也不再出现在构建产物与 `manifest.json` 白名单里。细节见 [security_audit_report.md](./security_audit_report.md) 第 7 节。
+2026-12-11 合并上游 `main`（`ef7d8ac`，12 个提交，新增账号行开机自启、砍价商店分享/兑换、超值礼双倍权益）时，上游第四次带回同一份 `extension/src/shell.js`；本次仍按删除侧胜出将其挡在合并结果之外。冲突只有两处，`background.js` 取本地「配置更新状态机」口径并接入上游开机自启职责，`BOOT_READ_ALLOW` 保留本地三份产物白名单、删掉上游含 `dist/shell.js` 的那份；`core/ui/panel.js` 取本地单行版本口径，拒绝上游讲「远程体」的三个变量（合并结果里没有引用点）。419 个文件复扫动态执行命中 0，安全与更新测试 10 项全过。细节见 [security_audit_report.md](./security_audit_report.md) 第 7.2 节。
+
+**反思与待处理**
+
+- 上游侧仍保留远程 JS 执行链，每次同步都得手动挡一次。彻底根治需要上游把 `shell.js` 从仓库删掉（不是本地合并时拒绝），否则后门会一直回流。
+- 本机只有 Node 18.6.0，`node:test` 缺 `mock` 与 `afterEach` 导出、`node:util` 缺 `styleText`，导致 `dependency-cruiser` 与约 38 个测试文件跑不了；升级到 Node 20.6+ 即可消除。
+- `extension/dist/` 不入库是有意的（避免提交巨型产物），但代价就是「clone 完直接导入 Edge 会失败」，上面快速开始一节已补了提示。

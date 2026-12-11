@@ -8,7 +8,12 @@
 //   本页经 chrome.scripting 注函数到游戏 tab 的 MAIN world 读 token / 探测 UID（注入函数自包含、不 import 本包符号）。
 //
 // 合规红线：凭证 = 账号登录权限，只做本地读写与剪贴板，零网络外发；token 原文不进日志/状态文案。
-import { CRED_KEY, CRED_SCHEMA, LOGIN_PARAM } from './core/constants.js';
+import { CRED_KEY, CRED_SCHEMA, GAME_HOME, LOGIN_PARAM, STARTUP_KEY } from './core/constants.js';
+import {
+  normalizeStartupDelaySec,
+  STARTUP_DELAY_DEFAULT_SEC,
+  startupPrefsOf,
+} from './core/startup-plan.js';
 import {
   accountFileName,
   dbFileName,
@@ -28,8 +33,6 @@ import {
 /** @type {string} 游戏页匹配模式（与 manifest content_scripts 同源；仅作 chrome.tabs.query 的 URL 过滤兜底） */
 const GAME_URL_PATTERN = 'https://warh5.rivergame.net/*';
 
-/** @type {string} 游戏入口地址（兜底与路径校验基准；站点根不是游戏页，不能拿来拼 ?uid=） */
-const GAME_HOME = 'https://warh5.rivergame.net/webgame/index.html';
 /** 登录模式 URL：带 pcc_login=1 让 auto-login 跳过 token 回放、停在游戏自身扫码登录界面 */
 const GAME_LOGIN = GAME_HOME + '?' + LOGIN_PARAM + '=1';
 
@@ -240,6 +243,18 @@ let pendingDeleteUid = '';
 /** @type {number} 二次确认自动回退定时器 */
 let deleteTimer = 0;
 
+/** @type {Set<string>} 开机自动打开的账号 UID 集合（STARTUP_KEY.uids，UI 勾选状态的内存镜像） */
+let startupUids = new Set();
+
+/** @type {number} 启动后等待秒数（STARTUP_KEY.delaySec） */
+let startupDelaySec = STARTUP_DELAY_DEFAULT_SEC;
+
+/** @type {boolean} 自启标签是否固定（STARTUP_KEY.pinned；true=只占图标位、后台保活） */
+let startupPinned = true;
+
+/** @type {number} 「已保存」提示的回退定时器 */
+let startupFlashTimer = 0;
+
 /**
  * 从 chrome.storage.local 读账号库（读失败返回空库，不阻塞界面）
  * @returns {Promise<{v: number, entries: Record<string, object>}>}
@@ -260,6 +275,107 @@ async function loadDoc() {
  */
 async function saveDoc(next) {
   await chrome.storage.local.set({ [CRED_KEY]: next });
+}
+
+/**
+ * 读「开机自启」设置：勾选集合 + 启动等待 + 固定标签；缺省/脏值回默认。
+ * @returns {Promise<{uids:Set<string>, delaySec:number, pinned:boolean}>}
+ */
+async function loadStartupPrefs() {
+  try {
+    const got = await chrome.storage.local.get(STARTUP_KEY);
+    return startupPrefsOf(got && got[STARTUP_KEY]);
+  } catch (e) {
+    return startupPrefsOf(null);
+  }
+}
+
+/** 写「开机自启」设置（background 在 chrome.runtime.onStartup 后读取） */
+async function saveStartupPrefs() {
+  await chrome.storage.local.set({
+    [STARTUP_KEY]: {
+      uids: Array.from(startupUids),
+      delaySec: startupDelaySec,
+      pinned: startupPinned,
+    },
+  });
+}
+
+/** 秒数 → 展示文案（30 秒 / 1 分钟） */
+function startupDelayLabel(sec) {
+  return sec < 60 ? sec + ' 秒' : Math.round(sec / 60) + ' 分钟';
+}
+
+/** 按当前状态刷新设置条：已选计数 + 默认摘要 */
+function renderStartupSummary() {
+  const count = document.getElementById('startup-count');
+  const save = document.getElementById('startup-save');
+  if (!count || !save) return;
+  const n = startupUids.size;
+  count.textContent = n ? '已选 ' + n + ' 个' : '未选择账号';
+  save.textContent = n
+    ? '下次浏览器启动生效 · 启动后 ' + startupDelayLabel(startupDelaySec) + ' 打开 ' + n + ' 个账号'
+    : '下次浏览器启动生效 · 当前未选择一个账号';
+}
+
+/** 固定标签的 hover 提示：按当前开关解释保活差异 */
+function renderStartupPinHint() {
+  const label = document.getElementById('startup-pin-label');
+  if (!label) return;
+  label.title = startupPinned
+    ? '固定标签：只显示图标、常驻最左，避免后台被冻结或丢弃'
+    : '普通标签：显示标题，后台可能被冻结或丢弃导致掉线';
+}
+
+/** 闪现「已保存」后回到默认摘要 */
+function flashStartupSaved(msg) {
+  const save = document.getElementById('startup-save');
+  if (!save) return;
+  clearTimeout(startupFlashTimer);
+  save.textContent = '已保存：' + msg;
+  save.classList.add('ok');
+  startupFlashTimer = setTimeout(() => {
+    save.classList.remove('ok');
+    renderStartupSummary();
+  }, 1600);
+}
+
+/** 把内存中的自启设置同步到设置条（初始化后调用；存储里的非预设值补一个选项避免空选） */
+function syncStartupControls() {
+  const sel = document.getElementById('startup-delay');
+  if (sel) {
+    if (!Array.prototype.some.call(sel.options, (o) => o.value === String(startupDelaySec))) {
+      const opt = document.createElement('option');
+      opt.value = String(startupDelaySec);
+      opt.textContent = startupDelayLabel(startupDelaySec);
+      sel.appendChild(opt);
+    }
+    sel.value = String(startupDelaySec);
+  }
+  const pin = document.getElementById('startup-pinned');
+  if (pin) pin.checked = startupPinned;
+  renderStartupPinHint();
+  renderStartupSummary();
+}
+
+/** 自启设置变更后统一落盘 + 反馈 */
+function saveStartupPrefsWithFlash(msg) {
+  saveStartupPrefs()
+    .then(() => flashStartupSaved(msg))
+    .catch((e) => setStatus('自启设置保存失败：' + String((e && e.message) || e), true));
+}
+
+/**
+ * 勾选/取消某账号的开机自动打开，并即时落盘
+ * @param {string} uid 账号 UID
+ * @param {boolean} on 是否勾选
+ * @returns {void}
+ */
+function toggleStartupUid(uid, on) {
+  if (on) startupUids.add(uid);
+  else startupUids.delete(uid);
+  renderStartupSummary();
+  saveStartupPrefsWithFlash('已选 ' + startupUids.size + ' 个账号');
 }
 
 /**
@@ -446,6 +562,19 @@ function buildRow(rec) {
     top.appendChild(badge);
   }
 
+  // 开机自启勾选：每个账号独立。勾上的号在下次浏览器启动时由 background 自动开标签；
+  // 勾选即时落盘（不需要点保存），账号被删除时同步从集合里移除。
+  const startup = el('label', 'startup');
+  startup.title = '开机自动打开此账号';
+  const startupCb = el('input');
+  startupCb.type = 'checkbox';
+  startupCb.checked = startupUids.has(rec.uid);
+  startupCb.addEventListener('change', () => toggleStartupUid(rec.uid, startupCb.checked));
+  const startupTxt = el('span');
+  startupTxt.textContent = '自动启动';
+  startup.append(startupCb, startupTxt);
+  top.appendChild(startup);
+
   const acts = el('div', 'acts');
   const openTabId = tabsByUid.get(rec.uid);
   const openBtn = el('button', isCurrent ? 'primary refresh' : 'primary');
@@ -502,7 +631,15 @@ function onDelete(rec) {
     pendingDeleteUid = '';
     clearTimeout(deleteTimer);
     delete doc.entries[rec.uid];
-    saveDoc(doc).catch(() => setStatus('删除失败，请重试。', true));
+    // 账号库先落盘，成功后再清自启集合：反过来会在 saveDoc 失败时留下「账号还在、自启已删」的不一致。
+    // 两步失败的文案分开：自启集合没清掉不影响账号已删除的事实，不能报「删除失败」误导用户重试。
+    saveDoc(doc)
+      .then(() => {
+        if (!startupUids.delete(rec.uid)) return;
+        renderStartupSummary();
+        saveStartupPrefs().catch(() => setStatus('自启设置保存失败，请重试。', true));
+      })
+      .catch(() => setStatus('删除失败，请重试。', true));
     setStatus(`已删除「${rec.name}」。`);
     render();
     return;
@@ -890,6 +1027,18 @@ function bindEvents() {
     );
   });
 
+  // 开机自启设置条：等待时长 / 固定标签，改完即落盘（下次浏览器启动生效）
+  document.getElementById('startup-delay').addEventListener('change', (e) => {
+    startupDelaySec = normalizeStartupDelaySec(e.target.value);
+    renderStartupSummary();
+    saveStartupPrefsWithFlash('启动后等待 ' + startupDelayLabel(startupDelaySec));
+  });
+  document.getElementById('startup-pinned').addEventListener('change', (e) => {
+    startupPinned = e.target.checked;
+    renderStartupPinHint();
+    saveStartupPrefsWithFlash(startupPinned ? '打开后固定标签' : '打开后使用普通标签');
+  });
+
   // 拖放导入：原生文件对话框会抢焦点导致 popup 被销毁，拖拽不弹任何原生窗，popup 全程存活。
   const dropEl = document.getElementById('drop');
   const pasteEl = document.getElementById('paste');
@@ -935,6 +1084,11 @@ async function init() {
   document.getElementById('foot').textContent =
     `pocketcc v${chrome.runtime.getManifest().version} · 凭证仅本地保存，零外发 · 文件即凭证，请妥善保管`;
   bindEvents();
+  const prefs = await loadStartupPrefs();
+  startupUids = prefs.uids;
+  startupDelaySec = prefs.delaySec;
+  startupPinned = prefs.pinned;
+  syncStartupControls();
   doc = await loadDoc();
   render();
   await probe();

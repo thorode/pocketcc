@@ -113,7 +113,11 @@ const fakeCtx = {
   on: { push() {} },
 };
 // runner 注入零节奏与假时钟（退避毫秒 = 服务器秒 * 1000），避免单测真实等待。
-gift.installForTest(fakeCtx, { actionGapMs: 0, now: () => now * 1000 });
+gift.installForTest(fakeCtx, {
+  actionGapMs: 0,
+  now: () => now * 1000,
+  taskRecheckDelaysMs: [0, 0],
+});
 
 /** @type {object|null} 假盘上的联盟 BP 终态抑制表（模拟 UID 隔离的 chrome.storage.local） */
 let terminalDisk = null;
@@ -399,6 +403,75 @@ test('通用任务合并旧版 atarget 与新版 task，保留原始 ID 类型�
   assert.deepEqual(model.claimableGenericTaskTargets(a), []);
   a.atarget = {};
   assert.deepEqual(model.claimableGenericTaskTargets(a), []);
+});
+
+function dailyDouble(overrides = {}) {
+  return activity(38015425, {
+    showUiType: 'Activity_general_daily_merge',
+    type_para1: '260509009',
+    buyTimes: 1,
+    atarget: [
+      { id: 260513001, state: 2 },
+      { id: 260513002, state: 0 },
+      { id: 260513004, state: 2 },
+    ],
+    extra: {
+      tIdRewardTimes: [
+        { tId: 260513001, rewardTimes: 1 },
+        { tId: 260513002, rewardTimes: 1 },
+        { tId: 260513004, rewardTimes: 2 },
+      ],
+    },
+    ...overrides,
+  });
+}
+
+test('日任务双倍只取已购权益且普通奖励已领、rewardTimes=1 的任务', () => {
+  const a = dailyDouble();
+  assert.deepEqual(model.claimableDoubleTaskTargets(a), [260513001]);
+  assert.deepEqual(model.claimableDoubleTaskTargets(dailyDouble({ buyTimes: 0 })), []);
+  assert.deepEqual(model.claimableDoubleTaskTargets(dailyDouble({ buyTimes: -1 })), []);
+  assert.deepEqual(model.claimableDoubleTaskTargets(dailyDouble({ buyTimes: true })), []);
+  const noCfg = dailyDouble();
+  delete noCfg.type_para1;
+  assert.deepEqual(model.claimableDoubleTaskTargets(noCfg), []);
+  assert.deepEqual(model.claimableDoubleTaskTargets(dailyDouble({ type_para1: '' })), []);
+  assert.deepEqual(model.claimableDoubleTaskTargets(dailyDouble({ type_para1: 0 })), []);
+  const wrongType = dailyDouble();
+  wrongType.showUiType = 'ActivityBakingMaster';
+  assert.deepEqual(model.claimableDoubleTaskTargets(wrongType), []);
+  const noTimes = dailyDouble();
+  noTimes.extra = {};
+  assert.deepEqual(model.claimableDoubleTaskTargets(noTimes), []);
+  const badTimes = dailyDouble();
+  badTimes.extra.tIdRewardTimes = 'x';
+  assert.deepEqual(model.claimableDoubleTaskTargets(badTimes), []);
+  const noTargets = dailyDouble();
+  noTargets.atarget = {};
+  assert.deepEqual(model.claimableDoubleTaskTargets(noTargets), []);
+  const unfinished = dailyDouble();
+  unfinished.atarget[0].state = 1;
+  assert.deepEqual(model.claimableDoubleTaskTargets(unfinished), []);
+});
+
+test('3119 确认只认 rewardTimes=2，842 回执确认只认同 aid/tid 且 state=2', () => {
+  const a = dailyDouble();
+  assert.equal(model.isDoubleTaskClaimed(a, 260513001), false);
+  assert.equal(model.isDoubleTaskClaimed(a, 260513004), true);
+  assert.equal(model.isDoubleTaskClaimed(a, '260513004'), true);
+  assert.equal(model.isDoubleTaskClaimed(a, 999), false);
+  a.extra.tIdRewardTimes = null;
+  assert.equal(model.isDoubleTaskClaimed(a, 260513001), false);
+
+  assert.equal(model.isTaskClaimedAck({ aid: 101, tid: 't1', state: 2 }, 101, 't1'), true);
+  assert.equal(model.isTaskClaimedAck({ aid: '101', tid: 't1', state: '2' }, 101, 't1'), true);
+  assert.equal(model.isTaskClaimedAck({ aid: 101, tid: 't1', state: 1 }, 101, 't1'), false);
+  assert.equal(model.isTaskClaimedAck({ aid: 102, tid: 't1', state: 2 }, 101, 't1'), false);
+  assert.equal(model.isTaskClaimedAck({ aid: 101, tid: 't2', state: 2 }, 101, 't1'), false);
+  assert.equal(model.isTaskClaimedAck({ aid: 101, tid: 't1', state: 2 }, 101, 't2'), false);
+  for (const bad of [null, undefined, [], 'x', { aid: 101 }, { aid: true, tid: 't1', state: 2 }]) {
+    assert.equal(model.isTaskClaimedAck(bad, 101, 't1'), false);
+  }
 });
 
 test('应急背包只领合法未领项，按 3135 全部领取且保留 Int64 精度', () => {
@@ -973,6 +1046,7 @@ test('任意分支的 task-only 活动按 842/{aid,tid} 领取并重查，不依
   assert.equal(await runRound(), 1000);
   assert.deepEqual(sent, [
     { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 3103, data: { id: '9007199254740993' }, protocol: 'send', gate: false },
     {
       cmd: 842,
       data: { aid: '9007199254740993', tid: '9007199254740993' },
@@ -1006,6 +1080,7 @@ test('842 保留快照中的数字 aid/tid，避免数字 ID 转字符串触发�
   assert.equal(await runRound(), 1000);
   assert.deepEqual(sent, [
     { cmd: 841, data: {}, protocol: 'send', gate: false },
+    { cmd: 3103, data: { id: 101 }, protocol: 'send', gate: false },
     { cmd: 842, data: { aid: 101, tid: 9001 }, protocol: 'send', gate: true },
     { cmd: 3103, data: { id: 101 }, protocol: 'send', gate: false },
   ]);
@@ -1041,7 +1116,7 @@ test('旧版分支 atarget 中的完成任务也按 842 逐个领取', async () 
   );
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103, 842, 3103],
+    [841, 3103, 842, 3103, 842, 3103],
   );
 });
 
@@ -1070,7 +1145,7 @@ test('同一分支多个已完成任务逐个领取，每次按 3103 权威剩�
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103, 842, 3103, 842, 3103],
+    [841, 3103, 842, 3103, 842, 3103, 842, 3103],
   );
   assert.deepEqual(
     sent.filter((item) => item.cmd === 842).map((item) => item.data),
@@ -1088,19 +1163,224 @@ test('同一分支多个已完成任务逐个领取，每次按 3103 权威剩�
   );
 });
 
+test('842 回执 state=2 直接确认，批量只做领前与批后各一次 3103', async () => {
+  const a = activity('101', {
+    task: [
+      { id: 't1', state: 1 },
+      { id: 't2', state: 1 },
+      { id: 't3', state: 1 },
+    ],
+  });
+  activities = [a];
+  respond = (cmd, data) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 842) {
+      a.task.find((task) => String(task.id) === String(data.tid)).state = 2;
+      return ret({ aid: a.id, tid: data.tid, state: 2 });
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 842, 842, 842, 3103],
+  );
+  assert.deepEqual(
+    sent.filter((item) => item.cmd === 842).map((item) => item.data.tid),
+    ['t1', 't2', 't3'],
+  );
+});
+
+test('842 领前 3103 不可用时整批跳过，不按旧快照盲发', async () => {
+  activities = [activity('101', { task: [{ id: 't1', state: 1 }] })];
+  respond = (cmd) =>
+    cmd === 841 ? ret({ alist: activities }) : cmd === 3103 ? ret(null, 500) : ret({});
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('已购日任务按 3119 领取双倍权益，发前 3103 复核、发后 rewardTimes=2 确认', async () => {
+  const a = dailyDouble();
+  activities = [a];
+  respond = (cmd, data) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3119) {
+      assert.deepEqual(data, { aId: 38015425, tId: 260513001 });
+      for (const entry of a.extra.tIdRewardTimes) entry.rewardTimes = 2;
+      return ret({});
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3119, 3103],
+  );
+  sent = [];
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('一次 3119 已确认多个任务时不为剩余任务重复发包', async () => {
+  const a = dailyDouble({
+    atarget: [
+      { id: 260513001, state: 2 },
+      { id: 260513004, state: 2 },
+    ],
+    extra: {
+      tIdRewardTimes: [
+        { tId: 260513001, rewardTimes: 1 },
+        { tId: 260513004, rewardTimes: 1 },
+      ],
+    },
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3119) {
+      for (const entry of a.extra.tIdRewardTimes) entry.rewardTimes = 2;
+      return ret({});
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3119, 3103],
+  );
+  assert.equal(sent.filter((item) => item.cmd === 3119).length, 1);
+});
+
+test('活动在两枚双倍任务之间关闭时不再发送第二枚 3119', async () => {
+  const a = dailyDouble({
+    atarget: [
+      { id: 260513001, state: 2 },
+      { id: 260513004, state: 2 },
+    ],
+    extra: {
+      tIdRewardTimes: [
+        { tId: 260513001, rewardTimes: 1 },
+        { tId: 260513004, rewardTimes: 1 },
+      ],
+    },
+  });
+  activities = [a];
+  respond = (cmd, data) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3119) {
+      assert.deepEqual(data, { aId: 38015425, tId: 260513001 });
+      a.extra.tIdRewardTimes[0].rewardTimes = 2; // 只确认首枚
+      a.endtime = now - 1; // 首枚发出后活动到点关闭
+      return ret({});
+    }
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3119, 3103],
+  );
+  assert.deepEqual(
+    sent.filter((item) => item.cmd === 3119).map((item) => item.data.tId),
+    [260513001],
+  );
+});
+
+test('未购买双倍权益（buyTimes=0）时不发 3103/3119', async () => {
+  activities = [dailyDouble({ buyTimes: 0 })];
+  respond = (cmd) => (cmd === 841 ? ret({ alist: structuredClone(activities) }) : ret({}));
+  assert.equal(await runRound(), 30 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+});
+
+test('3119 领前 3103 不可用时不发双倍请求', async () => {
+  activities = [dailyDouble()];
+  respond = (cmd) =>
+    cmd === 841
+      ? ret({ alist: structuredClone(activities) })
+      : cmd === 3103
+        ? ret(null, 500)
+        : ret({});
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103],
+  );
+});
+
+test('3119 业务拒绝按任务退避 15 分钟，退避中不重复发送', async () => {
+  const a = dailyDouble();
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 3119) return ret(null, 2001);
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 3119],
+  );
+  sent = [];
+  now += 21;
+  await runRound();
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+  sent = [];
+  now += 15 * 60;
+  await runRound();
+  assert.ok(sent.some((item) => item.cmd === 3119));
+});
+
+test('普通任务确认后同一轮继续领取已到账的双倍权益', async () => {
+  const a = dailyDouble({
+    atarget: [{ id: 260513001, state: 1 }],
+    extra: { tIdRewardTimes: [{ tId: 260513001, rewardTimes: 1 }] },
+  });
+  activities = [a];
+  respond = (cmd) => {
+    if (cmd === 841) return ret({ alist: structuredClone(activities) });
+    if (cmd === 842) a.atarget[0].state = 2;
+    if (cmd === 3119) a.extra.tIdRewardTimes[0].rewardTimes = 2;
+    if (cmd === 3103) return ret(structuredClone(a));
+    return ret({});
+  };
+  assert.equal(await runRound(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841, 3103, 842, 3103, 3103, 3119, 3103],
+  );
+});
+
 test('842 成功但重查无进展时按 20/40 秒退避，不连续重发同一任务', async () => {
   activities = [activity('101', { task: [{ id: 't1', state: 1 }] })];
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103],
+    [841, 3103, 842, 3103, 3103, 3103],
   );
   sent = [];
   now += 21;
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103],
+    [841, 3103, 842, 3103, 3103, 3103],
   );
   sent = [];
   now += 21;
@@ -1131,7 +1411,7 @@ test('842 回执未确认目标任务时不把其它任务减少误当本轮领�
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103],
+    [841, 3103, 842, 3103, 3103, 3103],
   );
   assert.deepEqual(sent.find((item) => item.cmd === 842).data, { aid: '101', tid: 't1' });
 });
@@ -1156,7 +1436,9 @@ test('842 业务拒绝退避 15 分钟且不阻断其它分支任务', async () 
     sent.map((item) => [item.cmd, item.cmd === 3103 ? item.data.id : item.data.aid]),
     [
       [841, undefined],
+      [3103, '101'],
       [842, '101'],
+      [3103, '102'],
       [842, '102'],
       [3103, '102'],
     ],
@@ -1199,7 +1481,7 @@ test('842 单任务业务拒绝只退避该任务，同活动其它任务继续�
   );
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 842, 3103],
+    [841, 3103, 842, 842, 3103],
   );
   sent = [];
   now += 21;
@@ -1214,7 +1496,7 @@ test('842 单任务业务拒绝只退避该任务，同活动其它任务继续�
   assert.ok(sent.some((item) => item.cmd === 842 && item.data.tid === 't1'));
 });
 
-test('842 无进展只退避目标任务，下一轮仍领取同活动其它任务', async () => {
+test('842 无进展只退避目标任务，本轮继续领取同活动其它任务', async () => {
   const a = activity('101', {
     task: [
       { id: 't1', state: 1 },
@@ -1228,22 +1510,27 @@ test('842 无进展只退避目标任务，下一轮仍领取同活动其它任�
     if (cmd === 3103) return ret(structuredClone(a));
     return ret({});
   };
-  assert.equal(await runRound(), 20 * 1000);
-  assert.deepEqual(
-    sent.filter((item) => item.cmd === 842).map((item) => item.data.tid),
-    ['t1'],
-  );
-  sent = [];
-  now += 1;
+  // t1 无进展不影响 t2；本轮拿到一次确认后立即复扫。
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.filter((item) => item.cmd === 842).map((item) => item.data.tid),
-    ['t2'],
+    ['t1', 't2'],
   );
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103],
+    [841, 3103, 842, 3103, 3103, 3103, 842, 3103],
   );
+  sent = [];
+  now += 1;
+  assert.equal(await runRound(), 20 * 1000);
+  assert.deepEqual(
+    sent.map((item) => item.cmd),
+    [841],
+  );
+  sent = [];
+  now += 21;
+  await runRound();
+  assert.ok(sent.some((item) => item.cmd === 842 && item.data.tid === 't1'));
 });
 
 test('842 CODE_NOT_SENT 不重查、不伪标完成且停止本轮后续活动', async () => {
@@ -1251,12 +1538,19 @@ test('842 CODE_NOT_SENT 不重查、不伪标完成且停止本轮后续活动',
     activity('101', { task: [{ id: 't1', state: 1 }] }),
     activity('102', { task: [{ id: 't2', state: 1 }] }),
   ];
-  respond = (cmd) =>
-    cmd === 841 ? ret({ alist: activities }) : cmd === 842 ? ret(null, CODE_NOT_SENT) : ret({});
+  respond = (cmd, data) => {
+    if (cmd === 841) return ret({ alist: activities });
+    if (cmd === 842) return ret(null, CODE_NOT_SENT);
+    if (cmd === 3103) {
+      const found = activities.find((item) => String(item.id) === String(data.id));
+      return ret(found ? structuredClone(found) : {});
+    }
+    return ret({});
+  };
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842],
+    [841, 3103, 842],
   );
 });
 
@@ -1285,34 +1579,41 @@ test('1777 聚合领取后的 3103 快照若任务已完成则不再重复发送
 });
 
 test('842 后 3103 活动 ID 错配时当前任务退避，下一轮不错领且不发专用奖励', async () => {
-  activities = [
-    activity('101', {
-      showUiType: 'activity_center_UI',
-      task: [
-        { id: 't1', state: 1 },
-        { id: 't2', state: 1 },
-      ],
-      extra: { 0: { rewarded: false } },
-    }),
-  ];
+  const a = activity('101', {
+    showUiType: 'activity_center_UI',
+    task: [
+      { id: 't1', state: 1 },
+      { id: 't2', state: 1 },
+    ],
+    extra: { 0: { rewarded: false } },
+  });
+  activities = [a];
+  let postFail = false;
   respond = (cmd) => {
     if (cmd === 841) return ret({ alist: activities });
-    if (cmd === 3103) return ret(activity('wrong'));
+    if (cmd === 842) {
+      postFail = true;
+      return ret({});
+    }
+    if (cmd === 3103) {
+      if (postFail) {
+        postFail = false;
+        return ret(activity('wrong'));
+      }
+      return ret(structuredClone(a));
+    }
     return ret({});
   };
   assert.equal(await runRound(), 20 * 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103],
+    [841, 3103, 842, 3103],
   );
   sent = [];
   now += 1;
   await runRound();
-  assert.deepEqual(
-    sent.map((item) => item.cmd),
-    [841, 842, 3103],
-  );
   assert.deepEqual(sent.find((item) => item.cmd === 842).data, { aid: '101', tid: 't2' });
+  assert.ok(!sent.some((item) => item.cmd === 3135));
 });
 
 test('通用任务确认后继续领取同一分支的专用全部奖励', async () => {
@@ -1332,7 +1633,7 @@ test('通用任务确认后继续领取同一分支的专用全部奖励', async
   assert.equal(await runRound(), 1000);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842, 3103, 3135, 3103],
+    [841, 3103, 842, 3103, 3135, 3103],
   );
 });
 
@@ -1355,12 +1656,13 @@ test('842 在飞时关闭再开启，旧轮回执不继续重查或领取下一�
       roundController = new AbortController();
       return ret({});
     }
+    if (cmd === 3103) return ret(structuredClone(activities[0]));
     return ret({});
   };
   assert.equal(await runRound(), 0);
   assert.deepEqual(
     sent.map((item) => item.cmd),
-    [841, 842],
+    [841, 3103, 842],
   );
 });
 

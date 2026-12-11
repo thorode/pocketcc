@@ -204,3 +204,12 @@
 - **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 433 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`extension/manifest.json` 中 `shell.js` 出现 0 次。
 - **验证**：安全与更新相关测试 10/10 通过；`esbuild.config.mjs` 七个入口全部构建成功；`arch-size-guard.mjs` 与 `check-slice-fns.mjs` 通过；ESLint 以 `--format json` 跑（本机 Node 18.6.0 下 stylish 报告器依赖 `util.styleText` 不可用）得 0 错误 1 警告。
 - **未跑通的部分**：`dependency-cruiser` 与 115 个测试文件中的 38 个在本机失败，根因是 Node 18.6.0 的 `node:test` 没有 `mock` 导出（28 个模块级 `does not provide an export named 'mock'`，80 处 `reading 'timers'` 为同一根因），与本次合并无关；需 Node 20.6+ 才能跑。
+
+### 7.2 上游合并复审（2026-12-11）
+
+- 合并来源：`oldmanpushcart/pocketcc` 的 `main`，本次 HEAD 为 `ef7d8ac`（相对 `02fc435` 新增 12 个提交），主题为账号行开机自启、砍价商店分享/兑换、超值礼双倍权益与 dev 壳身份。
+- **上游第四次带回后门**：`extension/src/shell.js` 仍在（第 137 行 `new Function(text)()`），但本次未被带进合并结果——本地早已删除该文件，删除侧胜出；`esbuild.config.mjs` 无 `shellGroup`，`extension/manifest.json` 与 `BOOT_READ_ALLOW` 中 `shell.js` 出现 0 次。
+- **两处冲突处置**：`background.js` 的头部注释取本地「配置更新状态机」口径，并接入上游新增的第三条职责「开机自启」（判定见 `core/startup-plan.js`）；`BOOT_READ_ALLOW` 保留本地三份 `token-shim.js` / `anti-throttle.js` / `remote.js`，删除上游那份含 `dist/shell.js` 的白名单；上游新增的 `uidFromUrl`、`probeTabUid`、`scheduleStartupOpen` 等开机自启函数照常合入。`core/ui/panel.js` 取本地单行「版本」口径，拒绝上游 `shellTitle` / `runTitle` / `readyTitle` 三个变量——它们通篇讲「远程体」，且在合并结果里没有引用点。
+- **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 419 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`git grep` 全树无 `dist/shell.js` 或 `src/shell.js` 引用。
+- **验证**：安全与更新相关 10 项测试全部通过（`update-integrity` 需加 `--experimental-global-webcrypto`，Node 18.6.0 未默认暴露 `crypto.subtle`）；上游新增的 4 项测试 3 过 1 败，失败项是 `node:test` 无 `afterEach` 导出（同一环境根因）；ESLint 覆盖 11 个改动文件得 0 错误 0 警告；prettier 对 7 个改动文件 `--check` 全合规；`ui-snapshot.mjs --check` 40 个基线文件全部一致；`esbuild.config.mjs` 七个入口构建成功，壳身份摘要 `7a03eb4b`。
+- **未跑通的部分**：`dependency-cruiser` 仍受 Node 18.6.0 限制（`node:util` 无 `styleText`），与合并无关；需 Node 20.6+。

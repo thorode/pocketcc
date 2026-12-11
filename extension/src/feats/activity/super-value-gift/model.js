@@ -24,10 +24,14 @@ import {
   CMD_PIN_BALL_GET_ALL_LOOP_REWARD,
   CMD_RICH_MAN_GET_ALL_LOOP_REWARD,
   CMD_TEAM_EXPEDITION_GET_ALL_LOOP_REWARD,
+  DOUBLE_CLAIM_DAILY_UI_TYPES,
+  DOUBLE_REWARD_DONE,
+  DOUBLE_REWARD_PENDING,
   LION_FIGHT_UI_TYPE,
   MAKESHIFT_BAG_UI_TYPE,
   PIN_BALL_UI_TYPE,
   RICH_MAN_UI_TYPE,
+  TASK_STATE_CLAIMED,
   TASK_STATE_FINISHED,
   TEAM_EXPEDITION_UI_TYPE,
 } from './constants.js';
@@ -237,6 +241,83 @@ export function claimableGenericTaskTargets(activity) {
  */
 export function claimableGenericTaskIds(activity) {
   return claimableGenericTaskTargets(activity).map(String);
+}
+
+/**
+ * 日任务当前可消费的双倍权益任务 ID（3119）。
+ * 只认客户端同族展示状态，任一字段缺失/畸形即 fail-closed：
+ *   showUiType 命中 DOUBLE_CLAIM_DAILY_UI_TYPES；
+ *   type_para1 存在（客户端用它定位付费兑换配置，双倍权益由该付费项解锁）；
+ *   buyTimes 为合法非负整数且 >0（已获权益；负数/缺省表示未解锁或待 3103 刷新）；
+ *   atarget 中该任务 state=2（普通奖励已领）；
+ *   extra.tIdRewardTimes 中同 tId 的 rewardTimes=1（未双倍；2 表示已领）。
+ * 这里只消费已到账权益，不生成任何购买/兑换请求。
+ * @param {object} activity 841/3103 活动快照
+ * @returns {Array<string|number>} 可双倍领取的原始任务 ID，按 atarget 顺序去重
+ */
+export function claimableDoubleTaskTargets(activity) {
+  if (!activity || !DOUBLE_CLAIM_DAILY_UI_TYPES.has(activity.showUiType)) return [];
+  if (!isValidId(activity.id)) return [];
+  const payCfg = activity.type_para1;
+  if (typeof payCfg === 'number') {
+    if (!Number.isSafeInteger(payCfg) || payCfg <= 0) return [];
+  } else if (typeof payCfg !== 'string' || payCfg.trim() === '') {
+    return [];
+  }
+  const buyTimes = finiteCount(activity.buyTimes);
+  if (!Number.isFinite(buyTimes) || buyTimes <= 0) return [];
+  const rewardTimes = extraObject(activity).tIdRewardTimes;
+  if (!Array.isArray(rewardTimes)) return [];
+  const tasks = activity.atarget;
+  if (!Array.isArray(tasks)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const task of tasks) {
+    if (!task || !isValidId(task.id)) continue;
+    const key = String(task.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (finiteCount(task.state) !== TASK_STATE_CLAIMED) continue;
+    const entry = rewardTimes.find(function (item) {
+      return item && typeof item === 'object' && !Array.isArray(item) && String(item.tId) === key;
+    });
+    if (!entry || finiteCount(entry.rewardTimes) !== DOUBLE_REWARD_PENDING) continue;
+    out.push(task.id);
+  }
+  return out;
+}
+
+/**
+ * 3119 成功后，该任务的双倍状态是否已由权威快照确认。
+ * 客户端以 rewardTimes===2 隐藏双倍按钮，这里沿用同一终态。
+ * @param {object} activity 841/3103 活动快照
+ * @param {string|number} tid 任务 ID
+ * @returns {boolean}
+ */
+export function isDoubleTaskClaimed(activity, tid) {
+  const key = String(tid);
+  const rewardTimes = extraObject(activity).tIdRewardTimes;
+  if (!Array.isArray(rewardTimes)) return false;
+  const entry = rewardTimes.find(function (item) {
+    return item && typeof item === 'object' && !Array.isArray(item) && String(item.tId) === key;
+  });
+  return !!entry && finiteCount(entry.rewardTimes) === DOUBLE_REWARD_DONE;
+}
+
+/**
+ * 842 回执是否已确认目标任务领完。公开客户端回执含 {aid,tid,state}：
+ * aid/tid 与请求一致且 state=2 即可作为单任务权威确认，省掉逐任务 3103。
+ * 字段类型不符或 id 不匹配时返回 false，调用方退回 3103 复核。
+ * @param {*} data 842 回执 data
+ * @param {string|number} aid 活动 ID
+ * @param {string|number} tid 任务 ID
+ * @returns {boolean}
+ */
+export function isTaskClaimedAck(data, aid, tid) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (!isValidId(data.aid) || !isValidId(data.tid)) return false;
+  if (String(data.aid) !== String(aid) || String(data.tid) !== String(tid)) return false;
+  return finiteCount(data.state) === TASK_STATE_CLAIMED;
 }
 
 /**
