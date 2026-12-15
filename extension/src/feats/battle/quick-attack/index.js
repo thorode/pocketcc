@@ -82,7 +82,8 @@
  *   A 预切出征皮（重算器吃到高上限）→ B 902 出征 → C 受理立即切回主战皮（部队带着主战 buff 到达）
  *   → D 开始返程按面板「待机皮肤」归位（比到家早 6–15s）；协议、RT 实测与全部取舍见同目录 skin-swap.js 头注释（报文实证）。
  * 三连只有波1 是满编有效战力（走 A→D 并入在途账本），波2/波3 的 minimal 陪次数不切皮；
- * 未启用/未选皮/两皮相同/皮未拥有 → 整条链短路（一个 855 也不发），行为与开关不存在时逐字节一致。
+ * 未启用/未选皮/两皮相同/皮未拥有/当前穿默认城皮（skinId 0，1 格藏城）→ 整条链短路（一个 855 也不发），
+ * 行为与开关不存在时逐字节一致。
  * 节奏（报文实证 dashcam 20261126T025211 / 031109 / 034023 / 035440-城皮切换）：服务器把 855 换皮也计入 902 那条
  * `march_time_control_info001`（“操作过快”）全局节奏，且是**一条全局时钟**：距上一发被受理的 855 ≤1.863s 的 902 全拒、
  * ≥2.012s 的全过（15 样本零重叠）。反向：855→855 实测 2.05s / 4.16s 均 ret=0（四场 21 发零被拒），
@@ -2017,7 +2018,8 @@ async function attackFlow(spec, target, planList, branch, comp) {
     if (!(await waitMarchRhythm(spec.key, i + 1))) return;
 
     var plan = new Battle().plan();
-    if (step.kind === 'preset') plan.preset(step.index).adjust().autoFill({ allowThor: !!cfg.refillThor });
+    if (step.kind === 'preset')
+      plan.preset(step.index).adjust().autoFill({ allowThor: !!cfg.refillThor });
     else plan.minimal();
     var marchData = plan.build();
 
@@ -2435,7 +2437,8 @@ const SKIN_SWAP_FIELDS = [
     section: '城皮切换',
     text:
       '每次出征前自动换上「出征皮肤」多带兵，部队一出发就马上换回「主战皮肤」，加成按主战皮肤算。' +
-      '两张都挑好才会换：任一张留「未选择」、或两张挑成同一个，就一张也不换。',
+      '两张都挑好才会换：任一张留「未选择」、或两张挑成同一个，就一张也不换。' +
+      '当前穿的是默认城皮（1 格小城）时也不换：保留藏城用的小城，不会自动换成大城皮。',
   },
   {
     key: 'swapSkinMarch',

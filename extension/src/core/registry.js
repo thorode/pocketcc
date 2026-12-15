@@ -20,6 +20,7 @@ import { netApi } from './net.js';
 import { eventApi } from './event.js';
 import { netCollectApi } from './net-collect.js';
 import { logCollectApi } from './log-collect.js';
+import { portFromUrl } from './dashcam-endpoint.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=REGISTRY） */
 const log = createLog('REGISTRY');
@@ -95,13 +96,25 @@ const INTERNAL_FEATURES = [
     label: '报文录制',
     storageKey: 'pocketcc.netRecord.config',
     internal: true,
-    defaults: { enabled: false, ingestUrl: 'http://127.0.0.1:7391/ingest', flushSec: 2, note: '' },
+    version: 2,
+    // v1 存的是完整 ingestUrl；v2 只存端口（主机固定 127.0.0.1）。旧自定义 loopback 端口搬过来，外部 URL 丢弃。
+    migrate: (cfg, from) => {
+      if (from < 2 && typeof cfg.ingestUrl === 'string') {
+        const p = portFromUrl(cfg.ingestUrl);
+        if (p != null) cfg.port = p;
+      }
+      return cfg;
+    },
+    defaults: { enabled: false, port: 7391, flushSec: 2, note: '' },
     fields: [
       {
-        key: 'ingestUrl',
-        type: 'string',
-        label: '转发地址',
-        placeholder: 'http://127.0.0.1:7391/ingest',
+        key: 'port',
+        type: 'number',
+        label: '本机端口',
+        placeholder: '7391（仅 127.0.0.1）',
+        min: 1,
+        max: 65535,
+        step: 1,
       },
       { key: 'flushSec', type: 'number', label: '落盘间隔(秒)', min: 1, step: 1 },
       { key: 'note', type: 'string', label: '本次标签', placeholder: '如：芯片祝福STEP2（可空）' },
@@ -122,13 +135,24 @@ const INTERNAL_FEATURES = [
     label: '日志上送',
     storageKey: 'pocketcc.logRecord.config',
     internal: true,
-    defaults: { enabled: false, logUrl: 'http://127.0.0.1:7391/log', flushSec: 5, minLvl: 'info' },
+    version: 2,
+    migrate: (cfg, from) => {
+      if (from < 2 && typeof cfg.logUrl === 'string') {
+        const p = portFromUrl(cfg.logUrl);
+        if (p != null) cfg.port = p;
+      }
+      return cfg;
+    },
+    defaults: { enabled: false, port: 7391, flushSec: 5, minLvl: 'info' },
     fields: [
       {
-        key: 'logUrl',
-        type: 'string',
-        label: '日志端点',
-        placeholder: 'http://127.0.0.1:7391/log',
+        key: 'port',
+        type: 'number',
+        label: '本机端口',
+        placeholder: '7391（仅 127.0.0.1）',
+        min: 1,
+        max: 65535,
+        step: 1,
       },
       { key: 'flushSec', type: 'number', label: '上送间隔(秒)', min: 1, step: 1 },
       {

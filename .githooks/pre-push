@@ -1,0 +1,5 @@
+#!/bin/sh
+# 本地 CI：推送前跑全量闸门（lint / format / arch / test / ui snapshot / build）。
+# 绕过：git push --no-verify（不建议，推送前请先 npm run verify 并修绿）。
+cd "$(git rev-parse --show-toplevel)" || exit 1
+exec node scripts/ci/run.mjs --stage=full

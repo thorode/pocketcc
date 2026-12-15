@@ -10,6 +10,7 @@
 
 - [定位](#定位)
 - [架构与注入时序](#架构与注入时序)
+- [游戏资源缓存](#游戏资源缓存)
 - [目录结构](#目录结构)
 - [构建与运行](#构建与运行)
 - [长按桌面图标（App Shortcuts）](#长按桌面图标app-shortcuts)
@@ -48,6 +49,21 @@ MainActivity（WebView）
 2. **不伪造 `chrome`**：shim 只监听 `postMessage`，不定义 `chrome.*`；
 3. `extension/src/page-boot.js` 的四级兜底在 App 内**不需要**——`evaluateJavascript` 不受页面 CSP 约束，也不存在 MAIN/ISOLATED 世界之分。
 
+## 游戏资源缓存
+
+WebView 下载过的**哈希命名**静态资源（Cocos 产物里的 `index.d9c92.js` / `config.a51c0.json` /
+`cocos2d-js-min.276a5.js` 这种，URL 随内容变）会落到 `filesDir/pcc/webcache`，
+二次冷启动直接读本地、不再走网络。
+
+- 范围：仅同源（`warh5.rivergame.net`）、`/webgame/` 下、静态后缀、**内容寻址**的 GET；入口 HTML（`?t=` 时间桶）、接口、Range 媒体一律交还 WebView。
+- 落盘位置选 `filesDir` 而非 `cacheDir`：系统清缓存与空间回收不会带走它，这是相对 Chromium 自带 HTTP 缓存的主要增益。
+- 布局：URL 的 sha256 前两位分片，`<sha>.bin` + `<sha>.meta`（Content-Type / 长度 / ETag），写入用 tmp + rename 原子落盘。
+- 观测：每页 `onPageFinished` 后 4 秒打一条 `PccPerf` 汇总（`webcache:hit=…:miss=…:fail=…:new=…MB:cand=…`），`adb logcat -s PccPerf` 对比开/关。
+- 第二阶段候选观测：同源静态但非内容寻址（`isImmutable=false`）而被透传的 URL 会去重后逐条打 `webcache:cand:<path?query>`（每进程上限 200 条），`cand` 为去重数——用于真机评估「无哈希资源条件再验证」是否值得落地（见 ADR-0002 第二阶段；主城实测候选仅 1 个，暂缓实现）。
+- 开关：`SharedPreferences("pcc_webcache").enabled = false`，下次启动生效（排障兜底）。
+- 容量：单文件上限 64MB，目录总量上限 512MB；超限按最久未修改淘汰到 80%（版本迭代产生的旧哈希不会无限堆积）。
+- 边界：首次启动仍要下载；不带哈希的资源本期不缓存（条件再验证设计见 `docs/adr/0002-webview-resource-cache.md`）；命中统计与清理 UI 尚未做。
+
 ## 目录结构
 
 ```
@@ -63,6 +79,8 @@ mobile/
       ├─ java/com/pocketcc/mobile/
       │  ├─ PccApp.kt          Application 入口 + WebView 预热池（60s 无人领取回收）
       │  ├─ PccPerf.kt         启动链路埋点（TAG PccPerf）+ 渲染进程恢复限流
+      │  ├─ PccCachePolicy.kt WebView 资源缓存准入判据：同源 + 静态后缀 + 内容寻址（纯 JVM，单测覆盖）
+      │  ├─ PccWebCache.kt    shouldInterceptRequest 本地缓存（filesDir，sha256 分片 + JSON 旁文件）
       │  ├─ MainActivity.kt   WebView 宿主、注入时序、断网/渲染崩溃恢复、外链分 流、快捷方式动作
       │  ├─ PccWebChromeClient.kt  原生对话框 + 文件选择（confirm/alert/prompt、<input type=file>）
       │  ├─ PccBridge.kt      window.__pccNative（getAsset / appendRecord / getVersion / saveTextFile / toast / httpGet）
@@ -100,7 +118,7 @@ npm run apk:release               # 默认 release variant + release 通道；�
 npm run build                     # dev 通道
 node scripts/build.mjs --channel=snapshot   # 启用远程升级（零密钥：验签公钥已内置，见下）
 
-# Android 单元测试（纯 JVM；凭证解析 + APK 清单/判据）：
+# Android 单元测试（纯 JVM；凭证解析 + APK 清单/判据 + 资源缓存判据）：
 cd android && gradle testDebugUnitTest
 
 # 手工出包（等价于 build-apk 的 ②③ 两步）：

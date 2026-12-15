@@ -33,6 +33,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactJsonText } from '../extension/src/core/redact.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -524,7 +525,8 @@ function ingest(headers, ndjson) {
   const startHdr = Number(headers['x-start']);
   const start = Number.isFinite(startHdr) && startHdr > 0 ? startHdr : Date.now();
 
-  const text = String(ndjson || '').trim();
+  // 落盘前统一脱敏：兼容尚未升级、自身不带脱敏的旧扩展版本。
+  const text = redactJsonText(String(ndjson || '')).trim();
   const parsed = [];
   let firstTs = 0;
   for (const line of text ? text.split('\n') : []) {
@@ -622,7 +624,7 @@ function sanitizeNote(raw) {
 function ingestLog(headers, ndjson) {
   const uid = sanitize(headers['x-uid'], 60) || 'anon';
   const dir = path.join(OUT, LOG_SUB, uid);
-  const text = String(ndjson || '').trim();
+  const text = redactJsonText(String(ndjson || '')).trim();
   if (!text) return;
   fs.mkdirSync(dir, { recursive: true }); // 有有效批才建目录，空 POST 不留空壳
   // 先按天键分组再写：归段必须按行内 ts 而非到达时刻，

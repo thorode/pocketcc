@@ -44,6 +44,8 @@ function facts(over = {}) {
     },
     sausageHave: 0,
     shopLedgerEntry: null,
+    captainDone: false,
+    mateUntil: 0,
     ...over,
   };
 }
@@ -56,7 +58,7 @@ test('enter 172 野怪：固定驻留 driveStayMonsterMs，不重路由', () => 
   assert.equal(p.workDeadline, 0);
 });
 
-test('enter 173 井：empty 档无驻留地板（workUntil=0），拿不空受天花板 driveWorkMaxMs 兜底', () => {
+test('enter 173 井：empty 档无驻留地板（workUntil=0），未等到队长领完信号受天花板 driveWorkMaxMs 兜底', () => {
   const f = facts();
   const p = enter(C.PAB_RESOURCE, f);
   assert.equal(p.workMode, 'empty');
@@ -64,7 +66,7 @@ test('enter 173 井：empty 档无驻留地板（workUntil=0），拿不空受�
   assert.equal(p.workDeadline, f.now + 45000);
 });
 
-test('enter 163 掉落箱：empty 档无动态地板（workUntil=0），同样带天花板', () => {
+test('enter 163 掉落箱：与井共用队员窗口语义（workUntil=0，同样带天花板）', () => {
   const f = facts();
   const p = enter(C.PAB_DROP, f);
   assert.equal(p.workMode, 'empty');
@@ -112,30 +114,57 @@ test('enter 其余点型（176 平台）：driveWorkDwellMs 固定驻留', () =>
   assert.equal(p.workUntil, 100000 + 8000);
 });
 
-test('tick empty：isEmpty 当拍即走（无 settle 结算窗/无驻留地板，判空两路皆服务器结算后权威态）', () => {
-  const f = facts({ isEmpty: true });
+test('tick empty：真空（全员领空）当拍即走，无视窗口/天花板', () => {
+  const f = facts({ isEmpty: true, captainDone: true, mateUntil: 999999 });
   const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
   const r = tick(C.PAB_RESOURCE, s, f);
-  assert.equal(r.leave, true, '拿空当拍即走');
+  assert.equal(r.leave, true, '井/箱被领空当拍即走');
   assert.equal(r.sleep, 0);
-  assert.equal(r.patch, undefined, '不再带 workEmptyAt 补丁');
-  // 旧地板料源（workUntil 动态驻留）不再拦路：即使 workUntil 未到也当拍走
+  assert.equal(r.log, undefined, '真空离点不落日志');
+  // 旧料源不再拦路：即使 workUntil 未到也当拍走
   const r2 = tick(C.PAB_RESOURCE, { ...s, workUntil: 107000 }, f);
   assert.equal(r2.leave, true);
   assert.equal(r2.sleep, 0);
 });
 
-test('tick empty：未判空 → 分段轮询；到天花板强制离点（empty_ceiling 日志）', () => {
+test('tick empty：队长未领完 → 分段轮询；到天花板强制离点（res_ceiling 日志）', () => {
   const f = facts({ isEmpty: false });
   const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
   const r1 = tick(C.PAB_RESOURCE, s, f);
   assert.equal(r1.leave, false);
-  assert.equal(r1.sleep, 1000); // min(driveScanMs, 45000)
-  assert.equal(r1.patch, undefined);
+  assert.equal(r1.sleep, 1000); // min(driveScanMs, 剩余)
+  assert.equal(r1.log, undefined);
   const r2 = tick(C.PAB_RESOURCE, s, { ...f, now: 145000 });
   assert.equal(r2.leave, true);
-  assert.match(r2.log.tpl, /reason=empty_ceiling/);
+  assert.match(r2.log.tpl, /reason=res_ceiling/);
   assert.deepEqual(r2.log.args, ['10,20']);
+});
+
+test('tick empty：队长领完 → 队员窗口分段轮询，窗口到期离点；窗口 0 当拍即走', () => {
+  const f = facts({ isEmpty: false, captainDone: true, mateUntil: 105000 });
+  const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
+  const r1 = tick(C.PAB_RESOURCE, s, f);
+  assert.equal(r1.leave, false);
+  assert.equal(r1.sleep, 1000); // min(driveScanMs, 5000)
+  const r2 = tick(C.PAB_RESOURCE, s, { ...f, now: 105000 });
+  assert.equal(r2.leave, true);
+  assert.match(r2.log.tpl, /reason=mate_window_done/);
+  // 0 秒窗口（领完即走）：mateUntil=0 视为窗口已结束
+  const r3 = tick(C.PAB_RESOURCE, s, {
+    ...f,
+    captainDone: true,
+    mateUntil: 0,
+  });
+  assert.equal(r3.leave, true);
+  assert.match(r3.log.tpl, /reason=mate_window_done/);
+});
+
+test('tick empty：队员窗口内跨过兜底天花板 → 仍按天花板离点', () => {
+  const f = facts({ isEmpty: false, captainDone: true, mateUntil: 160000 });
+  const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
+  const r = tick(C.PAB_RESOURCE, s, { ...f, now: 145000 });
+  assert.equal(r.leave, true);
+  assert.match(r.log.tpl, /reason=res_ceiling/);
 });
 
 test('tick BOSS：拍宠让路不赶车；bossLeaveWhy/no-window 两条提前离点', () => {

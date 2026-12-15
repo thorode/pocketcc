@@ -389,12 +389,18 @@ function hlEl(hkey, idx, part, props = {}) {
 }
 const hlEv = (sel) => huntlistType.events.find((e) => e.sel === sel);
 
-test('huntlist events 声明：三路 change（chk/sel/n）', () => {
-  assert.equal(huntlistType.events.length, 3);
-  assert.ok(huntlistType.events.every((e) => e.on === 'change'));
-  assert.equal(hlEv('.pc-hlchk').sel, '.pc-hlchk');
-  assert.equal(hlEv('.pc-hlsel').sel, '.pc-hlsel');
-  assert.equal(hlEv('.pc-hln').sel, '.pc-hln');
+test('huntlist events 声明：三路 change（chk/sel/n）+ 两路 click（lvbtn/lvact）', () => {
+  assert.equal(huntlistType.events.length, 5);
+  const changes = huntlistType.events.filter((e) => e.on === 'change');
+  assert.deepEqual(
+    changes.map((e) => e.sel),
+    ['.pc-hlchk', '.pc-hlsel', '.pc-hln'],
+  );
+  const clicks = huntlistType.events.filter((e) => e.on === 'click');
+  assert.deepEqual(
+    clicks.map((e) => e.sel),
+    ['.pc-lvbtn', '[data-lvact]'],
+  );
 });
 
 test('huntlist catalog 对齐：乱序保留已存值 / 补缺行 / 剔已删行', () => {
@@ -1363,6 +1369,14 @@ test('number change：钳制到 min + 回写控件值 + commit', () => {
   assert.equal(ctx.c.n, 5);
   assert.equal(input.value, 5);
   assert.equal(calls.commit, 1);
+});
+
+test('number change：钳制到 max（端口等有上限字段）', () => {
+  const input = { value: '70000' };
+  const { ctx } = numCtx({ key: 'n', min: 1, max: 65535 }, { n: 7391 });
+  numEv().run({ target: input }, ctx);
+  assert.equal(ctx.c.n, 65535);
+  assert.equal(input.value, 65535);
 });
 
 test('number change：非法值回落 defaults', () => {

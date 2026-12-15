@@ -94,6 +94,74 @@ export function makeParts(ctx, data, ui, shell) {
     );
 
   // ── 机甲 ──────────────────────────────────────────────
+  // 重装母舰 vs 现役机甲拆分：合计=trace:MECHA（服务端 MECHA 总账）；母舰=effectBuffs 兵种对位组之前的
+  // 独立 Mecha 段；现役=合计−母舰；现役明细再拆 芯片 / 技能 / 内芯本体（余量），逐值可回 raw 核对。
+  const mshipSplit = (side) => {
+    const agg = new Map(); // buff_id -> {row, sum, mother, chip, skill}
+    const ent = (bid) => {
+      let o = agg.get(bid);
+      if (!o) {
+        o = { row: null, sum: 0, mother: 0, chip: 0, skill: 0 };
+        agg.set(bid, o);
+      }
+      return o;
+    };
+    for (const r of effRows[side] || []) {
+      const bid = r.buff_id;
+      if (bid == null) continue;
+      const v = r.raw_value || 0;
+      if (r.source_view === 'trace:MECHA') {
+        const o = ent(bid);
+        o.row = r;
+        o.sum += v;
+      } else if (r.source_view === 'mecha_mothership') {
+        const o = ent(bid);
+        if (!o.row) o.row = r;
+        o.mother += v;
+      } else if (r.source_view === 'mecha_chip') ent(bid).chip += v;
+      else if (r.source_view === 'mecha_skill') ent(bid).skill += v;
+    }
+    const rows = [...agg.values()]
+      .filter((o) => o.row && o.row.name && cjk(o.row.name))
+      .map((o) => {
+        const total = o.sum || o.mother;
+        const own = total - o.mother;
+        return { ...o, total, own, base: own - o.chip - o.skill };
+      })
+      .sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+    const active = Number(sides[side]?.has_effect_mecha) === 1;
+    const hasMother = rows.some((o) => o.mother);
+    const fmtV = (o, v) => (o.row.value_type === 10000 ? (v / 100).toFixed(2) + '%' : String(Math.round(v)));
+    const status = `<div class="mic"><span class="hlbl">状态</span><span class="chips"><span class="chip${active ? ' sk' : ''}">${active ? '已激活' : '未激活'}</span></span></div>`;
+    if (!rows.length) return `<div class="mi"><div class="mihd">重装母舰</div>${status}</div>`;
+    const mainTr = rows
+      .map(
+        (o) =>
+          `<tr><td class="an">${esc(shortFor(o.row.name))}</td><td>${fmtV(o, o.mother)}</td><td>${fmtV(o, o.own)}</td><td><b>${fmtV(o, o.total)}</b></td></tr>`,
+      )
+      .join('');
+    const detailTr = rows
+      .map(
+        (o) =>
+          `<tr><td class="an">${esc(shortFor(o.row.name))}</td><td>${fmtV(o, o.chip)}</td><td>${fmtV(o, o.skill)}</td><td>${fmtV(o, o.base)}</td></tr>`,
+      )
+      .join('');
+    return (
+      `<div class="mi"><div class="mihd">重装母舰</div>${status}` +
+      `<div class="mic mic-chip"><span class="hlbl">属性拆分</span><div class="micbody">` +
+      (active
+        ? `<table class="mat"><thead><tr><th class="an">属性</th><th>重装母舰</th><th>现役机甲</th><th>合计</th></tr></thead><tbody>${mainTr}</tbody></table>` +
+          (hasMother ? '' : '<div class="mut">已激活 · 本场未检测到母舰芯片增益</div>') +
+          fold(
+            '展开 · 现役机甲明细（芯片 / 技能 / 内芯本体）',
+            `<table class="mat"><thead><tr><th class="an">属性</th><th>芯片</th><th>技能</th><th>内芯本体</th></tr></thead><tbody>${detailTr}</tbody></table>`,
+          )
+        : `<div class="mut">未激活（战报 hasEffectMecha=0），机甲属性全部来自现役机甲</div>`) +
+      `</div></div>` +
+      `<div class="note">拆分口径：<b>合计</b>=服务端 MECHA 总账(trace:MECHA)；<b>重装母舰</b>=effectBuffs 中兵种对位组之前、Mecha 语义的独立段（仅 hasEffectMecha=1 时存在，跨战报逐值稳定）；<b>现役机甲</b>=合计−重装母舰。母舰部件/等级/技能战报不携带，不在本表推断。</div>` +
+      `</div>`
+    );
+  };
   const mechaDetail = (side) => {
     const list = mechaList(side);
     return (
@@ -123,7 +191,7 @@ export function makeParts(ctx, data, ui, shell) {
           return `<div class="mi"><div class="mihd">${esc(mechaName(m.mechaId))}</div><div class="mic"><span class="hlbl">部件</span><span class="chips">${parts || '—'}</span></div><div class="mic"><span class="hlbl">技能</span><span class="chips">${skills || '—'}</span></div><div class="mic mic-chip"><span class="hlbl">芯片</span>${chipTbl}</div></div>`;
         })
         .join('') || '<div class="mut">无机甲</div>'
-    );
+    ) + mshipSplit(side);
   };
 
   // ── 兵种装备 / 装备强化 / 元素 / 异能兽 逐件 ──────────────────

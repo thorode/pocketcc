@@ -40,7 +40,7 @@
  *     空投不会超时消失（实例存活约 7 个月仍可领，「服务器自动结算」被证伪）。
  *   收取兜底走 UserData.Buildings 权威快照（游戏登录全量 + 10101/10109 合并 + 10107/10117 删除维护，HomeMap.InitBuildings 的同一数据源）：
  *     seedFromBuildings() 扫描 BuildingId==9001001 的实例 id（airDropDomain.airDropInstances）灌入待收队，
- *     run() 开机 / HomeMapLoadFinish（回主城）/ 10109 快照推送三路触发，每拍头部再兜底扫一次；collected 按 id 去重，同实例不重复收。
+ *     run() 开机 / HomeMapLoadFinish（回主城）/ 10109 快照推送三路触发，每拍头部再兜底扫一次，4168 领取成功后即时重扫刷新当前状态；collected 按 id 去重，同实例不重复收。
  *   发 4170 前先查 CD_SKILL_INFO(4169) 拿服务器权威次数/冷却：可用次数 available = min(cnt + 自 start 起按 cd 分钟累计的整数枚, max)（复刻
  *     PlayerSkillController.getSkillUseEnableNum）。available>0 才发 4170；available<=0（冷却中/无次数）**直接睡到下一枚恢复点、不发**，
  *     从源头杜绝服务器回 code=3（「技能未就绪」拒绝）；不再靠盲发试错。
@@ -48,6 +48,8 @@
  * 直发不回写 → 本地内存镜像：脚本发 4170/4168 不经游戏回调，不更新游戏侧技能态（游戏自身靠 10101/10107 push 维护 HomeMap 占用，
  *   我们 hook 在原生 onMessage 之后，故 HomeMap 空地判定与真实占用一致）。对策：已收 targetId 记入 collected 内存表，
  *   同实例不重复收（每次空投新实例 id，天然不冲突）；连续被拒 rejectStreak 退避。
+ *   游戏侧技能态补偿：每次 4168 领取成功后调原生 PlayerSkillController.getInstance().requestSkillData()（airDropDomain.refreshSkillState），
+ *   由游戏自己发 4169 回写 _cdSkillInfo 并 emit PlayerSkillUpdate —— 否则玩家再点秘密武器会拿过期次数发包，被服务器回「param error」。
  *
  * 调度（A 族 createCycle，触发合并 + 单飞闸门 + 绝不停摆收口 cycle；每拍先 4169 查就绪态再决定发不发 4170）：
  *   - 冷却中/无次数（available<=0）：不发 4170，睡到 nextMs 下一枚恢复点 + 缓冲（无有效恢复点则 PROBE 盲探）；
@@ -268,7 +270,8 @@ async function collectOne(targetId) {
 }
 
 /**
- * 清扫待收队列：逐个 4168 收取，成功/判定消失即出队并记 collected，在途留队待下次唤醒。永不 reject。
+ * 清扫待收队列：逐个 4168 收取，成功/判定消失即出队并记 collected，在途留队待下次唤醒；
+ * 每次领取成功后重扫权威 Buildings 快照刷新当前状态（新落地空投同拍续收）。永不 reject。
  * @returns {Promise<void>}
  */
 async function collectPending() {
@@ -295,6 +298,8 @@ async function collectPending() {
             .join(', ')
         : '无物品';
       log.info('air drop collected. target=%s; reward=%s', d.id, desc);
+      seedFromBuildings(); // 领取后刷新当前状态：重扫权威 Buildings 快照，待收队同步领取后的地面实况
+      airDropDomain.refreshSkillState(); // 直发 4168 不经游戏回调，补一次原生 4169 刷新游戏侧技能态（止住「param error」陈旧次数）
       bus.emit(EVT.UI_REFRESH);
     } else if (r.code === CODE_NOT_SENT) {
       i++; // 在途/超时：留队，下次唤醒或重试拍再收
@@ -433,6 +438,7 @@ async function cycleRun() {
         dropLedger.bump('drop');
         bus.emit(EVT.UI_REFRESH);
         log.info('air drop used. spot=(%s);remaining=%d.', lastSpot, use.cnt);
+        airDropDomain.refreshSkillState(); // 直发 4170 不回写：补一次原生 4169，游戏侧红点/次数跟上，防「param error」
         await sleep(DROP_SETTLE_MS, ctxRef && ctxRef.signal);
         await collectPending();
         if (use.cnt <= 0) {

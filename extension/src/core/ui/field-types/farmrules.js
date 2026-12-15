@@ -74,7 +74,7 @@ function farmFamilySummary(families, options) {
 /**
  * 下田规则字段（type:'farmrules'，自动下田）内层 HTML：标题行（含右上＋）+ 若干「队伍行」。
  * **一行 = 一支队伍去匹配资源**，行内固定五段（左→右，单行连排）：
- *   预设编队▾(战斗1~8/采集1~8，定宽下拉、整表互斥) + 资源类型▾多选 + 资源种类▾多选 + 技能勾选 + × 删除（右对齐）。
+ *   预设编队▾(战斗1~8/采集9~16，定宽下拉、整表互斥) + 资源类型▾多选 + 资源种类▾多选 + 技能勾选 + × 删除（右对齐）。
  * 五段能挤进一行靠**摘要单字缩略语 + 「-」分隔**（金-油-田-雷 / 遗-机-普，见 farmKindSummary / farmFamilySummary）：
  * 展开后的选项列表仍写全名（战斗5、金矿、遗迹(6级)…），摘要只承担“认得出”的职责。
  * 宽度口径：预设与种类下拉按视口比例定宽（clamp）、两个多选等分余宽（宽度不随摘要长短伸缩），整行填满不露空；
@@ -165,7 +165,7 @@ function farmRulesInnerHTML(list, fd) {
         `<div class="pc-frrow" data-idx="${i}">` +
         `<div class="pc-frbox">` +
         `<div class="pc-frline">` +
-        `<select class="pc-frsel" data-part="preset" title="预设编队（战斗1~8 / 采集1~8；整表内不可重复）">${optsHTML(
+        `<select class="pc-frsel" data-part="preset" title="预设编队（战斗1~8 / 采集9~16；整表内不可重复）">${optsHTML(
           fd.presetOptions,
           preset,
           usedPresets,

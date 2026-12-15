@@ -91,8 +91,9 @@ function insertSide(db, reportId, sideKey, s) {
   db.prepare(
     `INSERT INTO sides (
     report_id, side, uid, march_id, career, al_tag, fight_team_id,
-    total, survival, dead, wounded, element_levels, buffs, mechas, isolated, stamp)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    total, survival, dead, wounded, element_levels, buffs, mechas, isolated, stamp,
+    has_effect_mecha)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     reportId,
     sideKey,
@@ -114,6 +115,7 @@ function insertSide(db, reportId, sideKey, s) {
     toJson({ mechas: s.mechas ?? null, mechas2: s.mechas2 ?? null }),
     toInt(s.isolated),
     toInt(s.stamp),
+    toInt(s.hasEffectMecha),
   );
 
   // players (each side hosts N players)

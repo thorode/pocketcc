@@ -159,3 +159,27 @@ test('verifyIntegrity：摘要大小写不敏感（清单里写大写也应通�
   );
   assert.equal(ok.ok, true);
 });
+
+test('verifyCachedBundle：v2 记录重验通过；旧记录/缺签名/篡改正文一律不可执行', async () => {
+  const text = 'console.info("bundle")';
+  const sha = buildSha(text);
+  const good = {
+    v: U.CACHE_SCHEMA,
+    ver: '1.5.0',
+    text,
+    sha256: sha,
+    sig: buildSig('1.5.0', sha),
+  };
+  assert.equal((await U.verifyCachedBundle(good)).ok, true);
+
+  const legacy = { ...good, v: 1 };
+  assert.equal((await U.verifyCachedBundle(legacy)).reason, 'legacy-cache');
+
+  const noSig = { ...good, sig: '' };
+  assert.equal((await U.verifyCachedBundle(noSig)).reason, 'no-sig');
+
+  const tampered = { ...good, text: text + '\n// injected' };
+  assert.equal((await U.verifyCachedBundle(tampered)).reason, 'sha-mismatch');
+
+  assert.equal((await U.verifyCachedBundle(null)).reason, 'empty');
+});

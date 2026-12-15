@@ -288,4 +288,13 @@ export const MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS idx_events_buff ON battle_events(buff_id);
     `,
   },
+  {
+    version: 5,
+    up: `
+    -- 重装母舰：服务端 side 级旗标 hasEffectMecha（1 = 母舰满件生效），由 parse.insertSide 写入。
+    -- 母舰芯片增益不另建表，归入 buff_effects 的 source_view='mecha_mothership'：normalize 从
+    -- effectBuffs 中「兵种对位组(TargetArmyType)之前、Mecha 语义」的独立块还原（战报不携带母舰部件/技能）。
+    ALTER TABLE sides ADD COLUMN has_effect_mecha INTEGER;
+    `,
+  },
 ];

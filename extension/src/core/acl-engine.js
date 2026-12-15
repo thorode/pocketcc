@@ -61,6 +61,7 @@ export const SYM = {
     enigmaBeastCtrl: 'EnigmaBeastController', // 异能兽控制器门面：default=类（静态 getInstance() 由 subpack Real 接管后才有实例），模块顶层还导出 BeastOpenType/BeastServerStatus 枚举（培育开启闸只读查询）
     mailData: 'MailData', // 邮件数据层（CommonJS 直挂 exports）：MailShowGroupType 展示分组枚举 + mailManager（NMailModel 实例，由 SubpackMain 载入时 `m.mailManager=new I.default` 挂上，故晚于核心就绪）
     msgBox: 'MsgBox', // fws 系统确认框（CommonJS 直挂 exports）：isMsgBoxShowing()=模态栈非空（不入 UIManager.DataPool，DOM HUD 让位判据单独算）
+    playerSkillCtrl: 'PlayerSkillController', // 秘密武器特技控制器门面（default=类，静态 getInstance() 单例）：requestSkillData()=原生 4169 查询+回写；脚本直发 4170 后调它刷新游戏侧技能态（红点/可用次数）
   },
   /** 新图单例属性链：module[cls][inst]，枚举对象 module[goType] */
   newMap: { cls: 'NWorldMapTodoController', inst: 'instance', goType: 'NWorldMapGoType' },
@@ -437,6 +438,16 @@ export const CAPS = {
   presetMarch: () => {
     var m = game.get('PresetMarchController');
     return !!(m && m.default && m.default.instance);
+  },
+  // 采集编队本地托管（feats/player/gather-preset）：PresetMarchController 实例与其采集数据对象在场
+  gatherPreset: () => {
+    var m = game.get('PresetMarchController');
+    var inst =
+      m &&
+      ((m.default && m.default.instance) ||
+        m.instance ||
+        (m.PresetMarchController && m.PresetMarchController.instance));
+    return !!(inst && inst._gatherPresetMarchData);
   },
   heroController: () => !!game.get('HeroController'),
   mechaController: () => !!game.get(SYM.modules.mechaCtrl),

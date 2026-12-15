@@ -258,6 +258,37 @@ export function mergeRecords(doc, records, now) {
 }
 
 /**
+ * 登录成功回写：把最新角色级 token 并入库文档。
+ * 只更新库中已存在的记录（扫码新账号由 popup 捕获入库，这里不自动新增）；
+ * 备注名与 lastLoginTime 保持原值（后者是列表排序口径，不因每次登录抖动），
+ * 仅刷新 token / platform / serverId / savedAt，记录上的未知字段原样保留。
+ * @param {unknown} raw chrome.storage 里的库值（v2 文档或旧扁平映射）
+ * @param {string} token 登录链路刚签发并镜像的 token
+ * @param {number} [now] 覆盖 savedAt 的时刻
+ * @returns {{doc: object|null, changed: boolean, uid: string, serverId: number}} doc 仅在 changed 时非空
+ */
+export function updateTokenInDoc(raw, token, now) {
+  if (!raw || typeof raw !== 'object') return { doc: null, changed: false, uid: '', serverId: 0 };
+  const p = parseToken(token);
+  if (!p.ok) return { doc: null, changed: false, uid: '', serverId: 0 };
+  const entries = raw.entries && typeof raw.entries === 'object' ? raw.entries : raw;
+  const rec = entries[p.uid];
+  if (!rec || typeof rec !== 'object') {
+    return { doc: null, changed: false, uid: p.uid, serverId: p.serverId || 0 };
+  }
+  const prev = String(rec.serverInfoToken || rec.token || '').trim();
+  if (prev === token) {
+    return { doc: null, changed: false, uid: p.uid, serverId: p.serverId || 0 };
+  }
+  const next = { ...rec, serverInfoToken: token, savedAt: now || Date.now() };
+  if (p.platform) next.platform = p.platform;
+  if (p.serverId != null) next.serverId = p.serverId;
+  if (Object.prototype.hasOwnProperty.call(rec, 'token')) next.token = token;
+  entries[p.uid] = next;
+  return { doc: raw, changed: true, uid: p.uid, serverId: p.serverId || 0 };
+}
+
+/**
  * 单账号导出（旧脚本 .txt 字段与顺序）：Uid 在安全整数内转数字，lastLoginTime 回秒。
  * 不再写冗余的 `token` 别名（与 `serverInfoToken` 同值）：pocketcc 导入侧早已认 serverInfoToken，
  * 旧脚本格式的文件仍需导入兼容，但导出不再面向旧外部工具。

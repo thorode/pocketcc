@@ -33,15 +33,22 @@ test('dashcam URL 白名单：只放行 127.0.0.1/localhost:7391 的 /ingest 与
   assert.equal(U.assertDashcamUrl('', 'ingest'), false);
 });
 
-test('background：flush 消息按类型分别校验 /ingest 与 /log', () => {
+test('background：dashcam 目标由 background 固定 loopback，消息里的 URL 不能决定主机/路径', () => {
   const bg = src('background.js');
+  assert.ok(bg.includes('const task = ingest(msg);'), '报文/日志必须走同一个受控 ingest');
   assert.ok(
-    bg.includes("const task = msg.type === 'dashcam-flush' ? ingest(msg) : ingestLog(msg);"),
-    '报文/日志未分流到各自白名单',
+    bg.includes("const path = msg.type === 'dashcam-log-flush' ? 'log' : 'ingest';"),
+    '通道类型必须决定 path，不能取消息 url 的 path',
   );
-  assert.ok(bg.includes('assertDashcamUrl(url, kind)'), 'postDashcam 未校验 URL');
-  assert.ok(bg.includes("'ingest',"), '报文未指定 ingest 白名单类型');
-  assert.ok(bg.includes("'log',"), '日志未指定 log 白名单类型');
+  assert.ok(
+    bg.includes('const url = `http://127.0.0.1:${dashcamPortOf(msg)}/${path}`;'),
+    '目标主机必须由 background 写死为 127.0.0.1',
+  );
+  assert.ok(bg.includes('return normalizePort(msg.port);'), '端口必须归一到合法范围');
+  assert.ok(
+    bg.includes("u.hostname === '127.0.0.1' || u.hostname === 'localhost'"),
+    '兼容 URL 时只提取 loopback 端口',
+  );
 });
 
 test('bridge：通用 storage 代理拒绝写入升级三键', () => {
@@ -53,14 +60,12 @@ test('bridge：通用 storage 代理拒绝写入升级三键', () => {
   assert.ok(bridge.includes("!k.startsWith('pccupd:')"), '未覆盖非正式通道的 pccupd.* 键');
 });
 
-test('background：缓存应用前重新验签，缺 sig 一律拒绝', () => {
+test('background：缓存读取走 verifyCachedBundle 重验，缺 sig/旧版/篡改正文一律拒绝', () => {
   const bg = src('background.js');
-  assert.ok(bg.includes('await verifyCached(loaded)'), '读缓存时未重新验签');
-  assert.ok(
-    bg.includes('verifyIntegrity(rec.text, rec.ver, { sha256: rec.sha256, sig: rec.sig })'),
-    '缓存复验未绑定版本号、摘要和签名',
-  );
-  assert.ok(bg.includes('cached.sig = tags.sig'), '下载落盘未保存 sig，应用前无法复验');
+  assert.ok(bg.includes('await verifyCachedBundle(rec)'), '读缓存时未重新验签');
+  assert.ok(bg.includes('v: CACHE_SCHEMA,'), '缓存记录未标记当前 schema');
+  assert.ok(bg.includes("sig: String(rec.sig || ''),"), '缓存记录未保留签名');
+  assert.ok(bg.includes('sig: String(tags.sig),'), '下载落盘未保存 sig，应用前无法复验');
 });
 
 test('更新配置文件白名单：允许固定与版本化 JSON，拒绝 JS、目录穿越和绝对地址', () => {

@@ -16,6 +16,7 @@ import {
   parseToken,
   sanitizeName,
   serializeAccount,
+  updateTokenInDoc,
 } from '../../extension/src/core/accounts-io.js';
 
 /** @type {string} 真机 token（角色 A，serverId 4402，UID 14179309129759） */
@@ -248,4 +249,80 @@ test('formatLastLogin：MM-DD HH:mm，无效值返回空串', () => {
   const ms = new Date(2026, 11, 4, 8, 57).getTime();
   assert.equal(formatLastLogin(ms), '12-04 08:57');
   assert.equal(formatLastLogin(0), '');
+});
+
+/**
+ * 按角色级 token 的 CSV 字段口径拼一枚合法样本（0=serverId 1=platform 4=issuedAt 10=uid）
+ * @param {{serverId:number, uid:string, issuedAt?:number}} o
+ * @returns {string}
+ */
+function makeToken(o) {
+  const f = new Array(12).fill('');
+  f[0] = String(o.serverId);
+  f[1] = 'webgame';
+  f[4] = String(o.issuedAt || 1797200000000);
+  f[10] = o.uid;
+  return Buffer.from(f.join(','), 'utf8').toString('base64');
+}
+
+test('updateTokenInDoc：登录回写只刷新已存在账号，名/登录时间/兄弟记录不动', () => {
+  const fresh = makeToken({ serverId: 4402, uid: '14179309129759', issuedAt: 1797200000000 });
+  const raw = {
+    v: 2,
+    extra: 'keep-me',
+    entries: {
+      14179309129759: {
+        uid: '14179309129759',
+        name: '主号',
+        serverId: 4402,
+        serverInfoToken: TOKEN_A,
+        platform: 'webgame',
+        savedAt: 1,
+        lastLoginTime: 1796316000000,
+        custom: 7,
+      },
+      13886462332905: { uid: '13886462332905', name: '小号', serverInfoToken: TOKEN_B },
+    },
+  };
+  const r = updateTokenInDoc(raw, fresh, 1797300000000);
+  assert.equal(r.changed, true);
+  assert.equal(r.uid, '14179309129759');
+  assert.equal(r.serverId, 4402);
+  const rec = r.doc.entries['14179309129759'];
+  assert.equal(rec.serverInfoToken, fresh);
+  assert.equal(rec.name, '主号');
+  assert.equal(rec.lastLoginTime, 1796316000000);
+  assert.equal(rec.savedAt, 1797300000000);
+  assert.equal(rec.custom, 7);
+  assert.equal(r.doc.extra, 'keep-me');
+  assert.equal(r.doc.entries['13886462332905'].serverInfoToken, TOKEN_B);
+});
+
+test('updateTokenInDoc：旧扁平映射同样就地更新；token 别名跟随刷新', () => {
+  const fresh = makeToken({ serverId: 4402, uid: '14179309129759' });
+  const raw = { 14179309129759: { token: TOKEN_A, name: '主号' } };
+  const r = updateTokenInDoc(raw, fresh, 1000);
+  assert.equal(r.changed, true);
+  assert.equal(r.doc['14179309129759'].serverInfoToken, fresh);
+  assert.equal(r.doc['14179309129759'].token, fresh);
+  assert.equal(r.doc['14179309129759'].name, '主号');
+});
+
+test('updateTokenInDoc：未入库账号/同一 token/坏 token 均不写', () => {
+  const same = updateTokenInDoc(
+    { v: 2, entries: { 14179309129759: { serverInfoToken: TOKEN_A } } },
+    TOKEN_A,
+  );
+  assert.equal(same.changed, false);
+  assert.equal(same.doc, null);
+
+  const missing = updateTokenInDoc(
+    { v: 2, entries: {} },
+    makeToken({ serverId: 4402, uid: '14179309129759' }),
+  );
+  assert.equal(missing.changed, false);
+  assert.equal(missing.uid, '14179309129759');
+
+  assert.equal(updateTokenInDoc({ v: 2, entries: {} }, 'not-a-token').changed, false);
+  assert.equal(updateTokenInDoc(null, TOKEN_A).changed, false);
 });

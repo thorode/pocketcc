@@ -220,6 +220,22 @@ Get-Content store/rec/*/*.ndjson | ForEach-Object { ($_ | ConvertFrom-Json).cmd 
 
 仅监听 `127.0.0.1`；uid / session 名经 `sanitize`（去非 `[\w.\-]`、强制剥离 `..`）防目录穿越，note 经 `sanitizeNote`（允许中文，仅去路径/控制字符）；单批 body 上限 32MB。进程退出时 `SIGINT`/`SIGTERM` 触发 shutdown 收尾全部活跃会话。
 
+接收端在落盘前也会跑一次同样的脱敏（`server.js` 引入 `core/redact.js`），因此旧版扩展即使自身还没带脱敏，只要接收端已升级，新写入文件也不会留明文 token。
+
+扩展侧的上送端点已收口为「端口可配、主机不可配」：面板只填 `127.0.0.1` 的端口（默认 7391），bridge 只转端口，background 用 `http://127.0.0.1:<port>/ingest|log` 拼死目标。旧版配置里的 `ingestUrl`/`logUrl` 仅用于提取 loopback 端口，外部主机会被丢弃回落默认端口。
+
+### 历史凭证脱敏
+
+落盘文件是明文 NDJSON，登录报文里可能含 `serverInfoToken`。扩展自本版起在序列化后、写入日志缓冲前统一把 token 字段替换为 `***`；此前已经落盘的文件需要手动清洗：
+
+```bash
+cd dashcam
+npm run scrub                 # 只扫描，列出含敏感字段的文件
+npm run scrub -- --apply      # 原地重写（建议先停掉 npm start 的接收进程）
+```
+
+脚本逐行流式处理 `store/**/*.ndjson`，临时文件 + rename 原子替换，不生成备份（备份本身会留下明文凭证）。
+
 ## 许可
 
 [GNU GPLv3](../LICENSE) —— 衍生版本必须以同样许可开源。详见 [pocketcc README · 许可](../README.md#许可)。

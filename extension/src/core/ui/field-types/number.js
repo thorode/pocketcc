@@ -32,9 +32,10 @@ function renderNumber(val, fd, c, fid) {
     );
   }
   const v = c[fd.key];
+  const maxAttr = fd.max != null ? ` max="${fd.max}"` : '';
   return (
     `<label class="pc-row"><span>${fd.label}</span>` +
-    `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}" step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}" value="${v == null ? '' : v}"></label>`
+    `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}" value="${v == null ? '' : v}"></label>`
   );
 }
 
@@ -57,6 +58,7 @@ export const numberType = {
           v = 0; // 留空 = 不限（0），与渲染对称
         else if (isNaN(v)) v = ctx.f.defaults[key];
         v = Math.max(fd.min != null ? fd.min : 0, v);
+        if (fd.max != null) v = Math.min(fd.max, v);
         input.value = fd.zeroUnlimited && v === 0 ? '' : v; // 0 → 留空，placeholder「不限」
         ctx.c[key] = v;
         ctx.commit();

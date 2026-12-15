@@ -24,7 +24,8 @@ export const STORAGE_ROOT = `pocketcc${CHAN_SUFFIX}`;
 
 /**
  * 多账号凭证库的 chrome.storage.local 键（字面键，不参与远程体 storage 的 UID 前缀）。
- * 写者只有 popup；page-boot 只读（按 URL uid 预置 token）。
+ * 写者：popup（增删改/导入整库）与 auto-login 的登录成功回写（只刷新已存在记录的 token）；
+ * page-boot 只读（按 URL uid 预置 token）。
  * @type {string}
  */
 export const CRED_KEY = `${STORAGE_ROOT}.credentials`;

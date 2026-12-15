@@ -1765,8 +1765,9 @@ function pause(_ctx) {
 
 /**
  * 田位规则字段选项（farmrules 控件的下拉数据源）：family 顺序按用户列举（金/油/田/雷神）；
- * preset 1~16（1~8 战斗预设 / 9~16 采集预设，调 API 时拆回 index+type）。
- * family 的 label 是面板摘要用的单字缩略语（田=粮食）；preset 用全称（战斗5/采集5）——预设下拉定宽，不会因全称撑宽，
+ * preset 1~16（1~8 战斗预设 / 9~16 采集预设，调 API 时拆回 index+type）；
+ * label 与游戏内编队号同口径（战斗页签 1~8、采集页签 9~16）。
+ * family 的 label 是面板摘要用的单字缩略语（田=粮食）；preset 用全称（战斗5/采集9）——预设下拉定宽，不会因全称撑宽，
  * 反而缩成「战5」还要让人猜；展开后的列表、日志与账本都以 value 为准，不依赖 label 文案。
  * @type {object}
  */
@@ -1781,7 +1782,7 @@ var RULE_OPTS = {
   presetOptions: (function () {
     var a = [];
     for (var n = 1; n <= 8; n++) a.push({ value: n, label: '战斗' + n });
-    for (var g = 9; g <= 16; g++) a.push({ value: g, label: '采集' + (g - 8) });
+    for (var g = 9; g <= 16; g++) a.push({ value: g, label: '采集' + g });
     return a;
   })(),
 };

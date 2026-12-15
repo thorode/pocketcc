@@ -190,6 +190,8 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#9fb3d0}
 .mic{display:flex;align-items:flex-start;gap:6px;margin:3px 0;font-size:12px}
 .mic>.hlbl{flex:0 0 40px;color:var(--mut);padding-top:2px}
 .chiplist{flex:1;min-width:0}
+.micbody{flex:1;min-width:0}
+.mic .mat{width:100%}
 .mineline{margin:2px 0;font-size:12px;color:var(--txt);word-break:break-word}
 .mineline b{font-weight:700}.mineline i{font-style:normal;color:var(--mut);font-size:11px;margin-left:2px}
 .chip .src{font-style:normal;font-size:10px;color:var(--mut);margin-left:4px;opacity:.8}

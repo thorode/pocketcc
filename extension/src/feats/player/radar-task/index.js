@@ -31,7 +31,9 @@
  *   1201 ALLIANCE_Assembly_Create —— 集结带兵 {marchType:8,x,y,time:60,armyList,armyListNew,heroList,trapList,formation:0,formationV2}
  *     （逐键同惧星据点集结实录）。
  *   推送（两类形态，不可只认数组！）：20013 状态变化 / 20025 环变化的载荷**本身就是单条任务事件**（顶层
- *     {id,taskId,state,x,y,day_group_id,…}，无 events 包装）；20015 新增任务 / 20026 每日链推进则携 events 数组。
+ *     {id,taskId,state,x,y,day_group_id,…}，无 events 包装）；20015 / 20026 携 events 数组，且 optionType 语义不同：
+ *     20015 opt1 = 领奖后的**移除通知**（events 是移除前 state=4 的旧快照，必须按 id 删账本、绝不能 upsert），
+ *     opt2 = 新增（state=0 或进场即完成的 state=4）；20026 opt1 = 每日链推进的「旧条已完成 state=4」（要保留可领）。
  *     实录报文实证：前者 50 条（state=4 有 32 条、state=2 有 18 条）无一例外是裸事件，
  *     30 个不同 id 里 29 个与 3504 账本同键 —— 「任务已完成待领」这个真相几乎只从 20013/20025 下发，
  *     读成数组会全部静丢弃（已踩过：账本永停 state=1 → 不领奖 + 反复 902 被拒 code=3 死循环）；
@@ -59,8 +61,9 @@
  *   单飞 —— exec 锁只锁「执行」（902/1201）；随账本 state 跃迁释放（进 4 / 条目消失 / 回滚到 0/1），不轮询 marchId 确认。
  *     认领（3505）不占行军槽、不扣体力、不置锁，**exec 在途期间照旧逐拍推进**（真机实录：
  *     一条集结占锁的 11 分钟里 9 条 state=0 任务 0 笔 3505，就是被 exec 早返回吞掉的）。
- *   拒因退避 —— 三态发送结果区分「服务器拒」与「本端未发出」；同一实例同一动作连续被拒 rejectRetryLimit(2) 次
+ *   拒因退避 —— 四态发送结果区分「服务器拒」「本端未发出」「队满」；同一实例同一动作连续被业务拒 rejectRetryLimit(2) 次
  *     即当日拉黑该实例（不再重试，但照常领奖）并立即 3504 重拍——因为「拒」最常见的成因就是本地账本陈旧。
+ *     `world_130516`（行军队列已满）属我方瞬态（行军根本没发出），不计拒、不拉黑，短歇 queueFullRetryMs(30s) 重试。
  *   停滞止损 —— 与「被拒」并列的另一类死循环：**s=0 受理、却没做成**（集结窗 60s 到期被服务器原地解散、
  *     任务态 2→1 回滚）。这类走不到拉黑计数，故按 dispatch 收尾单独记账：rollback 达 dispatchStallLimit(2) 次
  *     即当日让位该实例（仍照常领奖），并用停滞次数作 candCmp 首键降权，杜绝 day_group_id 恒最大者霸占首位。
@@ -187,14 +190,32 @@ const ST_RUNNING = 2;
 const ST_SECONDARY = 3;
 
 /**
- * 发送结果三态（调用侧要靠它区分「该退避」与「不该退避」：本端没发出去不能计入拒绝次数）。
+ * 发送结果四态（调用侧要靠它区分「该退避」与「不该退避」：本端没发出去不能计入拒绝次数）。
  * @type {number} 服务器受理
  */
 const SEND_OK = 2;
-/** @type {number} 服务器业务拒（code≠0 且非本端哨兵）：可重试，但必须退避/拉黑 */
+/** @type {number} 服务器业务拒（code≠0 且非本端哨兵/队满）：可重试，但必须退避/拉黑 */
 const SEND_REJECTED = 1;
 /** @type {number} 本端未发出（同号在途闸 / 桥断 / encode 失败）：不算服务器拒绝 */
 const SEND_NOT_SENT = 0;
+/** @type {number} 服务器以「行军队列已满」拒：行军根本没发出，属我方瞬态，不计任务拒、不拉黑 */
+const SEND_QUEUE_FULL = 3;
+
+/**
+ * 902/1201 拒绝应答里的「行军队列已满」文案键（真机实证 status=3 载荷原文）。
+ * 跨场景复用键，只认本 feat 自己发出的行军应答；与花车/训练营同口径：不进拒绝计数与拉黑通道，
+ * 腾位后重试即可（实证同日 3147/1099008 因此被误拉黑，日链第三环整天无法推进）。
+ */
+const ERR_QUEUE_FULL = 'world_130516';
+
+/**
+ * 是否「行军队列已满」瞬态拒绝：reason 由 net 层从应答信封 d 归一（V1 send）。
+ * @param {object} ret net.Ret
+ * @returns {boolean}
+ */
+function isQueueFull(ret) {
+  return !!ret && ret.reason === ERR_QUEUE_FULL;
+}
 
 /**
  * 内置调优常量（面板不暴露；两档兜底同惧星惯例）。
@@ -203,6 +224,8 @@ const SEND_NOT_SENT = 0;
 const cfg = {
   /** 有可推进任务/领奖未完时的兜底扫描间隔（毫秒）：15 秒 */
   activeScanMs: 1000 * 15,
+  /** 队满被拒后的重试间隔（毫秒）：30 秒（队列释放是分钟级，15s 只会把拒包量翻倍） */
+  queueFullRetryMs: 1000 * 30,
   /** exec 在途（等行军回推）时的对拍间隔（毫秒）：4 分钟（正常靠 20013/20026 推送唤醒） */
   execResyncMs: 1000 * 60 * 4,
   /** 无事可做时的低频对拍（毫秒）：5 分钟（重拉 3504 防漏推） */
@@ -463,11 +486,12 @@ function applyEventTo(map, e) {
 
 /**
  * 事件数组批量入账本。
+ * @param {Map<string,object>} map 账本
  * @param {Array<object>} arr
  */
-function applyEvents(arr) {
+function applyEventsTo(map, arr) {
   if (!Array.isArray(arr)) return;
-  for (var i = 0; i < arr.length; i++) applyEventTo(tasks, arr[i]);
+  for (var i = 0; i < arr.length; i++) applyEventTo(map, arr[i]);
 }
 
 /**
@@ -497,14 +521,23 @@ function normalizeDeBeginTime(v) {
 /**
  * 全量/增量载荷通用摊平：events + day_group_events（嵌套两层兼容）+ 标量。
  * group_events / act_radar_events 为 v1 范围外，不摊入账本。
+ * @param {Map<string,object>} map 账本
+ * @param {object} d 3504 应答 / 3505 应答 / 推送载荷
+ */
+function applyPayloadTo(map, d) {
+  if (!d) return;
+  applyEventsTo(map, d.events);
+  var dg = d.day_group_events;
+  if (dg) applyEventsTo(map, Array.isArray(dg) ? dg : dg.day_group_events || []);
+  applyScalars(d);
+}
+
+/**
+ * 全量/增量载荷摊平到当前账本。
  * @param {object} d 3504 应答 / 3505 应答 / 推送载荷
  */
 function applyPayload(d) {
-  if (!d) return;
-  applyEvents(d.events);
-  var dg = d.day_group_events;
-  if (dg) applyEvents(Array.isArray(dg) ? dg : dg.day_group_events || []);
-  applyScalars(d);
+  applyPayloadTo(tasks, d);
 }
 
 /**
@@ -530,17 +563,43 @@ function isTaskEvent(d) {
 }
 
 /**
- * 推送统一入账：裸事件（20013/20025）单条 upsert，其余走数组摊平（20015/20026/3504/20016）。
+ * 20015 的「领奖后移除」通知判定：optionType=1。
+ * 报文实证：12 月录制里 184 条 opt1 全部能配到前后 5s 内的一条 3508 领奖，且事件全是 state=4 的旧快照——
+ * 旧实现把这份快照 upsert 回账本，导致领奖被外部（游戏 UI）抢先做成后本地仍可领，
+ * 3508 每 2s 重领一次吃 `radar_key_106`（=雷达数据错误），用户侧连续弹错（2026-12-11 实录）。
+ * 注意与 20026 的 opt1 区分：那是每日链推进的「旧条已完成 state=4」，必须保留可领。
+ * @param {number} cmd 推送 cmd
  * @param {object} d 推送载荷
- * @returns {boolean} 是否落了任务事件（仅刷标量的载荷返回 false，供调用侧日志与对拍）
+ * @returns {boolean}
  */
-function applyPushPayload(d) {
+function isTaskRemoval(cmd, d) {
+  return cmd === PUSH_ADD_ONE_TASK && !!d && Number(d.optionType) === 1;
+}
+
+/**
+ * 推送统一入账（纯函数，单测直驱）：20015 opt1 按 id 删除；裸事件（20013/20025）单条 upsert；
+ * 其余集合载荷（20015 opt2 / 20026 / 20016 标量）走数组摊平。
+ * @param {Map<string,object>} map 账本
+ * @param {number} cmd 推送 cmd
+ * @param {object} d 推送载荷
+ * @returns {boolean} 是否落了任务事件/移除（仅刷标量的载荷返回 false）
+ */
+function applyPushTo(map, cmd, d) {
   if (!d) return false;
-  if (isTaskEvent(d)) {
-    applyEventTo(tasks, d);
+  if (isTaskRemoval(cmd, d)) {
+    var arr = Array.isArray(d.events) ? d.events : [];
+    for (var i = 0; i < arr.length; i++) {
+      var e = arr[i];
+      if (e && e.id != null) map.delete(String(e.id));
+    }
+    applyScalars(d);
     return true;
   }
-  applyPayload(d);
+  if (isTaskEvent(d)) {
+    applyEventTo(map, d);
+    return true;
+  }
+  applyPayloadTo(map, d);
   return false;
 }
 
@@ -842,6 +901,15 @@ async function sendZeroMarch(t, marchType) {
     log.info('radar %d march ok. taskId=%d id=%s x=%d y=%d', marchType, t.taskId, t.id, t.x, t.y);
     return SEND_OK;
   }
+  if (isQueueFull(ret)) {
+    log.debug(
+      '902 zero rejected by queue full. marchType=%d id=%s; retry in %dms.',
+      marchType,
+      t.id,
+      cfg.queueFullRetryMs,
+    );
+    return SEND_QUEUE_FULL;
+  }
   if (ret.code !== CODE_NOT_SENT) {
     log.info('902 rejected. marchType=%d id=%s code=%s', marchType, t.id, ret.code);
     return SEND_REJECTED;
@@ -923,6 +991,15 @@ function afterMarchRet(ret, t, what) {
     log.info('radar %s ok. taskId=%d id=%s x=%d y=%d', what, t.taskId, t.id, t.x, t.y);
     return SEND_OK;
   }
+  if (isQueueFull(ret)) {
+    log.debug(
+      'radar %s rejected by queue full. id=%s; retry in %dms.',
+      what,
+      t.id,
+      cfg.queueFullRetryMs,
+    );
+    return SEND_QUEUE_FULL;
+  }
   if (ret && ret.code !== CODE_NOT_SENT && ret.code !== march.NOT_SENT) {
     log.info('radar %s rejected. id=%s code=%s', what, t.id, ret.code);
     return SEND_REJECTED;
@@ -932,6 +1009,8 @@ function afterMarchRet(ret, t, what) {
 }
 
 // ── 领奖 ────────────────────────────────────────────────────────────
+/** 3508 拒绝文案：radar_key_106=雷达数据错误（服务器否认该事件存在，本地条目已陈旧） */
+const REASON_RADAR_DATA_ERROR = 'radar_key_106';
 /**
  * 领一串 state=4 任务（3508 串行 + 1.2s 间隔）。单飞锁持有的任务不领（其终态由推送认领）。
  * @returns {Promise<{claimed:number,left:number}>} claimed=本拍领取成功数；left=账本剩余待领数
@@ -965,7 +1044,18 @@ async function claimFinished() {
       pokePanel();
       log.info('reward claimed. taskId=%d id=%s today=%d', t.taskId, t.id, day.claimed);
     } else if (ret.code !== CODE_NOT_SENT) {
-      log.info('3508 rejected. taskId=%d id=%s code=%s', t.taskId, t.id, ret.code);
+      log.info(
+        '3508 rejected. taskId=%d id=%s code=%s reason=%s',
+        t.taskId,
+        t.id,
+        ret.code,
+        ret.reason || '-',
+      );
+      if (ret.reason === REASON_RADAR_DATA_ERROR) {
+        // 服务器否认该事件存在（雷达数据错误）：清掉本地陈旧条目，别每拍重领弹错刷屏
+        tasks.delete(t.id);
+        log.info('3508 dropped stale entry. taskId=%d id=%s', t.taskId, t.id);
+      }
     } else {
       log.debug('3508 not sent (in-flight gate). id=%s', t.id);
     }
@@ -1096,7 +1186,7 @@ function stallSnapshot() {
 }
 
 /**
- * 三态发送结果 → 归因词（debug 单轨必须能区分「服务器拒了」与「本端没发出去」）。
+ * 四态发送结果 → 归因词（debug 单轨必须能区分「服务器拒了」与「本端没发出去」；队满在调用侧先拦，不进本函数）。
  * @param {number} r SEND_*
  * @param {string} okWord 受理时的归因词
  * @returns {string} dispatch/start/rejected/not-sent 之一
@@ -1406,6 +1496,11 @@ async function cyclePass() {
         ? await sendRally(t, plan)
         : await sendAttack(t, plan, pick.act.marchType);
     if (!aliveFn()) return;
+    if (rs2 === SEND_QUEUE_FULL) {
+      lastReason = 'no-queue';
+      extraDelay = cfg.queueFullRetryMs;
+      return;
+    }
     if (rs2 === SEND_OK) lockExec(t, pick.type);
     lastReason = reasonOfSend(rs2, 'dispatch');
     if (rs2 === SEND_REJECTED) await latchReject(t, pick.act.act);
@@ -1414,6 +1509,11 @@ async function cyclePass() {
   // 零部队行军
   var rs3 = await sendZeroMarch(t, pick.act.marchType);
   if (!aliveFn()) return;
+  if (rs3 === SEND_QUEUE_FULL) {
+    lastReason = 'no-queue';
+    extraDelay = cfg.queueFullRetryMs;
+    return;
+  }
   if (rs3 === SEND_OK) lockExec(t, pick.type);
   lastReason = reasonOfSend(rs3, 'dispatch');
   if (rs3 === SEND_REJECTED) await latchReject(t, 'zero' + pick.act.marchType);
@@ -1505,14 +1605,14 @@ function pushWake() {
 
 /**
  * 雷达推送统一处理：任务事件入账本 + 标量刷新 + 去抖唤醒。send 通道推送 ev.data 即载荷对象。
- * 必须走 applyPushPayload：20013/20025 是裸事件对象，旧的 applyPayload 只读 events 数组会把它们全丢，
- * 导致账本永远停在 state=1、既不领奖也不重拍（真机实录：一场 902 code=3 死循环 15s/拍）。
+ * 必须按 cmd 分派走 applyPushTo：20013/20025 是裸事件对象（旧 applyPayload 只读 events 数组会把它们全丢），
+ * 20015 opt1 是领奖后移除（旧实现误 upsert 回 state=4，真机实录：外部领奖后 3508 每 2s 重领吃 radar_key_106）。
  * @param {object} ev bus Event
  */
 function onRadarPush(ev) {
   var d = parseData(ev && ev.data);
   if (!d) return;
-  applyPushPayload(d);
+  applyPushTo(tasks, ev && ev.cmd, d);
   pushWake();
 }
 
@@ -1695,6 +1795,8 @@ export {
   normalize,
   applyEventTo,
   isTaskEvent,
+  isTaskRemoval,
+  applyPushTo,
   resolveType,
   actionFor,
   candCmp,
@@ -1714,6 +1816,8 @@ export {
   SEND_OK,
   SEND_REJECTED,
   SEND_NOT_SENT,
+  SEND_QUEUE_FULL,
+  isQueueFull,
   CMD_GET_INFO,
   CMD_START_TASK,
   CMD_GET_REWARD,

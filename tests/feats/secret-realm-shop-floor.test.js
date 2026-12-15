@@ -38,7 +38,7 @@ const SHOP_ROWS = [
 
 /**
  * mock 运行底座：bag/shelf/base 均可变（模拟服务器应答回带与换场），sent 记全部发包。
- * @param {object} [over] {bag, shelfGet20, channel, driveOn}
+ * @param {object} [over] {bag, shelfGet20, channel, driveOn, endgame}
  * @returns {object} rig {env, sent, logs, bag, shelf, base}
  */
 function mkRig(over = {}) {
@@ -70,6 +70,7 @@ function mkRig(over = {}) {
   const env = {
     alive: () => true,
     realmActive: () => true,
+    endgameActive: () => !!over.endgame,
     cfg: () => cfg,
     secret: {
       getRoomBaseInfo: () => base,
@@ -161,16 +162,32 @@ test('F1 队员档（drive 关/无店勾选）晶块不够低保：本轮商店�
   rig.eng.stop();
 });
 
-test('F2 队员档晶块够低保：先买低保一笔；无店勾选/drive 关时买完即停（补货总闸仍约束其他）', async (t) => {
+test('F2 队员档晶块够低保：先买低保一笔；香肠不足时停店即自动补（与 drive/店勾选解耦）', async (t) => {
   const rig = await boot(t, { bag: { 41009: 2500 } });
   await rig.step(C.tuning.shopGapMs); // 低保闸 buy → 8542 spec20
-  await rig.step(C.tuning.shopBuyGapMs); // 静默满 → 闸放行 → 补货总闸不过 → 长睡
+  await rig.step(C.tuning.shopBuyGapMs); // 静默满 → 闸放行 → 香肠补一笔（500）
+  await rig.step(C.tuning.shopBuyGapMs); // 余额 0 → 无法再买 → 长睡
   const b = buys(rig);
-  assert.equal(b.length, 1, '只买低保一笔');
+  assert.equal(b.length, 2, '低保一笔 + 香肠一笔（停店即买，不要求自动驾驶）');
   assert.equal(b[0].data.specId, 20);
   assert.equal(b[0].data.num, 1, '全场额度 1 → 一笔买满');
-  assert.equal(rig.bag[41009], 500, '2500-2000=500');
+  assert.equal(b[1].data.specId, 19, '香肠 0/10：停店即自动补');
+  assert.equal(b[1].data.num, 1, '余额 500 → 恰好 1 根');
+  assert.equal(rig.bag[41009], 0, '2500-2000-500=0');
   assert.equal(rig.eng.floorStatus(), '本场已买到');
+  rig.eng.stop();
+});
+
+test('F2b 终局闸（大BOSS 已死）：停在店里也一律停购（含香肠/低保）', async (t) => {
+  const rig = await boot(t, { bag: { 41009: 5000 }, channel: true, endgame: true });
+  await rig.step(C.tuning.shopGapMs);
+  await rig.step(C.tuning.shopWatchMs);
+  assert.equal(buys(rig).length, 0, '终局后商店引擎不买任何东西');
+  assert.equal(rig.sent.filter((s) => s.cmd === C.CMD_SHOP_REFRESH).length, 0, '也不刷店');
+  assert.ok(
+    rig.logs.some((s) => s.includes('gate[endgame]')),
+    '终局闸边沿日志可定责',
+  );
   rig.eng.stop();
 });
 
@@ -210,13 +227,14 @@ test('F6 换场复位：同点停靠跨场重 INFO，低保欠位重新生效（
   await rig.step(C.tuning.shopGapMs); // 买低保
   await rig.step(C.tuning.shopBuyGapMs); // 放行 → 长睡（shopSweepMs）
   assert.equal(rig.eng.floorStatus(), '本场已买到');
+  const before = buys(rig).length; // 首场：低保 1 + 香肠 1
   // 新一场：fightBeginTime 变化 + 服务器货单额度复位（20:0）；队伍仍停同一家店
   rig.base.fightBeginTime = 1700000099999;
   rig.shelf.find((s) => s.specId === 20).getTime = 0;
   await rig.step(C.tuning.shopSweepMs); // 换场复位 + 重 INFO
   await rig.step(C.tuning.shopGapMs); // 余额 500 < 2000 → 再次停购
   assert.equal(infos(rig).length, 2, '换场必须重 INFO 拿本场货单基准');
-  assert.equal(buys(rig).length, 1, '新一场晶块不够 → 不再买任何东西');
+  assert.equal(buys(rig).length, before, '新一场晶块不够低保 → 不再买任何东西');
   assert.ok(rig.eng.floorStatus().startsWith('未买到'), '「买到」位按场复位');
   rig.eng.stop();
 });

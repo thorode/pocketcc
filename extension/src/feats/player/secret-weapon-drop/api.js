@@ -177,4 +177,29 @@ export const airDropDomain = {
       return null;
     }
   },
+  /**
+   * 刷新游戏侧秘密武器特技状态（只读回写补偿）：脚本直发 4170/4168 不经游戏回调，游戏侧 _cdSkillInfo 停在旧值，
+   *   玩家再点秘密武器会拿过期次数发包、被服务器回「param error」。领取后调游戏原生
+   *   PlayerSkillController.getInstance().requestSkillData(cb)：它自会发 4169 并把应答回写 _cdSkillInfo、emit PlayerSkillUpdate
+   *   （按钮红点/可用次数同源刷新），与玩家手动打开面板的刷新路径完全一致（不改写数据、不 OpenUI）。
+   *   符号缺失/实例未就绪一律静默降级（不抛错，返回 false）。
+   * @param {function} [cb] 刷新完成回调（游戏在 4169 应答成功后调）
+   * @returns {boolean} 是否成功发起了原生刷新
+   */
+  refreshSkillState(cb) {
+    try {
+      var PS = ns(game.get(SYM.modules.playerSkillCtrl));
+      var ctrl = PS && typeof PS.getInstance === 'function' ? PS.getInstance() : null;
+      if (!ctrl || typeof ctrl.requestSkillData !== 'function') {
+        log.warn('refreshSkillState: PlayerSkillController instance/requestSkillData missing → skip refresh.');
+        return false;
+      }
+      ctrl.requestSkillData(cb || null);
+      log.debug('refreshSkillState: native requestSkillData issued.');
+      return true;
+    } catch (e) {
+      log.warn('refreshSkillState threw: %s', e && (e.message || e));
+      return false;
+    }
+  },
 };

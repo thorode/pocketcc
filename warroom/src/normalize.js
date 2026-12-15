@@ -41,6 +41,7 @@ export const VIEWS = {
   CROSS_COLLECTION: 'cross_collection', // 跨服收藏 CTCs.collects{id,lv} → cross_treasure_collection_level(spec,level).buff
   DECORATION_SUIT: 'decoration_suit', // 装饰物套装 → decoration_contents(suitId).buff/set_buff，等级取 suitLevelBuff
   MECHA_SKILL: 'mecha_skill', // 机甲技能 mechas[].skillIds → Mecha_skill.effect+para
+  MECHA_MOTHERSHIP: 'mecha_mothership', // 重装母舰芯片块：hasEffectMecha=1 时 effectBuffs 中兵种对位组之前的独立 Mecha 段（战报不携带母舰部件/技能）
   // 注：side.traceEffectBuffs 是服务端权威"增益表"，按来源码 s 归一为 `trace:<来源名>` 视图
   // （见 buff-source.js），Phase 3 归因优先用它；上面各配置表视图是"有哪些具体编配件"的补充。
 };
@@ -79,11 +80,24 @@ const poolOf = (s) =>
 /** Defensive array coercion: report containers are not always arrays (may be {} / number). */
 const arr = (x) => (Array.isArray(x) ? x : []);
 
-/** mechas is an array; mechas2 is an OBJECT keyed by index (e.g. {"2":[mecha,...]}) — flatten both. */
+/**
+ * mechas is an array; mechas2 is an OBJECT keyed by battle slot (e.g. {"2":[mecha,...]}).
+ * 实测 48 报/88 条 mechas2 全是 mechas[] 同 uuid 的副本（0 条独有）——按 uuid 去重，
+ * 否则芯片/技能会入库两份（旧账 mecha_chip 每侧 52 行，实为 26×2）。
+ */
 function mechasFlat(s) {
+  const base = arr(s?.mechas);
+  const seen = new Set(base.map((m) => (m?.uuid == null ? null : String(m.uuid))).filter(Boolean));
   const m2 = s?.mechas2;
   const extra = Array.isArray(m2) ? m2 : m2 && typeof m2 === 'object' ? Object.values(m2) : [];
-  return [...arr(s?.mechas), ...extra.flatMap(arr)];
+  const out = [...base];
+  for (const m of extra.flatMap(arr)) {
+    const u = m?.uuid == null ? null : String(m.uuid);
+    if (u && seen.has(u)) continue;
+    if (u) seen.add(u);
+    out.push(m);
+  }
+  return out;
 }
 
 /**
@@ -255,6 +269,52 @@ export function collectBuffEffects(db, version, getRow, reportId, b) {
         const buffId = e?.bufid ?? e?.id;
         if (buffId == null) continue;
         push(sideKey, 0, VIEWS.SIDE_EFFECT_BUFFS, null, null, buffId, e.value ?? e.val);
+      }
+    }
+
+    // 重装母舰：side.hasEffectMecha=1 时，effectBuffs 在「兵种对位组」(TargetArmyType，如 930504/505/506)
+    // 之前插有一段独立的母舰芯片增益（Mecha 语义）；战报不携带母舰本体/部件/技能，故只还原这段芯片账。
+    // 实证(48 报/96 side)：命中 6 side 全部 hem=1、hem=0 误报 0；同一玩家跨战报逐值相同（玩家级持久资产）。
+    // 归属校验：每行必须落在服务端 MECHA 总账(trace:MECHA)内，否则只告警不回滚（服务端账为真）。
+    if (toInt(s.hasEffectMecha) === 1) {
+      const eb = arr(s.effectBuffs);
+      const semOf = (e) => {
+        const bid = e?.bufid ?? e?.id;
+        return bid == null ? null : buffSemantics(db, version, bid);
+      };
+      const boundary = eb.findIndex((e) => semOf(e)?.para_type1 === 'TargetArmyType');
+      if (boundary > 0) {
+        const mechaTrace = new Map();
+        for (const t of traceRows) {
+          if (Number(t?.s) !== 27) continue;
+          const bid = Number(t?.id ?? t?.bufid);
+          if (!Number.isInteger(bid)) continue;
+          mechaTrace.set(bid, (mechaTrace.get(bid) ?? 0) + Number(t.val ?? t.value ?? 0));
+        }
+        const bad = [];
+        eb.forEach((e, i) => {
+          if (i >= boundary) return;
+          const sem = semOf(e);
+          if (sem?.para_type1 !== 'Mecha') return;
+          const bid = e?.bufid ?? e?.id;
+          const val = toInt(e?.val ?? e?.value);
+          const total = mechaTrace.get(Number(bid));
+          if (total == null || (val != null && total < val)) bad.push(`${bid}=${val}`);
+          push(sideKey, 0, VIEWS.MECHA_MOTHERSHIP, null, i, bid, e?.val ?? e?.value);
+        });
+        if (bad.length)
+          log.warn(
+            '%s/%s mothership buff exceeds trace:MECHA: %s',
+            reportId,
+            sideKey,
+            bad.join(','),
+          );
+      } else if (boundary < 0) {
+        log.warn(
+          '%s/%s hasEffectMecha=1 but no TargetArmyType boundary; skip mothership ledger',
+          reportId,
+          sideKey,
+        );
       }
     }
 

@@ -9,7 +9,8 @@
  * 校验维度（真人录制对齐 feat 同一份协议字典）：
  *   数据格式 · 写请求体形态（3504/3505/3508 键集 + 902 零部队八键 / 902 带兵 canonical / 1201 十键）
  *   认领前置闸门（行军坐标必来自 3505 回填）/ type×marchType 分派对拍 / radar_event 查表键契约（实例 id 而非 taskId）
- *   领奖时序（3508 需当场 state=4）/ 停滞止损（dispatch 无完成证据不得超 dispatchStallLimit 重派）
+ *   领奖时序（3508 需当场 state=4）/ 20015 移除后不得再领（防 radar_key_106 循环）
+ *   停滞止损（dispatch 无完成证据不得超 dispatchStallLimit 重派）
  *   雷达防御（3515 恒空体 + 发包前必有 deBeginTime>0 触发 + feat 击退闸与真人击退对齐）
  *   Int64 形态（任务 id 裸 number vs marchId 十进制串）/ 单飞不变量（软）/ 应答配对率（观察）。
  *
@@ -67,6 +68,7 @@ const {
   ST_RUNNING,
   ST_SECONDARY,
   isTaskEvent,
+  isTaskRemoval,
   normalizeDeBeginTime,
   defenseGate,
   stallStep,
@@ -170,6 +172,8 @@ export default {
       'actionFor',
       'pickCandidate',
       'stallStep',
+      'applyPushTo',
+      'isTaskRemoval',
       'cfg',
       'staminaGate',
       'defenseGate',
@@ -188,6 +192,8 @@ export default {
     const respByRt = new Map(); // reqTs -> {cmd, s} 老 send 通道自持配对视图（码在 raw.s）
     const energyPushes = []; // {ts, point, reason, restoreSec} 体力池推送（type=1），用于定位「哪一步实扣体力」
     const pushShape = []; // {ts, cmd, bare} 任务类推送的载荷形态，用于「feat 判据 ↔ 线上形态」契约维度
+    const removals = []; // {ts, id} 20015 opt1 的移除通知（领奖后「同 id 消失」的那一拍）
+    const readds = []; // {ts, id} 20015 opt2 的同 id 再上架（再上架后的领奖合法，给移除判据划右界）
     // 信号功率/干扰攻击时间线（防御闸的现场态）：与 feat 的 scalars 同构的**累计**视图——
     //   只在本条载荷带 sign / deBeginTime 时覆盖对应格（3504 全量、20016、20021 三源都只带其中一部分，
     //   若每条都当全量读会把「上一条刚报过的 deBeginTime」误当成 0，防御维度全盘假 FAIL）。
@@ -205,6 +211,19 @@ export default {
             if (e.dir === 'resp' && e.rt && WRITE_CMDS.has(e.cmd)) {
               const s = e.raw && e.raw.s != null ? Number(e.raw.s) : null;
               respByRt.set(e.rt, { cmd: e.cmd, s: s });
+            }
+            // 20015 opt1 = 领奖后移除通知（events 是移除前 state=4 旧快照）：判据谓词取 feat 本体，不在此另抄
+            if (e.dir === 'push' && isTaskRemoval(e.cmd, b)) {
+              for (const ev of eventsOf(b)) removals.push({ ts: e.ts, id: String(ev.id) });
+            }
+            // 20015 opt2 = 上架：同一实例 id 可被重新派发（实证 20261106T002310 id=21099058 移除 10s 后再上架）
+            if (
+              e.dir === 'push' &&
+              e.cmd === PUSH_ADD_ONE_TASK &&
+              b &&
+              Number(b.optionType) === 2
+            ) {
+              for (const ev of eventsOf(b)) readds.push({ ts: e.ts, id: String(ev.id) });
             }
             // 状态时间线：3504/3505 应答 + 携带任务事件的推送（20013/20015/20025/20026）
             const isEventCmd =
@@ -334,6 +353,8 @@ export default {
       radarWrites,
       stateById,
       pushShape,
+      removals,
+      readds,
       marchResp,
       claimByPos,
       energyPushes,
@@ -347,7 +368,17 @@ export default {
 
   // ── 一致性体检 ────────────────────────────────────────────────────────
   runVerify(S, rep) {
-    const { radarWrites, stateById, claimByPos, energyPushes, pushShape, signTimeline } = S;
+    const {
+      radarWrites,
+      stateById,
+      claimByPos,
+      energyPushes,
+      pushShape,
+      signTimeline,
+      removals,
+      readds,
+      respByRt,
+    } = S;
 
     /** 发包那一刻该实例的已知状态（时间线二分回溯，复现 feat 账本视角） */
     const stateAt = (id, t) => snapshotAt(stateById.get(String(id)) || [], t);
@@ -637,6 +668,42 @@ export default {
         }
       }
       rep.check('3508 领奖须当场 state=' + ST_FINISH, '领奖时序', pass, fail, skip, fails);
+    }
+
+    // ── 维度：20015 opt1 移除后不得再领（HARD，防 radar_key_106 循环）──────────
+    // 实证（2026-12-11 21:32，store/log/11981629951662）：玩家在游戏 UI 抢先领奖后，20015 opt1 携 state=4
+    //   旧快照到达；旧入账把它 upsert 回账本 → 3508 每 2s 重领同一 id，服务器回 radar_key_106
+    //   （字典=雷达数据错误）连弹 10 次。判据：移除通知后、同 id 下一次 opt2 再上架前，不得再发被拒的 3508。
+    //   两点排除误报（11-06 录制实证）：① s=0 的 3508 是「领奖成功 → 移除推送」同拍乱序，不是循环；
+    //   ② opt2 再上架后同 id 可合法再领（id=21099058 移除 10s 后 opt2 再上架，后续 3508 s=0）。
+    {
+      let pass = 0;
+      let fail = 0;
+      const fails = [];
+      for (const rm of removals) {
+        const readd = readds.find((a) => a.id === rm.id && a.ts > rm.ts);
+        const right = readd ? readd.ts : Infinity;
+        const laterRejected = radarWrites.find((w) => {
+          if (w.cmd !== CMD_GET_REWARD || String(w.body.id) !== rm.id) return false;
+          if (w.t < rm.ts || w.t >= right) return false;
+          const r = respByRt.get(w.t);
+          return !!r && Number(r.s) !== 0;
+        });
+        if (!laterRejected) pass++;
+        else {
+          fail++;
+          if (fails.length < 3)
+            fails.push(
+              '20015 opt1 移除后仍发 3508 被拒: id=' +
+                rm.id +
+                ' @+' +
+                ((laterRejected.t - rm.ts) / 1000).toFixed(1) +
+                's s=' +
+                respByRt.get(laterRejected.t).s,
+            );
+        }
+      }
+      rep.check('20015 移除后不得再领奖（防 radar_key_106 循环）', '领奖时序', pass, fail, 0, fails);
     }
 
     // ── 维度：完成即领（HARD）凡观测到 state=4 的实例，其后必须出现同 id 的 3508 ──────

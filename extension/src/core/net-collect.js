@@ -14,6 +14,8 @@ import { createLog } from './log.js';
 import { NS } from './constants.js';
 import { getUid } from './player.js';
 import { netApi } from './net.js';
+import { loopbackUrl, portFromConfig } from './dashcam-endpoint.js';
+import { redactJsonText } from './redact.js';
 
 /**
  * 录制器接口面具名导出（供 registry 走 ESM import，替代 window.pocketcc.netCollect 全局摸取）。
@@ -40,7 +42,7 @@ export let netCollectApi = null;
   var uid = 'anon';
   /** @type {number} 本次录制启动时刻（毫秒），供 dashcam 生成可读文件名 */
   var startTs = 0;
-  /** @type {object} 当前生效配置 { ingestUrl, flushSec } */
+  /** @type {object} 当前生效配置 { port, flushSec, note } */
   var cfg = {};
   /** @type {string[]} 待落盘的 NDJSON 行缓冲 */
   var pending = [];
@@ -109,7 +111,7 @@ export let netCollectApi = null;
   function onEntry(e) {
     var line;
     try {
-      line = JSON.stringify(e);
+      line = redactJsonText(JSON.stringify(e));
     } catch (err) {
       return;
     } // 循环引用等极端载荷：丢弃该条，不阻断
@@ -153,7 +155,9 @@ export let netCollectApi = null;
           __ns: NS,
           dir: 'main->bridge',
           op: 'dashcam-flush',
-          url: cfg.ingestUrl,
+          port: cfg.port,
+          // 兼容老壳：老 bridge/background 只认 url，新壳只认 port（后台最终只取 loopback 端口）
+          url: loopbackUrl(cfg.port, 'ingest'),
           session: sessionId,
           ndjson: ndjson,
           uid: uid,
@@ -163,7 +167,7 @@ export let netCollectApi = null;
         },
         '*',
       );
-      log.debug('flush %d lines%s -> %s', n, done ? ' [done]' : '', cfg.ingestUrl);
+      log.debug('flush %d lines%s -> 127.0.0.1:%d', n, done ? ' [done]' : '', cfg.port);
     } catch (err) {
       log.warn('flush postMessage failed, dropped %d lines.', n, err);
     }
@@ -172,7 +176,7 @@ export let netCollectApi = null;
 
   /**
    * 开始录制。幂等：已在录制则按新配置刷新转发地址/间隔/note。
-   * @param {object} config { enabled, ingestUrl, flushSec, note, ... }
+   * @param {object} config { enabled, port, flushSec, note, ... }
    * @returns {boolean} 是否已进入录制态
    */
   function start(config) {
@@ -217,9 +221,9 @@ export let netCollectApi = null;
     recording = true;
     restartTimer();
     log.info(
-      'recording started. session=%s url=%s flushSec=%d note=%s',
+      'recording started. session=%s port=%d flushSec=%d note=%s',
       sessionId,
-      cfg.ingestUrl,
+      cfg.port,
       cfg.flushSec,
       cfg.note || '-',
     );
@@ -227,13 +231,13 @@ export let netCollectApi = null;
   }
 
   /**
-   * 刷新转发地址、落盘间隔与预填标签 note；重开定时器（flushSec 可能变了）。
+   * 刷新转发端口、落盘间隔与预填标签 note；重开定时器（flushSec 可能变了）。
    * 仅在 recording=true 时被 start 的幂等分支或面板热更调用。
    * @param {object} config
    */
   function applyConfig(config) {
     cfg = {
-      ingestUrl: (config && config.ingestUrl) || 'http://127.0.0.1:7391/ingest',
+      port: portFromConfig(config, 'ingestUrl'),
       flushSec:
         config && typeof config.flushSec === 'number' && config.flushSec > 0 ? config.flushSec : 2,
       note: config && typeof config.note === 'string' ? config.note.trim() : '',

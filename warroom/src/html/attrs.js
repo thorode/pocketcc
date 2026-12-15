@@ -182,7 +182,7 @@ export function makeAttrs(ctx, data, ui, parts) {
         '按属性大类累加（生命/攻击/防御/伤害加深/伤害减免/兵种克制 · 攻守并排）',
         cmpSummary(attrCatAgg()),
         divergingRows(attrCatAgg()) +
-          `<div class="note">把全部来源视图（机甲/装备/天赋/军阵/英雄/皮肤…）的增益按属性大类求和：万分比÷100→%、绝对值另起一行不混算；同一类同名跨来源合并，Δ 为攻守差（占优侧高亮）。逐属性名/逐来源的细粒度见下方「增益属性对比」与「属性模块构成」。</div>`,
+          `<div class="note">把全部来源视图（机甲/装备/天赋/军阵/英雄/皮肤…）的增益按属性大类求和：万分比÷100→%、绝对值另起一行不混算；同一类同名跨来源合并，Δ 为攻守差（占优侧高亮）。机甲只取服务端权威总账 <code>trace:MECHA</code>（芯片/技能/重装母舰为其拆分项，不叠加双计）。逐属性名/逐来源的细粒度见下方「增益属性对比」与「属性模块构成」。</div>`,
       ) +
       // 1. 增益属性对比（全场聚合视图）
       openCard(
@@ -237,7 +237,7 @@ export function makeAttrs(ctx, data, ui, parts) {
       cmpSummary(m.pairs),
       divergingRows(m.pairs) +
         detail +
-        `<div class="note">来源视图：<code>${esc(viewTxt)}</code>。组级蝴蝶＝本组各 source_view 的增益属性按名累加（与上半「增益对比」全场聚合同原语、不同口径：那里跨全部视图、这里只本组）；逐件明细默认折叠。本组命中 buff_effects ${m.rowCnt} 行（蝴蝶中 pairs 只 sum 有中文名且匹配 BUFF_ATTR_RE 的属性行，所以卡片标题行数和蝴蝶行数可以不一致，属数据特性）。</div>`,
+        `<div class="note">来源视图：<code>${esc(viewTxt)}</code>。组级蝴蝶＝本组「属性口径视图」的增益属性按名累加（口径视图缺省为全部 source_view；机甲组只取服务端 MECHA 总账 <code>trace:MECHA</code>，芯片/技能/重装母舰行是它的拆分项，相加会重复计数）；与上半「增益对比」全场聚合同原语、不同口径（那里跨全部视图、这里只本组）。逐件明细默认折叠。本组命中 buff_effects ${m.rowCnt} 行（蝴蝶中 pairs 只 sum 有中文名且匹配 BUFF_ATTR_RE 的属性行，所以卡片标题行数和蝴蝶行数可以不一致，属数据特性）。</div>`,
     );
   };
   const attrModules = () => {

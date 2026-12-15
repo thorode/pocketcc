@@ -12,6 +12,7 @@
 import {
   BUNDLE_TIMEOUT_MS,
   CACHE_KEY,
+  CACHE_SCHEMA,
   CHECK_INTERVAL_MIN,
   LATEST_TIMEOUT_MS,
   PREF_KEY,
@@ -21,7 +22,6 @@ import {
   STATE,
   STATE_KEY,
   WAKE_MIN_INTERVAL_MS,
-  assertDashcamUrl,
   bumpFuse,
   configured,
   fuseState,
@@ -35,10 +35,14 @@ import {
   shellUrl,
   shouldCheck,
   tagsFor,
+  verifyCachedBundle,
   verifyIntegrity,
 } from './core/update.js';
 import { CRED_KEY, GAME_HOME, STARTUP_KEY } from './core/constants.js';
 import { planStartupOpen, startupPrefsOf } from './core/startup-plan.js';
+import { updateTokenInDoc } from './core/accounts-io.js';
+import { normalizePort } from './core/dashcam-endpoint.js';
+import { redactJsonText } from './core/redact.js';
 
 /** @type {string} 定时复检的 alarm 名（MV3 SW 会被回收，只能用 alarms，不能用 setInterval） */
 const ALARM = 'pcc-update';
@@ -245,47 +249,40 @@ function publish() {
 }
 
 /**
- * 读已下载远程配置（内存镜像优先；text 为空的半截记录按不存在处理，不得被应用）
- * @returns {Promise<{ver:string, text:string, sha256:string, ts:number}|null>}
+ * 读已下载远程体：内存镜像优先，首次读盘必须重新验签。
+ * 缓存键不是可信边界（页面可经 bridge 写入），text 为空的半截记录、旧版无签名记录、
+ * 摘要/签名不符的记录一律丢弃并清键，壳随后只能退到包内基线。
+ * @returns {Promise<{v:number, ver:string, text:string, sha256:string, sig:string, ts:number}|null>}
  */
 async function readCached() {
   if (cacheLoaded) return cached;
   cacheLoaded = true;
   try {
     const rec = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
-    const loaded =
-      rec && rec.text
-        ? {
-            ver: String(rec.ver || ''),
-            text: rec.text,
-            sha256: String(rec.sha256 || ''),
-            sig: String(rec.sig || ''),
-            ts: Number(rec.ts) || 0,
-          }
-        : null;
-    cached = loaded && (await verifyCached(loaded)) ? loaded : null;
-    if (rec && !cached) {
-      await chrome.storage.local.remove(CACHE_KEY).catch(() => {});
+    if (!rec || !rec.text) {
+      cached = null;
+      return cached;
     }
+    const v = await verifyCachedBundle(rec);
+    if (!v.ok) {
+      console.warn('[pocketcc bg] cached bundle rejected (%s), drop it', v.reason);
+      cached = null;
+      await chrome.storage.local.remove(CACHE_KEY).catch(() => {});
+      return cached;
+    }
+    cached = {
+      v: CACHE_SCHEMA,
+      ver: String(rec.ver || ''),
+      text: String(rec.text),
+      sha256: v.sha256 || String(rec.sha256 || ''),
+      sig: String(rec.sig || ''),
+      ts: Number(rec.ts) || 0,
+    };
   } catch (e) {
     console.warn('[pocketcc bg] remote config cache read failed', e);
     cached = null;
   }
   return cached;
-}
-
-/**
- * 应用前重新验签缓存正文。chrome.storage 对页面侧并非绝对可信，桥接层漏洞或旧版写入都可能留下伪正文。
- * 这里缺签名/摘要不符/签名不符一律拒绝应用并清缓存，宁可退回本地默认配置。
- * @param {{ver:string, text:string, sha256?:string, sig?:string}} rec 待应用缓存
- * @returns {Promise<boolean>} 是否允许作为远程配置正文
- */
-async function verifyCached(rec) {
-  if (!configured()) return false;
-  const v = await verifyIntegrity(rec.text, rec.ver, { sha256: rec.sha256, sig: rec.sig });
-  if (v.ok) return true;
-  console.warn('[pocketcc bg] cached remote config rejected (%s)', v.reason);
-  return false;
 }
 
 /**
@@ -402,8 +399,14 @@ function runCheck(opts) {
         const text = await timedText(fileUrl, BUNDLE_TIMEOUT_MS, 'bundle');
         const v = await verifyIntegrity(text, d.ver, tags);
         if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
-        cached = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
-        cached.sig = tags.sig;
+        cached = {
+          v: CACHE_SCHEMA,
+          ver: d.ver,
+          text: text,
+          sha256: v.sha256,
+          sig: String(tags.sig),
+          ts: Date.now(),
+        };
         cacheLoaded = true;
         await chrome.storage.local.set({ [CACHE_KEY]: cached });
         snap.notes = String(latest.notes || '');
@@ -807,9 +810,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, err: why(e) }));
     return true;
   }
+  if (msg && msg.type === 'pcc-cred-refresh') {
+    // MAIN 只能提交「本次登录 token」，不能读库；记录存在与否、属于哪个 uid 都在后台判定。
+    const token = String(msg.token || '');
+    if (!token || token.length > 16384) {
+      sendResponse({ ok: false, err: 'bad token' });
+      return false;
+    }
+    chrome.storage.local
+      .get(CRED_KEY)
+      .then((raw) => {
+        const r = updateTokenInDoc(raw[CRED_KEY], token);
+        if (!r.changed) return r;
+        return chrome.storage.local
+          .set({ [CRED_KEY]: r.doc })
+          .then(() => ({ changed: true, uid: r.uid, serverId: r.serverId }));
+      })
+      .then((r) =>
+        sendResponse({
+          ok: true,
+          data: { changed: !!r.changed, uid: r.uid || '', serverId: r.serverId || 0 },
+        }),
+      )
+      .catch((e) => sendResponse({ ok: false, err: why(e) }));
+    return true;
+  }
   if (msg && (msg.type === 'dashcam-flush' || msg.type === 'dashcam-log-flush')) {
     // 异步回执：return true 保持端口；失败/无接收器回 err 仅供诊断，bridge 侧已忽略、不阻断录制。
-    const task = msg.type === 'dashcam-flush' ? ingest(msg) : ingestLog(msg);
+    const task = ingest(msg);
     task
       .then((status) => sendResponse({ ok: status }))
       .catch((e) => sendResponse({ err: String(e) }));
@@ -905,59 +933,72 @@ function wdCheck() {
   });
 }
 
+/** @type {number} 单批上送体上限（正常批次 256KB/128KB，超限说明调用方异常） */
+const DASHCAM_MAX_BYTES = 16 * 1024 * 1024;
+/** @type {number} dashcam POST 超时；本地接收器无响应时不能把 SW 拖死 */
+const DASHCAM_TIMEOUT_MS = 10000;
+
 /**
- * 把一批 NDJSON POST 到本地 dashcam。URL 来自页面消息，故按通道精确校验后才会发请求。
- * @param {string} url 目标端点
- * @param {object} headers 附加请求头
- * @param {string} ndjson 待落盘内容
- * @param {'ingest'|'log'} kind 通道类型
- * @returns {Promise<number>} HTTP 状态码
+ * 从消息里取 dashcam 端口：优先 port；老版本正文只带 url 时，只接受 loopback 主机并取其端口。
+ * 非 loopback / 非法 URL 一律回落默认端口——绝不把消息里的主机名当请求目标。
+ * @param {{port?:*, url?:*}} msg 上送消息
+ * @returns {number}
  */
-async function postDashcam(url, headers, ndjson, kind) {
-  if (!assertDashcamUrl(url, kind)) throw fail(`dashcam ${kind} URL rejected`, 'bad-url');
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: Object.assign({ 'content-type': 'application/x-ndjson' }, headers),
-    body: String(ndjson || ''),
-  });
-  return res.status;
+function dashcamPortOf(msg) {
+  if (msg.port !== undefined && msg.port !== null && msg.port !== '') {
+    return normalizePort(msg.port);
+  }
+  if (typeof msg.url === 'string') {
+    try {
+      const u = new URL(msg.url);
+      if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+        return normalizePort(u.port || 7391);
+      }
+    } catch (e) {
+      // 非法 URL：回落默认端口
+    }
+  }
+  return 7391;
 }
 
 /**
- * 报文上送：携会话元数据头供 dashcam 命名与建索引。
- * @param {{url?:string, session?:string, ndjson?:string, uid?:string, startTs?:number, note?:string, done?:boolean, run?:string}} msg
+ * 把一批 NDJSON 报文 POST 到本机 dashcam（固定 127.0.0.1:<port>/ingest|log）。
+ * URL 由端口拼死，消息体里的 url 只在老壳兼容时用来取端口，不能决定主机/路径。
+ * @param {{type?:string, port?:*, url?:*, session?:string, ndjson?:string, uid?:string, startTs?:number, note?:string, done?:boolean, run?:string}} msg
  * @returns {Promise<number>} HTTP 状态码
  */
-function ingest(msg) {
-  return postDashcam(
-    msg.url,
-    {
-      'x-session': String(msg.session || ''),
-      'x-run': String(msg.run || ''),
-      'x-uid': String(msg.uid || ''),
-      'x-start': String(msg.startTs || ''),
-      // HTTP 头只能携 Latin-1；note 可能含中文，必须 percent 编码，dashcam 侧 decodeURIComponent。
-      'x-note': encodeURIComponent(String(msg.note || '')),
-      'x-done': msg.done ? '1' : '',
-    },
-    msg.ndjson,
-    'ingest',
-  );
-}
-
-/**
- * 日志上送：与报文共用受控 POST，但只允许 /log 端点。
- * @param {{url?:string, run?:string, uid?:string, ndjson?:string}} msg
- * @returns {Promise<number>} HTTP 状态码
- */
-function ingestLog(msg) {
-  return postDashcam(
-    msg.url,
-    {
-      'x-run': String(msg.run || ''),
-      'x-uid': String(msg.uid || ''),
-    },
-    msg.ndjson,
-    'log',
-  );
+async function ingest(msg) {
+  const path = msg.type === 'dashcam-log-flush' ? 'log' : 'ingest';
+  const url = `http://127.0.0.1:${dashcamPortOf(msg)}/${path}`;
+  // 最后一道脱敏：即使跑的是旧远程体（自身不含脱敏），落盘前也把 token 字段换成 ***。
+  const body = redactJsonText(String(msg.ndjson || ''));
+  if (body.length > DASHCAM_MAX_BYTES) throw new Error('dashcam payload too large');
+  const uid = /^[A-Za-z0-9_-]{1,32}$/.test(String(msg.uid || '')) ? String(msg.uid) : 'anon';
+  const session = /^[A-Za-z0-9._-]{1,120}$/.test(String(msg.session || ''))
+    ? String(msg.session)
+    : '';
+  const run = /^[A-Za-z0-9._-]{1,120}$/.test(String(msg.run || '')) ? String(msg.run) : '';
+  const start = Number.isFinite(Number(msg.startTs)) ? String(Math.trunc(Number(msg.startTs))) : '';
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), DASHCAM_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-ndjson',
+        'x-session': session,
+        'x-run': run,
+        'x-uid': uid,
+        'x-start': start,
+        // HTTP 头只能携 Latin-1；note 可能含中文，必须 percent 编码，dashcam 侧 decodeURIComponent。
+        'x-note': encodeURIComponent(String(msg.note || '').slice(0, 200)),
+        'x-done': msg.done ? '1' : '',
+      },
+      body: body,
+      signal: ctl.signal,
+    });
+    return res.status;
+  } finally {
+    clearTimeout(timer);
+  }
 }

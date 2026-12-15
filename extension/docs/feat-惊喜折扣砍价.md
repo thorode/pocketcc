@@ -12,6 +12,10 @@
 - 本 feat 监听聊天消息（频道 `push` + 私聊 `pm` 两类信封都订阅 = 全频道），认出砍价分享卡即直发 4124，不点卡、不开 UI、不移动。
 - 判据：`llm.t === ChatShareLinkType.BARGAIN(3)` 或带 `bargain_aid`（与 `feats/system/chat/classify.js` 同口径）。
 - 分享者 uid = 聊天消息发件人（FUuid）；**自己的分享跳过**（砍自己无意义/必拒）。按 `uid|aid|itemId` 去重。
+- 场景门控（2026-12-12 真机实证后收紧）：仅本服 `homeland` 的 base/world 生效（`kinds:['homeland']`、`places:['base','world']`）。
+  跳盟决/跨服/KVK/无双等敌对地图时 reactor 自动 pause（摘聊天订阅、清定时器），面板显示「当前场景/地图不适用」；
+  秘境（pab）原本由隔离分支拦住，同样不跑。分享、砍价、自动兑换三者随整卡一起暂停；回到本服自动恢复。
+  （旧版不声明门控 = 全放行，0 点跨服登录盟决期间仍照常分享/兑换。）
 
 ## 协议（公开 H5 实证）
 

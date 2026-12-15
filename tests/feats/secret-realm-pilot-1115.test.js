@@ -494,13 +494,13 @@ test('E 点型闸：异点战斗读瓦片快照 pt（BOSS 点也拦）；点型�
   assert.equal(lostLogs(c.logs).length, 1, '点型读不到保持旧行为（⓪ 还有硬检查）');
 });
 
-test('警告验真：新鲜快照确证本点无敌方 UID → 忽略（BOSS 争夺计数/到点噪声）', () => {
+test('警告验真：176 平台新鲜快照确证无敌方 UID → 忽略（到点噪声）', () => {
   const { eng, logs } = mkEngineBase({
     startPoint: { x: 175, y: 177 },
-    pointType: 178,
+    pointType: 176,
     members: [],
   });
-  eng.onTilePush(tileEv(175, 177, 178, []));
+  eng.onTilePush(tileEv(175, 177, 176, []));
   eng.onWarnPush({ data: { num: 25 } });
   assert.equal(noFoeLogs(logs).length, 1, '空队快照 → 判误告忽略');
   assert.equal(eng.debugState().phase.threat, false, '威胁位不得置起');

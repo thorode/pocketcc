@@ -24,6 +24,8 @@
 import { createLog, setSink } from './log.js';
 import { NS } from './constants.js';
 import { getUid } from './player.js';
+import { loopbackUrl, portFromConfig } from './dashcam-endpoint.js';
+import { redactJsonText } from './redact.js';
 
 /**
  * 上送器接口具名导出（供 registry 走 ESM import，口径同 netCollectApi）。
@@ -45,7 +47,7 @@ export let logCollectApi = null;
   var runId = '';
   /** @type {string} 当前玩家 uid（未登录为 anon），供 dashcam 分目录 */
   var uid = 'anon';
-  /** @type {object} 当前生效配置 { logUrl, flushSec, minLvl } */
+  /** @type {object} 当前生效配置 { port, flushSec, minLvl } */
   var cfg = {};
 
   /**
@@ -103,6 +105,7 @@ export let logCollectApi = null;
         msg += ' ' + String(e.rest);
       }
     }
+    msg = redactJsonText(msg);
     if (msg.length > MAX_MSG) msg = msg.slice(0, MAX_MSG) + '…[truncated]';
     var last = pending[pending.length - 1];
     if (last && last.lvl === e.lvl && last.mod === e.mod && last.msg === msg) {
@@ -171,7 +174,9 @@ export let logCollectApi = null;
           __ns: NS,
           dir: 'main->bridge',
           op: 'dashcam-log-flush',
-          url: cfg.logUrl,
+          port: cfg.port,
+          // 兼容老壳：老 bridge/background 只认 url，新壳只认 port（后台最终只取 loopback 端口）
+          url: loopbackUrl(cfg.port, 'log'),
           run: runId,
           uid: uid,
           ndjson: ndjson,
@@ -190,7 +195,7 @@ export let logCollectApi = null;
 
   /**
    * 开始上送。幂等：已在跑则按新配置刷新（热更地址/间隔/级别）。
-   * @param {object} config { enabled, logUrl, flushSec, minLvl }
+   * @param {object} config { enabled, port, flushSec, minLvl }
    * @returns {boolean} 是否进入上送态
    */
   function start(config) {
@@ -205,9 +210,9 @@ export let logCollectApi = null;
     running = true;
     restartTimer();
     log.info(
-      'log shipping started. run=%s url=%s flushSec=%d minLvl=%s',
+      'log shipping started. run=%s port=%d flushSec=%d minLvl=%s',
       runId,
-      cfg.logUrl,
+      cfg.port,
       cfg.flushSec,
       cfg.minLvl,
     );
@@ -217,7 +222,7 @@ export let logCollectApi = null;
   /** 刷新配置并按新间隔重开定时器；顺带纠偏 uid（热更路径也校，覆盖 start 幂等分支）。 */
   function applyConfig(config) {
     cfg = {
-      logUrl: (config && config.logUrl) || 'http://127.0.0.1:7391/log',
+      port: portFromConfig(config, 'logUrl'),
       flushSec:
         config && typeof config.flushSec === 'number' && config.flushSec > 0 ? config.flushSec : 5,
       minLvl:

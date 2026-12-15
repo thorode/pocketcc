@@ -36,6 +36,8 @@ const {
   normalize,
   applyEventTo,
   isTaskEvent,
+  isTaskRemoval,
+  applyPushTo,
   resolveType,
   actionFor,
   candCmp,
@@ -50,9 +52,17 @@ const {
   UNSUPPORTED_TYPES,
   ST_FINISH,
   CMD_DEFEND,
+  PUSH_STATUS_CHANGE,
+  PUSH_ADD_ONE_TASK,
+  PUSH_DAYGROUP_CHANGE,
   SIGN_MAX,
   cfg,
   RALLY_WAIT_TIME,
+  isQueueFull,
+  SEND_OK,
+  SEND_REJECTED,
+  SEND_NOT_SENT,
+  SEND_QUEUE_FULL,
 } = mod;
 
 test('normalize：产出 {preset, minStamina, darkAction}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界；darkAction 仅认 attack、其余含缺省归 rally', () => {
@@ -464,6 +474,60 @@ test('isTaskEvent：20013/20025 的裸事件形态必须识别（录制实证样
   assert.ok(!isTaskEvent([bare]), '数组本体不是单条事件');
 });
 
+test('applyPushTo：20015 optionType=1 是领奖后移除（按 id 删除，绝不回灌 state=4）；opt2 新增与 20026 opt1 链推进仍入账', () => {
+  const map = new Map();
+  applyEventTo(map, { id: 21099031, taskId: 40001, state: ST_FINISH, x: 368, y: 508 });
+
+  // ① 移除：opt1 携带移除前 state=4 快照。旧实现把它 upsert 回账本 → 下一拍重领吃 radar_key_106
+  applyPushTo(map, PUSH_ADD_ONE_TASK, {
+    optionType: 1,
+    events: [{ id: 21099031, taskId: 40001, state: ST_FINISH, x: 368, y: 508 }],
+  });
+  assert.equal(map.has('21099031'), false, 'opt1 必须删除，而不是把 state=4 写回账本');
+
+  // ② 新增：opt2 的 state=0（新任务）与 state=4（进场即完成）都要入账
+  applyPushTo(map, PUSH_ADD_ONE_TASK, {
+    optionType: 2,
+    events: [{ id: 21099061, taskId: 40001, state: 0 }],
+  });
+  applyPushTo(map, PUSH_ADD_ONE_TASK, {
+    optionType: 2,
+    events: [{ id: 21099062, taskId: 4178, state: ST_FINISH }],
+  });
+  assert.equal(map.get('21099061').state, 0);
+  assert.equal(map.get('21099062').state, ST_FINISH);
+
+  // ③ 20026 opt1 是每日链「旧条已完成」：同号 optionType 也不能当移除
+  applyPushTo(map, PUSH_DAYGROUP_CHANGE, {
+    optionType: 1,
+    events: [{ id: 21099063, taskId: 10003, state: ST_FINISH }],
+  });
+  applyPushTo(map, PUSH_DAYGROUP_CHANGE, {
+    optionType: 2,
+    events: [{ id: 21099064, taskId: 10004, state: 0 }],
+  });
+  assert.equal(map.get('21099063').state, ST_FINISH, '20026 opt1 必须保留可领');
+  assert.equal(map.get('21099064').state, 0);
+
+  // 裸事件（20013）仍走单条 upsert；标量 blob（20016）不产条目
+  applyPushTo(map, PUSH_STATUS_CHANGE, { id: 21099065, taskId: 10004, state: 2 });
+  applyPushTo(map, 20016, { taskPoolSurplusNum: 3, scaned: 1, sign: 4 });
+  assert.equal(map.get('21099065').state, 2);
+  assert.equal(map.size, 5);
+
+  // 移除通知缺 events / 非数组不抛穿，也不误删其它条目
+  assert.doesNotThrow(() => applyPushTo(map, PUSH_ADD_ONE_TASK, { optionType: 1 }));
+  assert.doesNotThrow(() => applyPushTo(map, PUSH_ADD_ONE_TASK, { optionType: 1, events: null }));
+  assert.equal(map.size, 5);
+
+  // 判定谓词本身：只认 20015 opt1（数字串兼容），20026/opt2/缺载荷一律 false
+  assert.equal(isTaskRemoval(PUSH_ADD_ONE_TASK, { optionType: 1 }), true);
+  assert.equal(isTaskRemoval(PUSH_ADD_ONE_TASK, { optionType: '1' }), true);
+  assert.equal(isTaskRemoval(PUSH_ADD_ONE_TASK, { optionType: 2 }), false);
+  assert.equal(isTaskRemoval(PUSH_DAYGROUP_CHANGE, { optionType: 1 }), false);
+  assert.equal(isTaskRemoval(PUSH_ADD_ONE_TASK, null), false);
+});
+
 test('pickCandidate：当日拉黑的实例不再被选中，也不被归因成 no-preset', () => {
   const mk = (id, dayGroupId) => ({
     id,
@@ -713,4 +777,21 @@ test('pickCandidate：onlyStart（exec 在途档）只放行认领，占兵型�
   });
   assert.equal(none.pick, null);
   assert.equal(none.gated, false);
+});
+
+test('isQueueFull：只认 world_130516 瞬态队满；其它业务拒/成功/空值一律 false，且队满态与既有三态互斥', () => {
+  // 真机实录 2026-12-12 01:15 应答：s=3 且信封 d="world_130516"（net 层归一进 ret.reason）
+  assert.equal(isQueueFull({ code: 3, reason: 'world_130516' }), true);
+  // 同类业务拒不得混入：雷达数据错误/限流仍走既有 reject 通道
+  assert.equal(isQueueFull({ code: 3, reason: 'radar_key_106' }), false);
+  assert.equal(isQueueFull({ code: 3, reason: 'march_time_control_info001' }), false);
+  assert.equal(isQueueFull({ code: 3, reason: null }), false);
+  assert.equal(isQueueFull({ code: 0, reason: null }), false);
+  assert.equal(isQueueFull(null), false);
+
+  // 调用侧按等值分派：队满必须是独立第四态，不得撞上 OK/REJECTED/NOT_SENT
+  assert.equal(new Set([SEND_OK, SEND_REJECTED, SEND_NOT_SENT, SEND_QUEUE_FULL]).size, 4);
+
+  // 队满短歇间隔：分钟级回收，不做 15s 紧轮询
+  assert.equal(cfg.queueFullRetryMs, 30000);
 });

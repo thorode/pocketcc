@@ -10,6 +10,8 @@ export const CMD_MARCH_WORLD_POINT = 902;
 export const CMD_CREATE_RALLY = 1201;
 /** @type {number} RequestId.ITEM_USE：使用道具（补充体力，req {itemid,amount}） */
 export const CMD_ITEM_USE = 815;
+/** @type {number} RequestId.SEARCH_HAMMER_BOSS_MAXLEVEL：查战锤集结可搜最高等级（req {}，resp d JSON {level,...}） */
+export const CMD_SEARCH_HAMMER_MAXLEVEL = 1029;
 /** @type {number} push PUSH_USER_ENERGY：体力变化推送（唤醒重判体力闸） */
 export const PUSH_ENERGY = 10021;
 /** @type {number} push PUSH_FIND_REFUGEECAMP：用求救信开营后服务器回推营地坐标 {x,y}（难民营落点唯一来源，非 906 搜索） */

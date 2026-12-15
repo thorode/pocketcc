@@ -3,8 +3,9 @@
  *
  * 四种点型策略（与旧 if 分支逐位等价）：
  *   • 172 野怪 → monster：固定驻留 driveStayMonsterMs，等拍宠/交战结算；
- *   • 173 井 / 163 掉落箱 → resource：拿空当拍即走（判空由 pilot 喂 isEmpty，两路料源皆服务器结算后权威态），
- *     无驻留地板；拿不空受天花板 driveWorkMaxMs 兜底；
+ *   • 173 井 / 163 掉落箱 → empty 两段式：队长领取阶段（拿不空受天花板 driveWorkMaxMs 兜底）→
+ *     队长领完（f.captainDone）后进入「队员拾取窗口」（f.mateUntil，面板 driveMateDwell，默认 5s，0=领完即走）；
+ *     井/箱被全员领空（f.isEmpty）任何时候当拍即走，不等窗口/天花板；
  *   • 161 商店 → shop：动态驻留 max(基墙, 缺口×driveShopUnitMs) 封顶 基墙+driveShopExtraMs，
  *     驻留满后缺口未补再续留至多 driveShopExtraMs（分段轮询，补满当拍即走）；
  *   • 其余（176/177/178/174…）→ dwell：driveWorkDwellMs；BOSS 相关点加三条提前离点判据
@@ -53,7 +54,8 @@ export function enter(pt, f) {
     patch.workUntil = now + (Number(t.driveStayMonsterMs) || 0);
   } else if (pt === PAB_RESOURCE || pt === PAB_DROP) {
     patch.workMode = 'empty';
-    // 拿空当拍即走，无驻留地板（旧 resDwellMs 动态地板已废：判空两路料源皆服务器结算后态，地板属冗余驻留）
+    // 两段式（见 tick empty）：队长领取阶段无驻留地板；领完后由 pilot 起队员窗口（mateUntil）。
+    //   本截止只兜「一直没等到队长领完信号」的极端形态（载荷双缺/持续失败），防死守。
     patch.workUntil = 0;
     patch.workDeadline = now + t.driveWorkMaxMs;
   } else if (pt === PAB_SHOP) {
@@ -90,7 +92,8 @@ export function enter(pt, f) {
  * @param {object} s 相位状态 {workMode,workUntil,workDeadline}
  * @param {object} f 事实包：
  *   now 毫秒；key 点位键；d 面板 drive 配置；t tuning；
- *   isEmpty 三路判空结果（empty 档）；
+ *   isEmpty 真空判据（empty 档：21522/21532 全量快照 free==0，即井/箱被全员领空）；
+ *   captainDone（empty 档：pickup 回灌「本轮无我可领候选」）与 mateUntil（队员窗口截止时刻，0=未启动/零窗口）；
  *   captureBusy/bossLeaveWhy/bossWin/bossLiveHere（BOSS 档提前离点判据，pilot 预先算好；
  *   empty 档只喂 bossWin：BOSS 窗中断，问题21②）；
  *   sausageHave/sausageTarget（shop 缺口续留）；shopGiveUp（刷店止损信号，四-2：true 时缺口也不续留）
@@ -112,22 +115,55 @@ export function tick(pt, s, f) {
         },
       };
     }
+    // 真空（井/箱被全员领空）任何时候当拍即走：队员也无从拾取，没必要等窗口/天花板
+    //   （判据只认 21522/21532 全量快照 free==0；rTime 是刷新倒计时、exhausted 是「我没得采」，都不是真空）
     if (f.isEmpty) {
-      // 拿空当拍即走：判空两路（21522/21532 账归零 / 快照 rTime/iNum）皆服务器结算后权威态，
-      //   不存在「离队丢结算」窗，旧 settle 结算窗与动态驻留地板均属冗余驻留（已废）。
       return { leave: true, sleep: 0 };
     }
-    if (now >= s.workDeadline) {
+    const deadline = Number(s.workDeadline) || 0;
+    if (!f.captainDone) {
+      // 队长领取阶段：未领完就分段轮询，等下一批载荷/重试；到兜底天花板仍未领完则强制离点
+      if (deadline && now >= deadline) {
+        return {
+          leave: true,
+          sleep: 0,
+          log: {
+            tpl: 'pilot: %s captain still not done at fallback ceiling, leave point. reason=res_ceiling',
+            args: [f.key],
+          },
+        };
+      }
+      return {
+        leave: false,
+        sleep: deadline ? Math.min(t.driveScanMs, deadline - now) : t.driveScanMs,
+      };
+    }
+    // 队长已领完 → 队员拾取窗口：原地停留供队员继续拾取；井被队员领空（上面的 isEmpty）或窗口到期即走。
+    //   窗口 0（mateUntil=0）＝领完即走，等价用户「领完自己所需的立即撤离」。
+    const until = Number(f.mateUntil) || 0;
+    if (!until || now >= until) {
       return {
         leave: true,
         sleep: 0,
         log: {
-          tpl: 'pilot: %s scouted empty, hit fallback ceiling, leave point. reason=empty_ceiling',
+          tpl: 'pilot: %s teammate pickup window ended, leave point. reason=mate_window_done',
           args: [f.key],
         },
       };
     }
-    return { leave: false, sleep: Math.min(t.driveScanMs, s.workDeadline - now) };
+    if (deadline && now >= deadline) {
+      return {
+        leave: true,
+        sleep: 0,
+        log: {
+          tpl: 'pilot: %s hit fallback ceiling inside teammate window, leave point. reason=res_ceiling',
+          args: [f.key],
+        },
+      };
+    }
+    let sleep = until - now;
+    if (deadline) sleep = Math.min(sleep, deadline - now);
+    return { leave: false, sleep: Math.min(t.driveScanMs, Math.max(0, sleep)) };
   }
   // dwell 相位：BOSS 点提前离点（不等满驻留）——现场瓦片判死或投喂窗且无石头可领
   if (bossish(pt)) {

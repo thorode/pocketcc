@@ -7,7 +7,7 @@
 ## 0. 修复状态（2026-12-02）
 
 - **SEC-001 已修复**：`bridge.js` 拒绝经通用 storage 代理写入 `pccupd:*` 升级三键；`background.js` 读取缓存时重新做 SHA-256 + ECDSA P-256 验签，无 `sig` 或验签失败即删除缓存并退回包内默认配置。
-- **SEC-002 已修复**：`update.js` 新增 `assertDashcamUrl()`，后台按 `http://127.0.0.1(:7391)/ingest|/log` 或 `http://localhost(:7391)/ingest|/log` 精确白名单校验；报文与日志分流到各自端点。
+- **SEC-002 已修复（2026-12-15 合并后加固）**：配置与消息只携带 loopback 端口，`background.js` 把目标固定拼成 `http://127.0.0.1:<port>/ingest|log`；旧 URL 仅提取 loopback 端口，非法主机回落默认 7391，并在落盘前做 token 脱敏、体积限制与超时控制。
 - **SEC-003 已修复（方案 A）**：删除 `shell.js` 与 `new Function`/`eval` 执行链；`manifest.content_scripts` 直接注入固定主程序，OSS 只下发受限 JSON 配置。
 - **SEC-004 已修复**：改为 ECDSA P-256 非对称验签，客户端只内置公钥，不再包含共享 HMAC 密钥。
 - **SEC-005 属产品行为**：自动登录仍在本地读写游戏 token，应保持透明提示。
@@ -121,7 +121,7 @@
 处置结果：
 
 1. **SEC-001 已修复**：`postMessage` 通用存储代理禁止写升级三键，缓存读取时二次验签。
-2. **SEC-002 已修复**：上送 URL 只认本地 dashcam 两个固定端点。
+2. **SEC-002 已修复**：上送目标由 background 固定为 `127.0.0.1:<port>/ingest|log`，页面只能选合法的 loopback 端口。
 3. **SEC-003 已修复**：远程执行 JS 的链路已删除，改为方案 A（只发配置/规则）。
 4. `README.md` 已同步当前安全状态；如后续要恢复远程代码更新，必须先做非对称签名与用户确认。
 
@@ -213,3 +213,16 @@
 - **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 419 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`git grep` 全树无 `dist/shell.js` 或 `src/shell.js` 引用。
 - **验证**：安全与更新相关 10 项测试全部通过（`update-integrity` 需加 `--experimental-global-webcrypto`，Node 18.6.0 未默认暴露 `crypto.subtle`）；上游新增的 4 项测试 3 过 1 败，失败项是 `node:test` 无 `afterEach` 导出（同一环境根因）；ESLint 覆盖 11 个改动文件得 0 错误 0 警告；prettier 对 7 个改动文件 `--check` 全合规；`ui-snapshot.mjs --check` 40 个基线文件全部一致；`esbuild.config.mjs` 七个入口构建成功，壳身份摘要 `7a03eb4b`。
 - **未跑通的部分**：`dependency-cruiser` 仍受 Node 18.6.0 限制（`node:util` 无 `styleText`），与合并无关；需 Node 20.6+。
+
+### 7.3 上游合并复审（2026-12-15）
+
+- 合并来源：`oldmanpushcart/pocketcc` 的 `main`，本次 HEAD 为 `1c60d93`（相对 `ef7d8ac` 新增 51 个提交），本地加固线为 `827bae6`，合并基点 `ef7d8ac`。
+- **上游第五次带回后门，仍未回流**：`extension/src/shell.js` 在上游 `1c60d93` 中依然存在（`new Function(text)()`），`extension/manifest.json` 仍把 `dist/shell.js` 列入 `content_scripts`（MAIN world，document_idle）与 `web_accessible_resources`。本次合并未接受上游侧的该文件，合并结果里 `extension/src/shell.js` 不存在，manifest 只注入 `dist/remote.js`、`esbuild.config.mjs` 只有 `remote.entry.js` 一个支撑入口，`dist/shell.js` 全树引用为 0。
+- **本轮三处冲突处置**：
+  1. `extension/src/bridge.js`：import 行两侧并存，保留本地的 `CACHE_KEY/PREF_KEY/STATE_KEY` 与上游新增的 `isAllowedStorageKey`，桥接对 `storage.local.set` 同时过 `isAllowedStorageKey`（读）与 `canWriteStorageKey`（写），凭证库与升级键继续隔离。
+  2. `extension/src/background.js` 的缓存读取：采用上游的 `verifyCachedBundle(rec)` 路线（`CACHE_SCHEMA=2`，正文/摘要/签名三者绑定重验，旧版无签名缓存一律丢弃并清键），删除本地较弱的 `verifyCached(rec)`；下载落盘改为 `sig: String(tags.sig)`，保证应用前可复验。
+  3. `extension/src/background.js` 的 dashcam 上送：删除本地 `postDashcam(url, headers, ndjson, kind)` + `assertDashcamUrl(url, kind)` 的"消息自带 URL"路径，改用上游 `dashcamPortOf(msg)` + 单一 `ingest(msg)`——目标由 background 固定拼成 `http://127.0.0.1:<port>/ingest|log`，消息里的 URL 只允许提取 loopback 端口，非法主机回落默认 7391；另加 token 脱敏、16MB 体积上限与 10s 超时。
+- **上游本轮带进来的安全加固**（与拒绝项并存，全部保留）：`b96c168` 远程体缓存冷启动重验签、`08dc6ce` bridge 存储白名单隔离凭证库、`076f540` 登录成功只回写已存在记录的 token、`4ed4b83` dashcam 端点收口与落盘脱敏（新增 `core/redact.js`、`core/storage-policy.js`、`core/dashcam-endpoint.js`）。
+- **复扫结果**：`extension/src`、`mobile/js`、`mobile/android`、`scripts`、`tools` 共 474 个文件，`eval`、`new Function`、`importScripts`、`execScript` 命中 0；`git ls-files extension/src/shell.js` 为空。
+- **验证**：`npm test` 1717 项全过；`npm run verify`（lint / arch×3 / test / ui-snapshot / build）PASS 7 / FAIL 0；`npm run lint` 0 错误 1 警告（`src/bridge.js` 的 `sonarjs/no-duplicate-string`）；本地安全单测 `tests/core/security-postmessage.test.js` 已按新实现改写为「目标由 background 固定 loopback + 缓存走 `verifyCachedBundle` 重验」。
+- **未跑通/需注意**：`npm run ci:fast`（只查暂存文件）因上游带入的 17 个文件既有 prettier 格式差异失败，均为上游原样文件而非本次改动；`npm run format:check` 全仓 27 个文件同理。

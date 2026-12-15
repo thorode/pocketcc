@@ -149,40 +149,6 @@ function dist(ax, ay, bx, by) {
 }
 
 /**
- * 秒回连败计数的一步推进：本轮「发出攻打 → 回到停泊平台」耗时低于阈值记一次秒回，否则清零。
- *   阈值口径：1128 大BOSS 实测一轮约 2.0s（marchState 2→1 仅 41ms），正常小BOSS 4.6~5.4s、大BOSS 8~11s。
- * @param {number} streak 当前连续秒回数
- * @param {number} tripMs 本轮耗时（毫秒）
- * @param {number} quickMs 秒回阈值（毫秒）
- * @returns {number} 新的连续秒回数
- */
-export function nextQuickStreak(streak, tripMs, quickMs) {
-  const n = Math.max(0, Math.floor(Number(streak) || 0));
-  const trip = Number(tripMs);
-  const th = Number(quickMs);
-  if (!Number.isFinite(trip) || trip < 0 || !Number.isFinite(th) || th <= 0) return 0;
-  return trip < th ? n + 1 : 0;
-}
-
-/**
- * 秒回退避时长：达阈值后按 `base × 2^(streak-阈值)` 增长，上限 max；未达阈值回 0。
- *   温和退避（不清目标、不拉黑坐标）——1128 打到第 28 轮仍打死了 BOSS，本值只降低无效送兵频率。
- * @param {number} streak 连续秒回数
- * @param {number} threshold 触发阈值
- * @param {number} base 起点（毫秒）
- * @param {number} max 上限（毫秒）
- * @returns {number}
- */
-export function quickBackoffMs(streak, threshold, base, max) {
-  const n = Math.floor(Number(streak) || 0);
-  const th = Math.max(1, Math.floor(Number(threshold) || 1));
-  if (n < th) return 0;
-  const b = Math.max(1, Number(base) || 1);
-  const cap = Math.max(b, Number(max) || b);
-  return Math.min(cap, Math.round(b * Math.pow(2, n - th)));
-}
-
-/**
  * BOSS 攻打 + 石头拾取引擎（单条电平循环：先攻打档、再石头档）。
  */
 export class BossEngine {
@@ -236,12 +202,6 @@ export class BossEngine {
   #marchInFlight = false;
   /** @type {string} 在飞攻打的目标描述（日志用） */
   #marchTag = '';
-  /** @type {number} 最近一次攻打 8521 的发出时刻（毫秒；回到 176 平台时结算本轮耗时，0=无待结算轮） */
-  #lastLaunchAt = 0;
-  /** @type {number} 连续秒回次数（本轮 < tuning.bossQuickReturnMs 记一次，正常轮清零） */
-  #quickStreak = 0;
-  /** @type {boolean} 本轮是否见过「已离开平台」的在途采样（没有它时「平台停泊」只是发出瞬间的残影） */
-  #sawInflight = false;
   /** @type {number|-1} 最近一次见到的 reviveNum（-1=未初始化；增加=刚战败复活，清攻击锁） */
   #reviveSeen = -1;
   /**
@@ -291,22 +251,11 @@ export class BossEngine {
     const base = env.secret.getRoomBaseInfo();
     const S = env.secret.getNMarchState();
     const arrived = S && S.ARRIVED != null ? Number(S.ARRIVED) : 2;
-    // 在途证据采样（12-05 问题6）：发出后任一采样看到「已不在 176 平台停泊」（marchState 非 ARRIVED
-    //   或点位已变）才算这笔 8521 真成行；否则现状的「平台停泊」只是发出瞬间的未刷新残影。
-    if (
-      this.#lastLaunchAt &&
-      (Number(base && base.marchState) !== arrived ||
-        Number(base && base.pointType) !== PAB_BOSS_PLANE)
-    ) {
-      this.#sawInflight = true;
-    }
     // 复活清攻击锁（12-05 问题9）：reviveNum 增加 = 刚战败复活（可能在商店重生）——战前/被拉线
-    //   期间写的退避、在飞、秒回账全部作废，回平台后立即恢复攻打。首拍只记基线（-1）不触发。
+    //   期间写的退避与在飞账全部作废，回平台后立即恢复攻打。首拍只记基线（-1）不触发。
     const reviveNum = Number(base && base.reviveNum != null ? base.reviveNum : 0);
     if (this.#reviveSeen >= 0 && reviveNum > this.#reviveSeen) {
       this.#cooldownUntil = 0;
-      this.#lastLaunchAt = 0;
-      this.#sawInflight = false;
       this.#marchInFlight = false;
       env.log.info(
         'boss attack: revive detected (reviveNum=%d), drop attack locks. reason=revive_reset',
@@ -314,8 +263,6 @@ export class BossEngine {
       );
     }
     this.#reviveSeen = reviveNum;
-    // 秒回结算先于一切闸：回到 176 且已停泊就是一轮的终点（见 #settleQuickReturn）
-    this.#settleQuickReturn(base, arrived, now);
     // 这一条既拦两枪最小间隔、也拦被拒退避（#handleMarchReject 写长档），且必须定 #sleep 而不能回 0
     if (now < this.#cooldownUntil) {
       this.#sleep = this.#cooldownUntil - now;
@@ -383,49 +330,6 @@ export class BossEngine {
       return;
     }
     this.#sendAttack(target, b);
-  }
-
-  /**
-   * 秒回结算：发过攻打且在 176 平台上重新停泊 → 用「发出 → 回台」耗时判本轮是否形成有效交战。
-   *   低于 `tuning.bossQuickReturnMs` 记一次秒回；连续达阈写温和退避（指数增长，上限 `bossQuickBackoffMaxMs`）。
-   *   只有「回平台且停泊」才结算：在途、在本体、被拒（#handleMarchReject 已清）都不动账。
-   * @param {object|null} base 21521 roomBaseInfo
-   * @param {number} arrived NMarchState.ARRIVED
-   * @param {number} now 当前毫秒
-   */
-  #settleQuickReturn(base, arrived, now) {
-    if (!this.#lastLaunchAt) return;
-    const trip = now - this.#lastLaunchAt;
-    // 未成行作废（12-05 问题6）：发出后从没见过在途采样时，「平台停泊」只是残影——
-    //   物理下界（bossQuickMinTripMs）内的采样一律不结算；过了下界仍无证据 → 本轮作废、
-    //   不记秒回（否则一枪刚发就结算 trip≈0，quickStreak 秒满阈值 → 长退避卡死在平台）。
-    if (!this.#sawInflight) {
-      if (trip < tuning.bossQuickMinTripMs) return;
-      this.#lastLaunchAt = 0;
-      this.#env.log.debug(
-        'boss attack: round never left the plane (no inflight sample), discard quick-return accounting.',
-      );
-      return;
-    }
-    if (!base || Number(base.marchState) !== arrived) return;
-    if (Number(base.pointType) !== PAB_BOSS_PLANE) return;
-    this.#lastLaunchAt = 0;
-    this.#sawInflight = false;
-    this.#quickStreak = nextQuickStreak(this.#quickStreak, trip, tuning.bossQuickReturnMs);
-    const extra = quickBackoffMs(
-      this.#quickStreak,
-      tuning.bossQuickReturnStreak,
-      tuning.bossQuickBackoffBaseMs,
-      tuning.bossQuickBackoffMaxMs,
-    );
-    if (extra <= 0) return;
-    this.#cooldownUntil = Math.max(this.#cooldownUntil, now + extra);
-    this.#quickStreak = 0;
-    this.#env.log.info(
-      'boss attack: quick-return streak reached threshold (last round %dms), back off %dms. reason=boss_quick_return',
-      trip,
-      extra,
-    );
   }
 
   /**
@@ -1029,8 +933,6 @@ export class BossEngine {
     this.#marchInFlight = true;
     this.#marchTag = 'boss' + t.bossId + '@(' + t.x + ',' + t.y + ')';
     this.#didSend = true;
-    this.#lastLaunchAt = Date.now(); // 本轮计时起点（回到 176 平台时结算秒回）
-    this.#sawInflight = false; // 在途证据从零采（见 #attackTick 采样与 #settleQuickReturn）
     this.#rounds[t.bossId] = (this.#rounds[t.bossId] || 0) + 1;
     env.log.debug(
       'boss attack: send 8521 → %s (round %d).',
@@ -1059,7 +961,6 @@ export class BossEngine {
       }
       if (r && r.code === CODE_NOT_SENT) {
         // 没上线 = 没有服务器判定 → **不动配对账**（尤其不置 #probed，也不进退避），#marchInFlight 已在上方清掉→下一拍重试
-        self.#lastLaunchAt = 0; // 本轮没成行，不做秒回结算
         env.log.debug(
           'boss attack: %s not sent (secondary socket/CD), no bookkeeping.',
           self.#marchTag,
@@ -1083,7 +984,6 @@ export class BossEngine {
    */
   #handleMarchReject(t, r, b) {
     const rej = (r && r.reason) || '';
-    this.#lastLaunchAt = 0; // 拒码不算一轮（未形成交战），回到平台时不做秒回结算
     const tag = 'boss' + t.bossId + '@(' + t.x + ',' + t.y + ')';
     const rule = matchReject(rej);
     const p = (rule && rule.boss) || null;
@@ -1376,9 +1276,6 @@ export class BossEngine {
     this.#cooldownUntil = 0;
     this.#marchInFlight = false;
     this.#marchTag = '';
-    this.#lastLaunchAt = 0;
-    this.#quickStreak = 0;
-    this.#sawInflight = false;
     this.#reviveSeen = -1;
     this.#blockedNow = [];
     this.#gates.reset();

@@ -8,7 +8,7 @@
 //   connectTimeoutSec 只作卡死判定阈值，不参与等待时长。等待期间会话恢复由 markConnected 撤销排队。
 import { createLog } from './log.js';
 import { game } from './game.js';
-import { clearLoginModeFlag } from './auto-login.js';
+import { clearLoginModeFlag, syncCredentialToken } from './auto-login.js';
 import { ns } from './acl-engine.js';
 import { bus, EVT } from './bus.js';
 import { configs } from './registry.js';
@@ -377,6 +377,7 @@ export function watchLoginSuccess() {
   conn.onFMessage_LOGIN_SUCCESS = () => {
     logNet.info('LOGIN_SUCCESS captured');
     clearLoginModeFlag(); // 扫码标签首次登录成功：下次刷新恢复免密回放
+    syncCredentialToken(); // 本次 serverlist 新签发的 token 回写账号库，避免库里长期停在旧 token
     resetReloadLog(); // 会话恢复健康，清零重连计数
     setHealthy('login-success');
     // 登录真正确认：永久解除启动/登录看门狗（维护卡死自愈到此为止，之后交断线重连/活性监视接管）

@@ -259,13 +259,21 @@ const CASES = [
           type: 'huntlist',
           label: '怪物清单',
           todayText: () => '3',
+          levelBounds: () => ({
+            min: 1,
+            max: 5,
+            step: 1,
+            defMin: 1,
+            defMax: 5,
+            hint: '系统范围 1–5',
+          }),
           catalog: [
             {
               key: 'm1',
               label: '野怪',
               groupType: 1,
-              pointType: 2,
-              level: 5,
+              pointType: 1,
+              levelMode: 'dynamic',
               defaultCount: 0,
               defaultMode: 'a',
               defaultOn: true,

@@ -59,6 +59,9 @@ class MainActivity : Activity() {
     private lateinit var bridge: PccBridge
     private lateinit var chromeClient: PccWebChromeClient
 
+    /** 游戏静态资源本地缓存：哈希命名的同源静态资源 cache-first（见 PccWebCache）。 */
+    private lateinit var webCache: PccWebCache
+
     /** 四份壳产物在启动时一次读入，渲染进程重建时直接复用，避免二次 I/O。 */
     private lateinit var mainText: String
     private lateinit var antiThrottleText: String
@@ -131,6 +134,7 @@ class MainActivity : Activity() {
         bridgeText = readAsset("pcc/bridge-mobile.js")
         mobileUiText = readAsset("pcc/mobile-ui.js")
         PccPerf.mark("assets:loaded")
+        webCache = PccWebCache(applicationContext)
 
         createWebView()
         requestNotificationPermissionIfNeeded()
@@ -205,6 +209,12 @@ class MainActivity : Activity() {
 
     /** @return 当前 WebView 的客户端；拆成方法便于渲染进程重建时复用同一套错误/跳转策略 */
     private fun createWebViewClient(): WebViewClient = object : WebViewClient() {
+        // 哈希命名的同源静态资源走本地缓存（PccWebCache），其余请求返回 null 交还 WebView
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest,
+        ): WebResourceResponse? = webCache.intercept(request)
+
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             PccPerf.mark("page:started:$url")
             removeErrorView()
@@ -227,6 +237,10 @@ class MainActivity : Activity() {
                 view.clearHistory()
             }
             PccPerf.mark("page:finished:progress=${view.progress}")
+            // 资源仍在陆续加载：4s 后汇总缓存命中/落盘，覆盖整页（PccWebCache 汇总后自清零）
+            if (url.startsWith(GAME_ORIGIN)) {
+                view.postDelayed({ webCache.logSummary() }, 4_000L)
+            }
             // 错误页期间不注入壳，避免远程体在错误上下文里挂载 UI。
             if (errorView == null && url.startsWith(GAME_ORIGIN)) {
                 view.evaluateJavascript(mainText, null)

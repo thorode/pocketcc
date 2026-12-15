@@ -1,11 +1,15 @@
 // 免扫码自动登录（token 缓存重放）。hook PlatformCore 的 token/登录参数入口，
 // 复用上次缓存的 serverToken 免去扫码；并补登出能力（自动复用 token 后游戏默认无法主动换号）。
+// 登录成功后把本次新签发的 token 回写账号库（syncCredentialToken）：游戏每次启动的 serverlist
+// 都会轮换 token，不回写的话库里永远停在上次捕获的旧值。
 // 注意：app_serverToken / app_webgameqqCode / app_loginFlowArgs / app_gameServer 是游戏自身的
 // LocalStorageUtils 键，必须原样不动（不加 pocketcc. 前缀）。另注意 LocalStorageUtils 默认再给键名
 // 拼一层 topwar_ 前缀（get/set/del 第三参缺省即启用），故直查 localStorage 时真键是 topwar_app_serverToken。
 import { createLog } from './log.js';
 import { game } from './game.js';
-import { LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './constants.js';
+import { storage } from './storage.js';
+import { updateTokenInDoc } from './accounts-io.js';
+import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './constants.js';
 
 /** @type {ReturnType<createLog>} 免扫码登录日志器（tag=AUTO-LOGIN） */
 const log = createLog('AUTO-LOGIN');
@@ -28,11 +32,51 @@ const LOGIN_MODE =
   ) ||
   (() => {
     try {
-      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LOGIN_MODE_KEY) === '1';
+      return (
+        typeof sessionStorage !== 'undefined' && sessionStorage.getItem(LOGIN_MODE_KEY) === '1'
+      );
     } catch (e) {
       return false;
     }
   })();
+
+/** @type {string} 最近一次 saveServerToken 镜像的 token；登录成功后即本次 serverlist 签发的新值 */
+let lastSavedToken = '';
+
+/** @type {Promise<void>} 凭证回写的页内串行链（LOGIN_SUCCESS 可能因重连重复触发） */
+let credSyncChain = Promise.resolve();
+
+/**
+ * 登录成功回写账号库：把本次新签发的 token 写回 CRED_KEY 中该 uid 的记录。
+ * 新壳走专用 `cred-refresh` op（MAIN 只写不读，读不到整库凭证）；老壳没有该 op，
+ * 捕获到错误后降级到旧「读—改—写」路径，保证新正文在旧壳上仍能轮换 token。
+ * 只刷新已存在账号（扫码新账号仍由 popup 捕获入库）；失败只告警不回滚。
+ * @returns {Promise<void>} 串行链尾（失败已在链内消化）
+ */
+export function syncCredentialToken() {
+  const token = lastSavedToken;
+  const legacy = () =>
+    storage
+      .getRaw(CRED_KEY)
+      .then((raw) => {
+        const r = updateTokenInDoc(raw, token);
+        if (!r.changed) return undefined;
+        return storage.setRaw(CRED_KEY, r.doc).then(() => {
+          log.info('credential token refreshed for uid=%s (serverId=%s)', r.uid, r.serverId);
+        });
+      })
+      .catch((e) => log.warn('credential token sync failed: %s', (e && e.message) || e));
+  const run = () => {
+    if (!token) return undefined;
+    return storage.refreshCredential(token).then((r) => {
+      if (r && r.changed) {
+        log.info('credential token refreshed for uid=%s (serverId=%s)', r.uid, r.serverId);
+      }
+    }, legacy);
+  };
+  credSyncChain = credSyncChain.then(run, run);
+  return credSyncChain;
+}
 
 /**
  * 清除本标签的登录模式标记（LOGIN_SUCCESS 时调）：页面加载期的 LOGIN_MODE 已定格，清除只影响下一次
@@ -98,7 +142,11 @@ export function installAutoLogin() {
   const origSaveServerToken = platformCore.saveServerToken;
   platformCore.saveServerToken = function (token) {
     origSaveServerToken.call(this, token);
-    if (token) localStore.set('app_serverToken', token);
+    if (token) {
+      // 登录流程里这次调用就是 serverlist 的新签发值；LOGIN_SUCCESS 时回写账号库
+      lastSavedToken = token;
+      localStore.set('app_serverToken', token);
+    }
   };
 
   /**

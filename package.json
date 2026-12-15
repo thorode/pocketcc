@@ -6,6 +6,13 @@
   "description": "口袋控制中心 (pocketcc) — 口袋奇兵 H5 页游辅助",
   "type": "module",
   "scripts": {
+    "prepare": "node scripts/ci/install-hooks.mjs",
+    "setup": "node scripts/ci/install-hooks.mjs",
+    "verify": "node scripts/ci/run.mjs --stage=full",
+    "ci": "node scripts/ci/run.mjs --stage=full",
+    "ci:fast": "node scripts/ci/run.mjs --stage=fast --staged",
+    "ci:replay": "node scripts/ci/run.mjs --stage=replay",
+    "ci:report": "node scripts/ci/run.mjs --show-last",
     "build": "node esbuild.config.mjs",
     "prebuild": "npm run arch",
     "build:release": "node esbuild.config.mjs --release",

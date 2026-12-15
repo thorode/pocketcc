@@ -100,7 +100,7 @@ test('L0-1 窗过期：同一点 21523 超过 warnPvpRecallMs → 到点同拍 n
   assert.equal(eng.debugState().phase.threat, false);
 });
 
-test('L1-1 1128 回放：178 本体 num=34 且本点无 21523 史 → 判计数波忽略', () => {
+test('A1 1128 回放：178 本体 num=34 且本点无 21523 史 → 判计数波忽略', () => {
   const { eng, logs } = mkEngineBase({
     startPoint: { x: 175, y: 177 },
     targetPoint: { x: 175, y: 177 },
@@ -112,7 +112,16 @@ test('L1-1 1128 回放：178 本体 num=34 且本点无 21523 史 → 判计数�
   assert.equal(eng.debugState().phase.threat, false, '计数波不得置威胁');
 });
 
-test('L1-1 永不证伪：本场本点推过 21523 后，本体大 num 仍按真攻击处置', () => {
+test('A1 全量：177/178 的 num=1/2 同样忽略（不再有最小 num 门槛）', () => {
+  for (const num of [1, 2]) {
+    const { eng, logs } = mkEngineBase({ startPoint: { x: 175, y: 177 }, pointType: 177 });
+    eng.onWarnPush({ data: { num } });
+    assert.equal(reasonLogs(logs, 'warn_boss_count').length, 1, 'num=' + num + ' 应判计数波');
+    assert.equal(eng.debugState().phase.threat, false);
+  }
+});
+
+test('A1 优先于 21523 回看窗过期：过期后本体 num 仍忽略', () => {
   const { eng, logs } = mkEngineBase({
     startPoint: { x: 175, y: 177 },
     targetPoint: { x: 175, y: 177 },
@@ -129,12 +138,25 @@ test('L1-1 永不证伪：本场本点推过 21523 后，本体大 num 仍按真
   } finally {
     Date.now = realNow;
   }
-  assert.equal(reasonLogs(logs, 'warn_boss_count').length, 0, '有 PVP 史的点不得被证伪');
-  assert.equal(reasonLogs(logs, 'warn_real').length, 1);
+  assert.equal(reasonLogs(logs, 'warn_boss_count').length, 1, '本体计数波全量忽略');
+  assert.equal(eng.debugState().phase.threat, false);
+});
+
+test('A1 窗内 21523：本体 num 仍按确真处理', () => {
+  const { eng, logs } = mkEngineBase({
+    startPoint: { x: 175, y: 177 },
+    targetPoint: { x: 175, y: 177 },
+    pointType: 178,
+    marchState: 2,
+  });
+  eng.onPvpInfo(pvpEv(175, 177, 1, 0, 0));
+  eng.onWarnPush({ data: { num: 34 } });
+  assert.equal(reasonLogs(logs, 'warn_pvp_here').length, 1);
+  assert.equal(reasonLogs(logs, 'warn_boss_count').length, 0);
   assert.equal(eng.debugState().phase.threat, true);
 });
 
-test('L1-1 边界：176 飞向本体（sp≠tp）可证伪；停泊平台（sp==tp）保持 fail-safe', () => {
+test('176 sp≠tp 不再判计数波：无在途/无敌人证据 → fail-safe 置威胁', () => {
   const flying = mkEngineBase({
     startPoint: { x: 175, y: 177 },
     targetPoint: { x: 176, y: 178 },
@@ -142,26 +164,138 @@ test('L1-1 边界：176 飞向本体（sp≠tp）可证伪；停泊平台（sp==
     marchState: 1,
   });
   flying.eng.onWarnPush({ data: { num: 5 } });
-  assert.equal(reasonLogs(flying.logs, 'warn_boss_count').length, 1, '攻打在途的计数波可证伪');
-  assert.equal(flying.eng.debugState().phase.threat, false);
-
-  const parked = mkEngineBase({
-    startPoint: { x: 175, y: 177 },
-    targetPoint: { x: 175, y: 177 },
-    pointType: 176,
-    marchState: 2,
-  });
-  parked.eng.onWarnPush({ data: { num: 5 } });
-  assert.equal(reasonLogs(parked.logs, 'warn_boss_count').length, 0);
-  assert.equal(parked.eng.debugState().phase.threat, true, '停泊平台真攻击无样本 → fail-safe');
+  assert.equal(reasonLogs(flying.logs, 'warn_boss_count').length, 0);
+  assert.equal(flying.eng.debugState().phase.threat, true);
 });
 
-test('L1-2 回归：新鲜快照全本队 UID → 忽略（warn_no_foe 键保留）', () => {
-  const { eng, logs } = mkEngineBase({ startPoint: { x: 175, y: 177 }, pointType: 178 });
-  eng.onTilePush(tileEv(175, 177, 178, []));
+test('L1-2 回归：176 新鲜快照全本队 UID 且无在途 → 忽略（warn_no_foe 保留）', () => {
+  const { eng, logs } = mkEngineBase({ startPoint: { x: 175, y: 177 }, pointType: 176 });
+  eng.onTilePush(tileEv(175, 177, 176, []));
   eng.onWarnPush({ data: { num: 25 } });
   assert.equal(reasonLogs(logs, 'warn_no_foe').length, 1);
   assert.equal(eng.debugState().phase.threat, false);
+});
+
+test('L1 在途确真：176 本队驻军空，但敌方 10007 state=1 指向本点 → 接受', () => {
+  const { eng, logs } = mkEngineBase({
+    startPoint: { x: 225, y: 233 },
+    pointType: 176,
+    leaderUid: '100',
+    members: [{ uid: '100' }],
+  });
+  eng.onTilePush(tileEv(225, 233, 176, [{ uid: '100' }]));
+  eng.onMarchPush({
+    data: {
+      marchId: 'm-enemy',
+      state: 1,
+      target: { tx: 225, ty: 233 },
+      info: { leaderUid: '999' },
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_enemy_inbound').length, 1);
+  assert.equal(reasonLogs(logs, 'warn_no_foe').length, 0);
+  assert.equal(eng.debugState().phase.threat, true);
+});
+
+test('L1 在途过滤本队：10007 队长是我方成员 → 仍按无敌人忽略', () => {
+  const { eng, logs } = mkEngineBase({
+    startPoint: { x: 225, y: 233 },
+    pointType: 176,
+    leaderUid: '100',
+    members: [{ uid: '101' }],
+  });
+  eng.onTilePush(tileEv(225, 233, 176, [{ uid: '100' }]));
+  eng.onMarchPush({
+    data: {
+      marchId: 'm-own',
+      state: 1,
+      target: { tx: 225, ty: 233 },
+      info: { leaderUid: '101' },
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_enemy_inbound').length, 0);
+  assert.equal(reasonLogs(logs, 'warn_no_foe').length, 1);
+  assert.equal(eng.debugState().phase.threat, false);
+});
+
+test('L1 A1 优先于在途：177/178 本体即使有敌方在途也忽略', () => {
+  const { eng, logs } = mkEngineBase({ startPoint: { x: 175, y: 177 }, pointType: 178 });
+  eng.onMarchPush({
+    data: {
+      marchId: 'm-enemy',
+      state: 1,
+      target: { tx: 175, ty: 177 },
+      info: { leaderUid: '999' },
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_boss_count').length, 1);
+  assert.equal(reasonLogs(logs, 'warn_enemy_inbound').length, 0);
+  assert.equal(eng.debugState().phase.threat, false);
+});
+
+test('L2 热台：176 isFight=1 后新鲜快照无敌人 → 不再被 nofoe 证伪', () => {
+  const { eng, logs } = mkEngineBase({
+    startPoint: { x: 225, y: 233 },
+    pointType: 176,
+    leaderUid: '100',
+    members: [{ uid: '100' }],
+  });
+  eng.onTilePush({
+    data: {
+      pointInfos: [
+        { x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '100' }], state: 22, isFight: 1 } },
+      ],
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_no_foe').length, 0);
+  assert.equal(reasonLogs(logs, 'warn_hot').length, 1);
+  assert.equal(eng.debugState().phase.threat, true);
+});
+
+test('L2 热台不跳过 selfEcho：1115 到点回声仍忽略', () => {
+  const { eng, logs } = mkEngineBase({
+    startPoint: { x: 225, y: 233 },
+    pointType: 176,
+    leaderUid: '100',
+    members: [{ uid: '100' }],
+  });
+  eng.onTilePush({
+    data: {
+      pointInfos: [
+        { x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '100' }], state: 22, isFight: 1 } },
+      ],
+    },
+  });
+  eng.onArriveWake();
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_self_echo').length, 1);
+  assert.equal(eng.debugState().phase.threat, false);
+});
+
+test('在途连续触发：10007 敌援军先于 21534 → 立即置威胁且标记来源', () => {
+  const secret = new Proxy(
+    {
+      getRoomBaseInfo: () => ({ startPoint: { x: 225, y: 233 }, pointType: 176 }),
+      isTeamLeader: () => true,
+    },
+    { get: (t, k) => (k in t ? t[k] : () => null) },
+  );
+  const { eng } = mkEngine({ enabled: true }, { realmActive: () => true, secret });
+  eng.onMarchPush({
+    data: {
+      marchId: 'm-enemy',
+      state: 1,
+      target: { tx: 225, ty: 233 },
+      info: { leaderUid: '999' },
+    },
+  });
+  const d = eng.debugState().phase;
+  assert.equal(d.threat, true);
+  assert.equal(d.threatFromInbound, true);
 });
 
 test('L1-2 让位确真：快照空但本点 21523 在窗内 → 仍置威胁', () => {
@@ -236,4 +370,65 @@ test('debugState：warn 最近判定与 pvpSeen 计数可读（纯诊断）', ()
   assert.equal(d.phase.warn.reason, 'warn_boss_count');
   assert.equal(d.phase.warn.num, 34);
   assert.equal(d.phase.warn.key, '175,177');
+});
+
+test('在途连续触发租期：停留 176 且无 21534 确认 → 到期清威胁（inbound_expired）', async () => {
+  // 真实循环跑一拍：cfg-off 分支在到期检查之后、任何派单之前返回，避免测试触发 8521。
+  const realSetInterval = globalThis.setInterval;
+  const driveScanMs = C.tuning.driveScanMs;
+  const leaseMs = C.tuning.warnInboundThreatMs;
+  globalThis.setInterval = () => 0; // createCycle 的 60s 看门狗不在测试里挂真定时器
+  C.tuning.driveScanMs = 10;
+  C.tuning.warnInboundThreatMs = 50;
+  const logs = [];
+  const handlers = new Map();
+  const env = {
+    alive: () => true,
+    realmActive: () => true,
+    cfg: () => ({ drive: { enabled: false } }),
+    log: {
+      info: (...a) => logs.push(String(a[0])),
+      warn: (...a) => logs.push(String(a[0])),
+      error: (...a) => logs.push(String(a[0])),
+      debug: (...a) => logs.push(String(a[0])),
+    },
+    gameData: { myUidStr: () => '100' },
+    secret: new Proxy(
+      {
+        getRoomBaseInfo: () => ({
+          startPoint: { x: 225, y: 233 },
+          pointType: 176,
+          leaderUid: '100',
+          members: [{ uid: '100' }],
+        }),
+        isTeamLeader: () => true,
+      },
+      { get: (t, k) => (k in t ? t[k] : () => null) },
+    ),
+  };
+  const eng = new PilotEngine(env);
+  try {
+    eng.start({ on: { push: (cmd, fn) => handlers.set(cmd, fn) } });
+    handlers.get(C.PUSH_MARCH_INFO)({
+      data: {
+        marchId: 'm-enemy',
+        state: 1,
+        target: { tx: 225, ty: 233 },
+        info: { leaderUid: '999' },
+      },
+    });
+    assert.equal(eng.debugState().phase.threat, true);
+    assert.equal(eng.debugState().phase.threatFromInbound, true);
+    assert.equal(reasonLogs(logs, 'inbound_threat').length, 1);
+
+    await new Promise((r) => setTimeout(r, 250));
+
+    assert.equal(eng.debugState().phase.threat, false, '租期到点必须清威胁');
+    assert.equal(reasonLogs(logs, 'inbound_expired').length, 1);
+  } finally {
+    eng.stop();
+    C.tuning.driveScanMs = driveScanMs;
+    C.tuning.warnInboundThreatMs = leaseMs;
+    globalThis.setInterval = realSetInterval;
+  }
 });

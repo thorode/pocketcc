@@ -115,6 +115,19 @@ cd dashcam
 npm start        # 监听 http://127.0.0.1:7391，面板「系统设置」里打开开关即可
 ```
 
+### 本地质量闸门（贡献者）
+
+仓库把 lint / 架构 / 单测 / UI 快照 / 构建串成本地 CI，**不依赖 GitHub 或任何远端服务**；提交时另对暂存文件做 prettier + eslint 增量检查。`npm install` 会通过 `prepare` 把 `core.hooksPath` 指到版本化的 `.githooks/`（也可手动 `npm run setup`）：
+
+```bash
+npm run verify      # 全量闸门，约 1 分钟，与 pre-push 等价
+npm run ci:fast     # 只查暂存文件（prettier + eslint），pre-commit 自动执行
+npm run ci:replay   # 历史录制对拍；本机缺录制的 manifest 自动跳过
+npm run ci:report   # 查看最近一次报告
+```
+
+`git commit` 触发 fast 闸门，`git push` 触发全量闸门，失败即中止。报告与逐步日志写在 `.ci/reports/`（已忽略入库，默认保留最近 10 次）。fast 闸门只检查**本次暂存的文件**：上游带入的既有格式差异不会被本次提交追溯重排，遇到时可先确认差异来源，不要用 `git commit --no-verify` 掩盖自己的改动；合并前请用 `npm run verify` 做全量复核。确有需要可用 `git commit --no-verify` / `git push --no-verify` 绕过，但合并前请补跑 `npm run verify`。Linux 克隆若发现 `.githooks/` 没有可执行位（Windows 提交只记录 644），`npm install` 会自动 chmod；也可以提交一次 `git update-index --chmod=+x .githooks/pre-commit .githooks/pre-push` 把 755 写进仓库。
+
 ## 功能一览
 
 面板是游戏页右下角的浮动图标（可拖拽），Shadow DOM 左右两栏：左侧类别 TAB，右侧功能卡片，改动即存档生效。**所有玩法功能默认关闭**——未经你启用，扩展不会替你向游戏发送任何请求；只有会话层的「自动重连」与「后台保活」默认开启。层级定义在 [extension/src/core/menu.js](./extension/src/core/menu.js)，六个类别与实际面板 1:1：
@@ -215,9 +228,10 @@ Copyright (C) 2026 oldmanpushcart <oldmanpushcart@gmail.com>
 2026-12-02 做了一轮后门/供应链安全审查，完整结果见 [security_audit_report.md](./security_audit_report.md)。当前源码未发现硬编码账号密码或明确的数据外传后门。审查发现的两项可利用问题已经修复：`postMessage` 通用存储代理现在拒绝写入 `pccupd:*` 升级键，且缓存正文在每次应用前重新做 SHA-256 + HMAC 双验；录制/日志上送 URL 现在只允许 `127.0.0.1`/`localhost:7391` 的 `/ingest` 与 `/log` 端点。远程更新机制已按推荐方案 A 落地：主程序 JS 固定随扩展包发布并由 `manifest.content_scripts` 直接注入，OSS 远程通道只下发 JSON 配置；配置补丁只能按 descriptor 白名单修改已声明的开关与标量字段，不会执行远程 JS。
 2026-12-07 合并上游 `dev-20261203`（55 个提交，`16a4bf8`）时，上游把 `extension/src/shell.js` 里 `new Function(text)()` 的远程代码执行链又带了回来，这次合并已拒绝该部分：远程仍然只下发 JSON 配置，动态执行点复扫为 0，`dist/shell.js` 也不再出现在构建产物与 `manifest.json` 白名单里。细节见 [security_audit_report.md](./security_audit_report.md) 第 7 节。
 2026-12-11 合并上游 `main`（`ef7d8ac`，12 个提交，新增账号行开机自启、砍价商店分享/兑换、超值礼双倍权益）时，上游第四次带回同一份 `extension/src/shell.js`；本次仍按删除侧胜出将其挡在合并结果之外。冲突只有两处，`background.js` 取本地「配置更新状态机」口径并接入上游开机自启职责，`BOOT_READ_ALLOW` 保留本地三份产物白名单、删掉上游含 `dist/shell.js` 的那份；`core/ui/panel.js` 取本地单行版本口径，拒绝上游讲「远程体」的三个变量（合并结果里没有引用点）。419 个文件复扫动态执行命中 0，安全与更新测试 10 项全过。细节见 [security_audit_report.md](./security_audit_report.md) 第 7.2 节。
+2026-12-15 合并上游 `main`（`1c60d93`，51 个提交，新增 cs-hunt 飞船、采集编队、沙盒演习、跨服天梯地图、本地 CI 闸门等）时，上游第五次带回同一份 `extension/src/shell.js`（`manifest.json` 里仍把它注入 MAIN world 并列入 `web_accessible_resources`），本次同样未回流：合并结果里 `extension/src/shell.js` 不存在，manifest 只注入 `dist/remote.js`，474 个文件复扫 `eval`/`new Function`/`importScripts` 命中 0。三处冲突分别是 `bridge.js` 的存储白名单 import（两侧并存）、`background.js` 的缓存读取（改用上游更严的 `verifyCachedBundle` 重验签，删掉本地较弱的 `verifyCached`）与 dashcam 上送（改由 background 把目标固定拼成 `http://127.0.0.1:<port>/ingest|log`，页面只能选合法 loopback 端口，附脱敏、体积上限与超时）。同时保留了上游带进来的安全加固：缓存冷启动重验签、凭证库存储白名单、登录 token 只回写已有记录。`npm test` 1717 项全过，`npm run verify` 七步全 PASS。细节见 [security_audit_report.md](./security_audit_report.md) 第 7.3 节。
 
 **反思与待处理**
 
 - 上游侧仍保留远程 JS 执行链，每次同步都得手动挡一次。彻底根治需要上游把 `shell.js` 从仓库删掉（不是本地合并时拒绝），否则后门会一直回流。
-- 本机只有 Node 18.6.0，`node:test` 缺 `mock` 与 `afterEach` 导出、`node:util` 缺 `styleText`，导致 `dependency-cruiser` 与约 38 个测试文件跑不了；升级到 Node 20.6+ 即可消除。
+- 本机 Node 已升级到 20.6+ 以上（2026-12-15 复审时为 v24.22.1），`node:test` 的 `mock`/`afterEach` 与 `node:util` 的 `styleText` 均可用，`dependency-cruiser` 与全部测试文件可正常跑通；早期「约 38 个测试文件跑不了」的记录已失效。
 - `extension/dist/` 不入库是有意的（避免提交巨型产物），但代价就是「clone 完直接导入 Edge 会失败」，上面快速开始一节已补了提示。

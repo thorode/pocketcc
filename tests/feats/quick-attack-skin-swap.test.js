@@ -273,6 +273,31 @@ test('planSwaps：当前穿第三方皮 / 读数缺失（null）都必须切，�
   assert.equal(planSwaps(cfg(), undefined, PHASE.post, true, null).send, true);
 });
 
+test('planSwaps：当前穿默认城皮（skinId 0，1 格藏城）→ A/C/D 三相位一律不切，也不入链', () => {
+  for (const idleMode of [IDLE_MODE.BATTLE, IDLE_MODE.MARCH]) {
+    for (const phase of [PHASE.pre, PHASE.post, PHASE.home]) {
+      const p = planSwaps(cfg({ idleMode }), 0, phase, true, null);
+      assert.equal(p.send, false, `phase=${phase}/idle=${idleMode}`);
+      assert.equal(p.reason, 'default-skin');
+      assert.equal(p.targetSkin, SKIN_UNSET);
+    }
+  }
+  // 配置本身不成立时仍优先报配置原因（面板排障），同样零发包
+  assert.equal(planSwaps(cfg({ enabled: false }), 0, PHASE.pre, true, null).reason, 'disabled');
+  assert.equal(
+    planSwaps(cfg({ marchSkin: SKIN_UNSET }), 0, PHASE.pre, true, null).reason,
+    'skin-unset',
+  );
+});
+
+test('planSwaps：读数缺失（null/undefined）不能当默认城皮——无从判定照旧切，绝不误判藏城', () => {
+  for (const cur of [null, undefined]) {
+    for (const phase of [PHASE.pre, PHASE.post, PHASE.home]) {
+      assert.equal(planSwaps(cfg(), cur, phase, true, null).send, true, `phase=${phase}`);
+    }
+  }
+});
+
 // ── ownedSkinIds / loadOf ──────────────────────────────────────────────
 test('ownedSkinIds：清单为空 = 无从判定（null，不校验所有权）；有清单则出 skinId 数组', () => {
   assert.equal(ownedSkinIds(fakeGameData({ faces: [] })), null);
@@ -544,6 +569,31 @@ test('preMarchSwap：待机=出征皮时当前已在出征皮 → skip(already-o
   assert.equal(net.calls.length, 0);
 });
 
+test('preMarchSwap：当前是默认城皮（1 格藏城）→ 零发包、不探兵数、reason=default-skin', async () => {
+  resetThrottle();
+  const gd = fakeGameData({ using: 0 });
+  const net = fakeNet({ gameData: gd });
+  let built = 0;
+  const Battle = function () {
+    built++;
+  };
+  const r = await preMarchSwap({
+    cfg: cfg(),
+    net,
+    gameData: gd,
+    presetIndex: 1,
+    Battle,
+    signal: null,
+    ...fast,
+  });
+  assert.equal(r.skipped, true);
+  assert.equal(r.reason, 'default-skin');
+  assert.equal(r.base, null);
+  assert.equal(net.calls.length, 0, '藏城波一个 855 也不发');
+  assert.equal(gd.state.facesTouched, 0, '决策在校验所有权之前短路');
+  assert.equal(built, 0, '不该做兵数探针');
+});
+
 // ── afterMarchSwap（相位 C）+ 在途账本（相位 D）────────────────────────
 test('afterMarchSwap：切回主战皮并把 902 的 marchId 记进在途账本', async () => {
   resetThrottle();
@@ -583,6 +633,26 @@ test('afterMarchSwap：链不在场（未启用 / 未选皮）一律不发包也
     assert.equal(net.calls.length, 0);
     assert.equal(pendingCount(), 0);
   }
+  disarm();
+});
+
+test('afterMarchSwap：当前是默认城皮（藏城）→ 不回切、不入在途账本（本场不碰皮，D 相永不触发）', async () => {
+  resetThrottle();
+  disarm();
+  const gd = fakeGameData({ using: 0 });
+  const net = fakeNet({ gameData: gd });
+  const r = await afterMarchSwap({
+    cfg: cfg(),
+    net,
+    gameData: gd,
+    signal: null,
+    marchId: 'default-1',
+    ...fast,
+  });
+  assert.equal(r.reason, 'default-skin');
+  assert.equal(r.tracked, false);
+  assert.equal(net.calls.length, 0, '藏城状态不切回主战皮');
+  assert.equal(pendingCount(), 0);
   disarm();
 });
 

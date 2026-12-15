@@ -159,6 +159,11 @@ export default [
       },
       {
         name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'cs-hunt',
+        file: 'feats/activity/cs-hunt/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
         feat: 'domain-treasure',
         file: 'feats/activity/domain-treasure/constants.js',
       },
@@ -290,6 +295,11 @@ export default [
         name: 'CMD_PUSH_MARCH_INFO',
         feat: 'alliance-defender',
         file: 'feats/alliance/alliance-defender/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_INFO',
+        feat: 'auto-defense',
+        file: 'feats/battle/auto-defense/constants.js',
       },
       {
         name: 'PUSH_MARCH_INFO',

@@ -12,9 +12,12 @@
  * 打法与协议（报文实证：发起攻打野怪 / 打野怪-5连 / 集结5人打锤子 / 补充体力四趟实录）：
  *   搜野怪 906 WORLD_SEARCH_MONSTER —— req {minLevel,maxLevel,groupType,pointType}；resp {point:{x,y,id,pointType,m:{itemId,level,expireTime}}}，服务端直接回一个可打点（视口无关，Home 可跑）。
  *        pointType=tab：1 野怪（无需集结）、3 集结（战锤）。groupType=怪物 species（黑雷神陆军 61、黑暗陆军 43、黑暗海军 42、黑暗空军 41、战锤 44，实证于实录报文与游戏内 906 搜索）。
- *        等级：清单不暴露区间，固定搜该怪最高档（min=max）——野怪行（pointType=1）的最高档不再硬编码，派发时由 resolveHuntLevel 从游戏本地表
- *        运行时反查（= UserData.Level + MONSTER_REFRESH 最大 level_relative，旧野怪再钳 data_config 1120）；反查不可用才回落 MONSTERS.level 常数（曾实证：黑暗军团 86、黑雷神陆军 106）。
- *        黑暗军团(41/42/43) 实测不支持区间搜索（1~86 搜空、86~86 才回点），故恒取单档。
+ *        等级：每行可选 FROM–TO 区间（留空=跟随系统默认）。
+ *          野怪行（pointType=1）由 resolveHuntRange 从 MONSTER_REFRESH / data_config 1110·1119·1120 / UserData.Level 运行时反查；
+ *          战锤（pointType=3）上限来自 1029 SEARCH_HAMMER_BOSS_MAXLEVEL 的 level（按服务端 level 与账号等级较小值向下取整到 10 的倍数），
+ *          下限取 MONSTER_GROUP.search_level 首段，该列为空时用官方客户端集结搜索的固定下限 10（1029 不下发下限；rsMinLevel 是资源搜索口径）；
+ *          任一来源未就绪且用户未填区间 → 本轮跳过该行，不拿常数冒充系统范围。
+ *        黑暗军团(41/42/43) 实测大区间会搜空：自动区间首次搜空时记入 rangeBroken，本会话内该 group 退化为只搜最高档。
  *   无集结行军 902 MARCH_WORLD_POINT —— 走 core/march.attack() 组 canonical body；marchType 5 单打（实录报文实证）、42 五连（实录报文实证）。
  *   创建集结 1201 —— 直发 req {marchType:8,x,y,time:60,armyList,armyListNew,heroList,trapList,formation:0,formationV2}（无 break/extraArmy，集结实录实证）。
  *        「5 人 / 10 人」不是请求字段：同一 1201 body、体力扣减不同（据玩家口径 5 人扣 10 体力、10 人扣 20 体力），故按「攻打方式」给每档记一个体力下限 seg.cost，派前若体力不足该档即跳过（不硬发）。
@@ -48,6 +51,7 @@ import {
   CMD_MARCH_WORLD_POINT,
   CMD_CREATE_RALLY,
   CMD_ITEM_USE,
+  CMD_SEARCH_HAMMER_MAXLEVEL,
   PUSH_ENERGY,
   PUSH_FIND_REFUGEECAMP,
 } from './constants.js';
@@ -105,10 +109,10 @@ const MODES = {
 /**
  * 怪物目录（数据驱动，可扩展位）。清单固定行来源，每种怪一行；modes 为该行「攻打方式」下拉的候选（引用 MODES 键）。
  * groupType/pointType 均实证于实录报文与游戏内 906 搜索（稳定协议身份，不随版本漂移）。
- * level 现降级为「搜索等级回退值」：野怪行（pointType=1）派发时改由 resolveHuntLevel 从游戏本地表运行时反查（见该函数），
- *   仅当表未就绪/读数非法时回落此常数；集结类（战锤，pointType=3）等级由服务端下发、本 feat 无法只读反查，故恒用此常数。
- * openItem 非空者为「道具开营」类（难民营）：不走 906 搜索，改用一张该道具(815)开点 + 10802 落点，故无 groupType/pointType/level。
- * @type {Array<{key:string,label:string,modes:string[],level:number,defaultMode:string,maxCount?:number,groupType?:number,pointType?:number,openItem?:number}>}
+ * 等级上下限不入目录：野怪行（pointType=1）派发时由 resolveHuntRange 从游戏本地表运行时反查；
+ *   战锤（pointType=3）走 1029 服务端等级 + MONSTER_GROUP.search_level 下限（缺失时用官方客户端下限 10）。二者均不可得且用户未填区间时跳过该行。
+ * openItem 非空者为「道具开营」类（难民营）：不走 906 搜索，改用一张该道具(815)开点 + 10802 落点，故无 groupType/pointType。
+ * @type {Array<{key:string,label:string,modes:string[],defaultMode:string,maxCount?:number,groupType?:number,pointType?:number,openItem?:number}>}
  */
 const MONSTERS = [
   {
@@ -117,7 +121,6 @@ const MONSTERS = [
     groupType: 61,
     pointType: 1,
     modes: ['single', 'combo'],
-    level: 106,
     defaultMode: 'single',
   },
   {
@@ -126,7 +129,6 @@ const MONSTERS = [
     groupType: 43,
     pointType: 1,
     modes: ['single', 'combo'],
-    level: 86,
     defaultMode: 'single',
   },
   {
@@ -135,7 +137,6 @@ const MONSTERS = [
     groupType: 42,
     pointType: 1,
     modes: ['single', 'combo'],
-    level: 86,
     defaultMode: 'single',
   },
   {
@@ -144,7 +145,6 @@ const MONSTERS = [
     groupType: 41,
     pointType: 1,
     modes: ['single', 'combo'],
-    level: 86,
     defaultMode: 'single',
   },
   {
@@ -153,14 +153,12 @@ const MONSTERS = [
     groupType: 44,
     pointType: 3,
     modes: ['rally5', 'rally10'],
-    level: 80,
     defaultMode: 'rally5',
   },
   {
     key: 'refugeeCamp',
     label: '难民营',
     modes: ['rally5', 'rally10'],
-    level: 0,
     defaultMode: 'rally5',
     openItem: REFUGEE_LETTER,
   },
@@ -168,44 +166,173 @@ const MONSTERS = [
 
 /** @type {number} data_config 1110 world_v1_monster_group_id：'|' 分隔的新世界野怪 group 名单，命中者走「不受旧野怪上限钳制」的口径（实证游戏 WorldMonsterModel.isNWorldTransformNMonster 即读此项） */
 const CFG_WORLD_V1_GROUPS = 1110;
+/** @type {number} data_config 1119 new world monster level floor：新世界野怪搜索下限（实证游戏 AutoHuntMonsterSettingPop.updateMonsterSearchLevel） */
+const CFG_NEW_MONSTER_MIN_LEVEL = 1119;
 /** @type {number} data_config 1120 world_v1_oldmonster_max_level：旧野怪搜索等级上限（当前 86，即黑暗军团硬编码 86 的真相源） */
 const CFG_OLD_MONSTER_MAX_LEVEL = 1120;
 
 /**
- * 运行时反查某野怪 group 的「搜索最高等级」（= 插件单档搜索 min=max 的那个 level）。
+ * 运行时反查某野怪 group 的系统搜索区间（上下限）。
  * 复刻游戏 AutoHuntMonsterSettingPop.updateMonsterSearchLevel 的 searchType==1 口径（真相全走 ACL 只读面）：
- *   旧野怪（group 不在 data_config 1110）：level = min(UserData.Level + maxOffset, data_config 1120)；
- *   新世界野怪（group 命中 data_config 1110，如黑雷神陆军 61）：level = UserData.Level + maxOffset（不受 1120 钳制）。
- *   maxOffset = MONSTER_REFRESH 表 level_relative 列最大值（当前 +6；实证黑暗军团某高等级号→86、黑雷神陆军→号级100+6=106，与旧硬编码逐项吻合）。
- * 任一输入不可得（表未就绪 / 等级为 0 / 读数非法）→ 返回 0，调用方回落 MONSTERS.level 常数，保证刷表当天或异常时行为零变化。
+ *   旧野怪（group 不在 data_config 1110）：min=Level+minOffset，max=Level+maxOffset，二者再钳 data_config 1120；
+ *   新世界野怪（命中 1110，如黑雷神陆军 61）：min=max(Level+minOffset, data_config 1119)，max=Level+maxOffset。
+ *   minOffset/maxOffset = MONSTER_REFRESH 表 level_relative 列的最小/最大值（游戏侧以 0 为基线，只让更小/更大覆盖）。
+ * 新世界下限本应再取 MONSTER_RFRESH_WORLD_V1 的当前阶段 ratio_<level> 偏移，但该阶段等级依赖 OpenFunction 控制器；
+ *   本 feat 不碰该私有模型，改以 MONSTER_REFRESH 全局下限 + 1119 地板兜底（更宽松、只会多搜低档，不越上限）。
+ * 任一输入不可得（表未就绪 / 账号等级为 0）→ 返回 null，调用方不得拿常数冒充系统范围。
  * @param {number} groupType 野怪 species（906 groupType）
- * @returns {number} 反查到的等级；0=不可用（用回退值）
+ * @returns {{min:number,max:number,step:number,defMin:number,defMax:number,hint:string}|null}
  */
-function resolveHuntLevel(groupType) {
+function resolveHuntRange(groupType) {
   try {
     var rows = l10n.tableRows('MONSTER_REFRESH');
-    if (!rows || !rows.length) return 0;
-    var maxOff = -Infinity;
+    if (!rows || !rows.length) return null;
+    var minOff = 0;
+    var maxOff = 0;
     for (var i = 0; i < rows.length; i++) {
       var lr = Number(rows[i].level_relative);
-      if (isFinite(lr) && lr > maxOff) maxOff = lr;
+      if (!isFinite(lr)) continue;
+      if (lr < minOff) minOff = lr;
+      if (lr > maxOff) maxOff = lr;
     }
-    if (!isFinite(maxOff)) return 0;
-    // 与游戏 _monsterLevelOffsetList[1] 以 0 为基线、只「更大才覆盖」同构（有效 maxOffset = max(0, max(level_relative))）；当前数据为 +6，若日后该表偏移整体调负也不会误搜低于账号等级的档
-    if (maxOff < 0) maxOff = 0;
     var lv = gameData.level();
-    if (!(lv > 0)) return 0;
-    var cand = lv + maxOff;
+    if (!(lv > 0)) return null;
+    var min = lv + minOff;
+    var max = lv + maxOff;
     var v1 = String(gameConf.dataConfig(CFG_WORLD_V1_GROUPS) || '').split('|');
     var isWorldV1 = groupType != null && v1.indexOf(String(groupType)) >= 0;
-    if (!isWorldV1) {
+    if (isWorldV1) {
+      var floor = Number(gameConf.dataConfig(CFG_NEW_MONSTER_MIN_LEVEL));
+      if (isFinite(floor) && floor > 0 && min < floor) min = floor;
+    } else {
       var cap = Number(gameConf.dataConfig(CFG_OLD_MONSTER_MAX_LEVEL));
-      if (isFinite(cap) && cap > 0 && cand > cap) cand = cap;
+      if (isFinite(cap) && cap > 0) {
+        if (max > cap) max = cap;
+        if (min > cap) min = cap;
+      }
     }
-    return cand > 0 ? cand | 0 : 0;
+    if (min < 1) min = 1;
+    if (max < 1) return null;
+    if (min > max) min = max;
+    return {
+      min: min | 0,
+      max: max | 0,
+      step: 1,
+      defMin: min | 0,
+      defMax: max | 0,
+      hint: '账号 ' + lv + ' 级 · 系统范围 ' + (min | 0) + '–' + (max | 0),
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+/** @type {number} 战锤集结搜索的等级档位步进（官方客户端按 10 级一档：10/20/…/80） */
+const HAMMER_LEVEL_STEP = 10;
+/** @type {number} 战锤集结搜索的等级下限兜底：官方客户端写死 10（1029 只下发上限，rsMinLevel 属资源搜索） */
+const HAMMER_MIN_LEVEL = 10;
+/** @type {number} 战锤集结等级查询结果缓存时长（毫秒）：等级随版本/活动变动，过期重查 */
+const HAMMER_BOUNDS_TTL_MS = 1000 * 60 * 10;
+/** @type {{min:number,max:number,step:number,defMin:number,defMax:number,hint:string,at:number}|null} 1029 反查到的战锤区间缓存 */
+var hammerBounds = null;
+/** @type {Promise<object|null>|null} 1029 在途查询（并发渲染/派发共用一次请求） */
+var hammerBoundsLoading = null;
+
+/**
+ * 战锤下限：MONSTER_GROUP.search_level 的首段（若版本配置了该列就用配置值）。
+ * group=44 当前该列为空 → 0（调用方回落到官方客户端固定下限 10，与集结搜索一致）。
+ * @param {number} groupType 战锤 group（44）
+ * @returns {number}
+ */
+function warHammerMinLevel(groupType) {
+  try {
+    var mg = l10n.tableRow('MONSTER_GROUP', groupType);
+    var parts = String((mg && mg.search_level) || '').split('|');
+    var lo = Number(parts[0]);
+    return isFinite(lo) && lo > 0 ? lo | 0 : 0;
   } catch (e) {
     return 0;
   }
+}
+
+/**
+ * 战锤区间：查询 1029 取服务端等级（复刻官方集结搜索口径，证据见 WorldMapMonsterSearchComponentNew / AutoHuntMonsterSettingPop）：
+ *   上限 = 10*floor(min(d.level, 账号等级)/10)（auto_hunt 表 group=44 的 level_limit=1，服务端等级再按账号等级收敛）；
+ *   下限 = MONSTER_GROUP.search_level 首段（group=44 当前为空）→ 官方客户端固定下限 10（集结搜索 _minLevel=10，按 10 级一档）。
+ * 1029 只下发上限，不携带下限；rsMinLevel/资源搜索口径不能拿来当战锤下限。
+ * 查询失败/未安装网络底座 → null（调用方跳过，等待下次重试）。
+ * @param {number} groupType 战锤 group（44）
+ * @param {boolean} [force] 忽略缓存强制重查
+ * @returns {Promise<{min:number,max:number,step:number,defMin:number,defMax:number,hint:string,at:number}|null>}
+ */
+function ensureHammerBounds(groupType, force) {
+  var now = Date.now();
+  if (!force && hammerBounds && now - hammerBounds.at < HAMMER_BOUNDS_TTL_MS) {
+    return Promise.resolve(hammerBounds);
+  }
+  if (hammerBoundsLoading) return hammerBoundsLoading;
+  if (!net) return Promise.resolve(hammerBounds && hammerBounds.at ? hammerBounds : null);
+  hammerBoundsLoading = (function () {
+    return net
+      .send(CMD_SEARCH_HAMMER_MAXLEVEL, {})
+      .then(function (r) {
+        if (!r || !r.ok) return null;
+        var d = parseData(r.data) || {};
+        var raw = Number(d.level);
+        if (!(raw > 0)) return null;
+        var lv = gameData.level();
+        var base = lv > 0 && raw > lv ? lv : raw;
+        var max = HAMMER_LEVEL_STEP * Math.floor(base / HAMMER_LEVEL_STEP);
+        if (!(max > 0)) return null;
+        var lo = warHammerMinLevel(groupType);
+        if (!(lo > 0)) lo = HAMMER_MIN_LEVEL;
+        if (lo > max) lo = max;
+        hammerBounds = {
+          min: lo | 0,
+          max: max | 0,
+          step: HAMMER_LEVEL_STEP,
+          defMin: lo | 0,
+          defMax: max | 0,
+          hint:
+            '服务端 ' + raw + ' 级 · 账号 ' + (lv > 0 ? lv + ' 级' : '未知') + ' · 每 10 级一档',
+          at: Date.now(),
+        };
+        pokePanel({ rebuild: 'autoHunt' }); // 面板正开着时把「读取中」刷成区间
+        return hammerBounds;
+      })
+      .catch(function (e) {
+        log.debug('hammer max level query failed: %s', e && e.message);
+        return null;
+      })
+      .then(function (v) {
+        hammerBoundsLoading = null;
+        return v || hammerBounds; // 重查失败时沿用旧缓存，避免战锤行因一次查询失败整行停摆
+      });
+  })();
+  return hammerBoundsLoading;
+}
+
+/**
+ * 面板渲染用的同步区间快照：缓存新鲜则直接用；过期/缺失则后台重查（查回后经 UI_REFRESH{rebuild} 重绘）。
+ * @param {number} groupType 战锤 group（44）
+ * @returns {object|null}
+ */
+function hammerBoundsSync(groupType) {
+  if (hammerBounds && Date.now() - hammerBounds.at < HAMMER_BOUNDS_TTL_MS) return hammerBounds;
+  ensureHammerBounds(groupType, false);
+  return hammerBounds;
+}
+
+/**
+ * 字段渲染用：某目录行的系统等级区间（难民营/不可得 → null）。
+ * @param {object} mo 目录行
+ * @returns {object|null}
+ */
+function boundsForMonster(mo) {
+  if (!mo || mo.openItem) return null;
+  if (mo.pointType === 1) return resolveHuntRange(mo.groupType);
+  if (mo.pointType === 3) return hammerBoundsSync(mo.groupType);
+  return null;
 }
 
 /**
@@ -256,6 +383,12 @@ var rrCursor = 0;
  * @type {Set<string>}
  */
 var blacklist = new Set();
+/**
+ * 自动区间 906 搜空的野怪 group（run 时清空）：黑暗军团等对宽区间不友好的 group 首次搜空后退化为只搜最高档，
+ * 避免每次派发都先吃一次空回复。用户显式设了区间则不受此集合影响（尊重筛选意图）。
+ * @type {Set<number>}
+ */
+var rangeBroken = new Set();
 /**
  * 等待「用求救信(815)后 10802 落点」的 resolver 队列（FIFO：一张信开一个营，按发送顺序认领回推）。
  * @type {Array<function({x:number,y:number}|null):void>}
@@ -328,8 +461,14 @@ function normalizeHunt(raw) {
     var row = byKey[mo.key] || {};
     // 攻打方式：必须在该行候选内，非法/缺省回落该怪默认打法
     var mode = MODES[row.mode] && mo.modes.indexOf(row.mode) >= 0 ? row.mode : mo.defaultMode;
-    // 等级：此处只存 MONSTERS.level 作为回退值（min=max）；野怪行（pointType=1）实际搜索等级由 searchPoint 派发时调 resolveHuntLevel 反查覆盖，反查不可用才用此值（黑暗军团实测只 min=max 才回点）
-    var lv = mo.level | 0;
+    // 等级区间：0=跟随系统（运行时反查上下限），非 0 为用户自定义端点；单端点缺失时由另一端点/系统值补齐
+    var lvMin = Math.max(0, Number(row.lvMin) | 0);
+    var lvMax = Math.max(0, Number(row.lvMax) | 0);
+    if (lvMin > 0 && lvMax > 0 && lvMin > lvMax) {
+      var lvTmp = lvMin;
+      lvMin = lvMax;
+      lvMax = lvTmp;
+    }
     var mm = MODES[mode];
     var count = Math.max(0, Number(row.count) | 0);
     if (mo.maxCount > 0 && count > mo.maxCount) count = mo.maxCount; // 该行有硬上限（maxCount）则钳位
@@ -343,8 +482,8 @@ function normalizeHunt(raw) {
       marchType: mm.marchType,
       rally: mm.rally,
       cost: mm.cost,
-      minLevel: lv,
-      maxLevel: lv,
+      lvMin: lvMin,
+      lvMax: lvMax,
       count: count,
       openItem: mo.openItem || 0,
     });
@@ -379,9 +518,12 @@ function buildPlanFromPool(presets, usedThisCycle) {
 }
 
 // ── 当日计数（面板「已打」列） ──────────────────────────────────────
-/** 推一次面板刷新（open 时 refreshTexts 扫 DOM 重算「已打」格）；收口事件名，多处复用。 */
-function pokePanel() {
-  bus.emit(EVT.UI_REFRESH);
+/**
+ * 推一次面板刷新（open 时 refreshTexts 扫 DOM 重算「已打」格；payload.rebuild 指定 fid 时整卡重绘）。
+ * @param {object} [payload] UI_REFRESH 载荷（如 {rebuild:'autoHunt'}）
+ */
+function pokePanel(payload) {
+  bus.emit(EVT.UI_REFRESH, payload);
 }
 
 /** 跳日自动归零：当前日期与持久态不同则重置 counts 并落盘（未读回前不动，防半截态）。 */
@@ -485,23 +627,79 @@ function dailyDone(key) {
 
 // ── 候选与派发 ──────────────────────────────────────────────────────
 /**
+ * 某行的实际搜索区间：用户端点优先，缺失端点用系统反查值补齐；两端都没有 → null（本轮跳过）。
+ * 战锤的系统值来自 1029（异步），野怪来自本地表（同步）。端点会钳进系统范围并按步进对齐。
+ * @param {object} seg 归一化清单行
+ * @returns {Promise<{min:number,max:number,auto:boolean}|null>}
+ */
+async function effectiveHuntRange(seg) {
+  var b = null;
+  if (seg.pointType === 1) b = resolveHuntRange(seg.groupType);
+  else if (seg.pointType === 3) b = await ensureHammerBounds(seg.groupType, false);
+  var oMin = seg.lvMin > 0 ? seg.lvMin | 0 : 0;
+  var oMax = seg.lvMax > 0 ? seg.lvMax | 0 : 0;
+  var auto = !(oMin || oMax);
+  var min = oMin || (b ? b.defMin : 0);
+  var max = oMax || (b ? b.defMax : 0);
+  if (!min && !max) return null;
+  if (!min) min = max;
+  if (!max) max = min;
+  if (b) {
+    if (min < b.min) min = b.min;
+    if (max > b.max) max = b.max;
+    var step = b.step > 0 ? b.step : 1;
+    if (step > 1) {
+      min = Math.round(min / step) * step;
+      max = Math.round(max / step) * step;
+      if (min < b.min) min = b.min;
+      if (max > b.max) max = b.max;
+    }
+  }
+  if (min > max) {
+    var t = min;
+    min = max;
+    max = t;
+  }
+  return { min: min | 0, max: max | 0, auto: auto };
+}
+
+/**
  * 为一行搜一个可打点（906，服务端返回一个点）。永不 reject。
+ * 自动区间首次搜空且 min≠max 时，对野怪行退化为只搜最高档并记入 rangeBroken（黑暗军团等宽区间不友好）；
+ * 用户显式区间搜空则如实返回 null，不越出用户筛选范围。
  * @param {object} seg 归一化清单行
  * @param {Set<string>} taken 本轮已派点键
  * @returns {Promise<{x:number,y:number}|null>}
  */
 async function searchPoint(seg, taken) {
-  // 等级：野怪行（pointType=1）派发时实时反查游戏本地表（随账号等级/版本闸浮动），反查不可用回落 seg.minLevel（=MONSTERS.level）；
-  //   集结行（战锤 pointType=3）等级由服务端下发、无法只读反查，恒用回退值。min=max 单档（黑暗军团实测不支持区间搜索）。
-  var lv = seg.pointType === 1 ? resolveHuntLevel(seg.groupType) || seg.minLevel : seg.minLevel;
-  // 906 只读骨架（isSending 门/异常吞掉/取点）下沉 map.searchPoint；黑名单/taken 业务谓词留本 feat
-  var r = await map.searchPoint(net, {
-    minLevel: lv,
-    maxLevel: lv,
+  var range = await effectiveHuntRange(seg);
+  if (!range) return null;
+  var body = {
+    minLevel: range.min,
+    maxLevel: range.max,
     groupType: seg.groupType,
     pointType: seg.pointType,
-  });
+  };
+  // 906 只读骨架（isSending 门/异常吞掉/取点）下沉 map.searchPoint；黑名单/taken 业务谓词留本 feat
+  var r = await map.searchPoint(net, body);
   var pt = r.point;
+  if (!pt && range.auto && range.min !== range.max && !rangeBroken.has(seg.groupType)) {
+    rangeBroken.add(seg.groupType);
+    log.info(
+      'range search empty group=%d %d-%d, fallback to max %d for this session.',
+      seg.groupType,
+      range.min,
+      range.max,
+      range.max,
+    );
+    r = await map.searchPoint(net, {
+      minLevel: range.max,
+      maxLevel: range.max,
+      groupType: seg.groupType,
+      pointType: seg.pointType,
+    });
+    pt = r.point;
+  }
   if (!pt) return null;
   var key = (pt.x | 0) + ',' + (pt.y | 0);
   if (blacklist.has(key)) return null;
@@ -955,6 +1153,7 @@ function run(ctx) {
   rateLimitStreak = 0;
   lastPushWakeAt = 0;
   blacklist = new Set();
+  rangeBroken = new Set();
   refugeeWaiters = [];
   refugeeNoLetterNoted = false;
   ensureDailyLoaded(); // 读回当日已打计数（面板「已打」列与本地计数闸门依赖）
@@ -963,6 +1162,7 @@ function run(ctx) {
   if (offHomeReturn) offHomeReturn(); // 先退再挂，防 resume 重激活重复注册
   offHomeReturn = march.onHomeReturn(onHuntMarchHome);
   syncCamGuard(); // 难民营行启用则装镜头抑制 + 抢跑登记 10802 落点
+  ensureHammerBounds(44, false); // 预热战锤服务端等级（面板区间与派发共用缓存；失败等下次重试）
   var onSegs = 0;
   for (var i = 0; i < MCFG.segs.length; i++) if (MCFG.segs[i].on) onSegs++;
   log.info('started. presets=%d segsOn=%d', MCFG.presets.length, onSegs);
@@ -1024,9 +1224,8 @@ function buildFields() {
       label: mo.label,
       groupType: mo.groupType,
       pointType: mo.pointType,
-      level: mo.level,
-      // 野怪行（pointType=1 且非道具开营）等级运行时反查，title 提示标「动态」；其余（战锤/难民营）为固定回退值
-      levelMode: mo.pointType === 1 && !mo.openItem ? 'dynamic' : 'fixed',
+      // 野怪行本地表实时、战锤服务端下发、难民营无等级（仅用于行 title 说明，不是可搜索范围）
+      levelMode: mo.openItem ? 'none' : mo.pointType === 1 ? 'dynamic' : 'server',
       defaultCount: 1,
       defaultOn: false,
       defaultMode: mo.defaultMode,
@@ -1064,6 +1263,8 @@ function buildFields() {
       type: 'huntlist',
       catalog: catalog,
       todayText: todayText,
+      // 每行等级区间的系统上下限（同步快照；战锤首次渲染会后台查 1029，回来重绘）
+      levelBounds: boundsForMonster,
     },
   ];
 }

@@ -1,0 +1,5 @@
+#!/bin/sh
+# 本地 CI：提交前只检查暂存文件（prettier + eslint），报告写 .ci/reports/。
+# 绕过：git commit --no-verify（不建议，合并前请补跑 npm run verify）。
+cd "$(git rev-parse --show-toplevel)" || exit 1
+exec node scripts/ci/run.mjs --stage=fast --staged

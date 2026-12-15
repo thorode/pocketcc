@@ -7,7 +7,8 @@
   "license": "GPL-3.0-only",
   "scripts": {
     "start": "node server.js",
-    "rec": "node cli.js"
+    "rec": "node cli.js",
+    "scrub": "node scrub-secrets.mjs"
   },
   "engines": {
     "node": ">=18"

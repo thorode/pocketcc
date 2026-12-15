@@ -423,12 +423,22 @@ export function makeData(ctx, R) {
       : r.value_type === 1
         ? String(Math.round(r.raw_value || 0))
         : String(r.raw_value ?? '');
+  // 机甲拆分视图：芯片/技能/母舰是 trace:MECHA 的子集，全局聚合('*')时必须剔除，否则与其总账叠加双计
+  // （4973 旧账把重装机兵伤害加深算成 31%，实为 15.5%）。该报缺 trace 时才保留拆分视图兜底。
+  const MECHA_DECOMP_VIEWS = ['mecha_chip', 'mecha_skill', 'mecha_mothership'];
+  const hasMechaTrace = {
+    att: effRows.att.some((r) => r.source_view === 'trace:MECHA'),
+    def: effRows.def.some((r) => r.source_view === 'trace:MECHA'),
+  };
+  const skipGlobalDecomp = (side, view) =>
+    hasMechaTrace[side] && MECHA_DECOMP_VIEWS.includes(view);
   // 按显示名聚合的加成对比（静态开局编配，att/def 并集各求和，产出 pairs 供 divergingRows）；views='*' 遍历全部视图
   const cmpAgg = (views, nameRe, notRe) => {
     const m = new Map();
     for (const side of ['att', 'def']) {
       for (const r of effRows[side]) {
         if (views !== '*' && !views.includes(r.source_view)) continue;
+        if (views === '*' && skipGlobalDecomp(side, r.source_view)) continue;
         if (
           !r.name ||
           !cjk(r.name) ||
@@ -451,7 +461,14 @@ export function makeData(ctx, R) {
   // 注意：rowCnt 是本组 views 的全部行数（含无名行、非属性 buff），而 pairs 只 sum 有中文名
   // 且匹配 BUFF_ATTR_RE 的属性行——两者数量不等是数据本身的特性，非渲染 bug。
   const ATTR_MODULES = [
-    { id: 'mecha', label: '机甲', views: ['mecha_chip', 'mecha_skill', 'trace:MECHA'] },
+    {
+      id: 'mecha',
+      label: '机甲',
+      views: ['mecha_chip', 'mecha_skill', 'mecha_mothership', 'trace:MECHA'],
+      // 蝴蝶只取服务端 MECHA 总账：芯片/技能/母舰行是它的拆分项，直接相加会三重计数
+      // (4973 旧账把攻速 824 算成 24.7%，实为 8.24%)。逐件明细仍用 views。
+      pairViews: ['trace:MECHA'],
+    },
     {
       id: 'equip',
       label: '兵种装备',
@@ -538,7 +555,7 @@ export function makeData(ctx, R) {
             )
           : m.views;
         const rows = [...effRows.att, ...effRows.def].filter((r) => views.includes(r.source_view));
-        const pairs = modPairsOf(views, m.nameRe, m.notRe);
+        const pairs = modPairsOf(m.pairViews ?? views, m.nameRe, m.notRe);
         return {
           id: m.id,
           label: m.label,
@@ -569,6 +586,7 @@ export function makeData(ctx, R) {
     for (const side of ['att', 'def']) {
       for (const r of effRows[side]) {
         if (views !== '*' && !views.includes(r.source_view)) continue;
+        if (views === '*' && skipGlobalDecomp(side, r.source_view)) continue;
         if (!r.name || !cjk(r.name)) continue;
         const cat = attrCatOf(r.name);
         if (!cat) continue;

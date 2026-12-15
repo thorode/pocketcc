@@ -15,3 +15,5 @@ export const CMD_PEACE_SHIELD = 910;
 export const CMD_MOVE_CITY_POSITION = 911;
 /** @type {number} RequestId.MARCH_WORLD_POINT：世界地图行军（发）；仅用于发攻前的同 cmd 在途频控（发送走 march.attack） */
 export const CMD_MARCH_WORLD_POINT = 902;
+/** @type {number} ResponseId.PUSH_MARCH_INFO：行军信息推送（视口绑定，逐条单行军对象）；begin.bk=该行军起点所在图、begin.k=出发时所在服，target.tk=目标图 */
+export const CMD_MARCH_INFO = 10007;

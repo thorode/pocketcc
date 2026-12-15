@@ -1,9 +1,11 @@
 // net 观测面：报文归一化（Event）+ cmd 名表 + 日志打印 + 采集（collecting/stream）+ 快照。
 // B5 从 net.js 拆出：net.js 留 hook 装配 + 推送路由 + 发送 seam，经窄接口驱动本模块。
 // 工厂 seam：createObserve(deps) 依赖全部注入（game/log/isInstalled/hbCodes/syncSendHooks），
-//   单测可用假 deps 直驱（tests/core/net-observe.test.js），不必桩化浏览器全局。零 import（feat-ctx.js 同款习语）。
+//   单测可用假 deps 直驱（tests/core/net-observe.test.js），不必桩化浏览器全局；仅 import 纯脱敏函数。
 // 热路径不变量（与拆分前逐字节一致）：filter 只接免费 (dir,cmd)，new Event 与快照仅在至少一个订阅者通过后发生；
 //   单拍共享 Event（日志/bus 派发/采集三处共用一次 JSON.parse）由 net.js recvMine 持有并递入。
+
+import { redactForLog, redactString } from './redact.js';
 
 /**
  * 推送事件，载荷口径与 NetReciver 一致。
@@ -244,7 +246,7 @@ export function createObserve(deps) {
    * @param {object} data 发送载荷
    */
   function logReq(apiName, cmd, data) {
-    log.info('req  %s %s(%d)', apiName, nameOf(cmd) || '<unknown>', cmd, data);
+    log.info('req  %s %s(%d)', apiName, nameOf(cmd) || '<unknown>', cmd, redactForLog(data));
   }
 
   /**
@@ -261,26 +263,22 @@ export function createObserve(deps) {
         name,
         ev.cmd,
         ev.status != null ? ' status=' + ev.status : '',
-        ev.data,
+        redactForLog(ev.data),
       );
     } else {
-      log.info('resp %s(%d) status=%s', name, ev.cmd, ev.status, ev.data);
+      log.info('resp %s(%d) status=%s', name, ev.cmd, ev.status, redactForLog(ev.data));
     }
   }
 
   // ── 采集（collecting）────────────────────────────────────────
   /**
-   * 深拷贝快照（JSON 往返）：原始报文对象池化复用、发送载荷也可能被后续改写，
-   * 采集必须存快照；序列化失败（循环引用等）退回活对象引用，不阻断采集。
+   * 深拷贝快照（JSON 往返 + 敏感字段脱敏）：原始报文对象池化复用、发送载荷也可能被后续改写，
+   * 采集必须存快照；序列化失败（循环引用等）退回结构遍历拷贝，仍保证 token 不落进快照。
    * @param {*} v 待快照的值
    * @returns {*} 快照
    */
   function snapshot(v) {
-    try {
-      return JSON.parse(JSON.stringify(v));
-    } catch (e) {
-      return v;
-    }
+    return redactForLog(v);
   }
 
   /**
@@ -289,14 +287,14 @@ export function createObserve(deps) {
    *   c/o/s 与 d/p（不可变原始值/字符串）直接留引用——省掉整包 stringify+parse 的往返。
    * 实测 13.5 KB 包：往返 82.6 µs → 浅拷 ~1 µs；446 KB 的地图包省掉 2.4 ms。
    * @param {object} e 原始报文
-   * @returns {object} 快照（键序、字符串原文均保持）
+   * @returns {object} 快照（键序保持；敏感字段与非敏感字符串中的敏感片段已脱敏）
    */
   function snapshotPacket(e) {
     var o = {};
     for (var k in e) {
       if (!has(e, k)) continue;
       var v = e[k];
-      o[k] = v && typeof v === 'object' ? snapshot(v) : v;
+      o[k] = v && typeof v === 'object' ? snapshot(v) : redactString(v);
     }
     return o;
   }

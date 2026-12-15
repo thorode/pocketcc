@@ -14,6 +14,9 @@
  * 坐标/战力来源（报文实证）：敌主城坐标与战力一次 630 PLAYER_INFO 按 uid 直查（应答顶层 x/y=主城、power/level），
  *   与视口/场景无关——Home 城内也能查。（曾试过 10007 MARCH_INFO push：它是视口绑定推送，视野在 Home 时不下发；
  *   又试过 909 GET_PLAYER_POINT：它是取点护盾信息、targetId 对应本地 UserData、返回的是自己，均非「按 uid 查陌生玩家」。）
+ *   敌城「当前所在图」另用来袭行军反查：10167 的 marchId ↔ 10007 push 的 begin.bk（该行军起点图）；
+ *   盟决（adp_war）跨服实证：7631 登录把 ServerId 改成战场服、敌城被迁进我方图，而 630 回的 serverId 仍是敌老家服，
+ *   拿它比对当前图会误判「不同区」漏防——起点图才是同区判定首选，10007 缺位时才退回 630 口径。
  *   我方坐标走本地 UserData.WorldCoord（gameData.myWorldPos）、战力走本地 UserData.Power（gameData.myPower）。
  *   去重/终止：同 marchId 去重；attackState=0 视为已结束不再触发；attackState=1 才触发。
  *   夺宝奇兵（CSHunt）攻击不响应：星歼者 PVE、对手玩家拦截/击败夺宝飞船都推 uid=0 的 10167（marchId 恒为夺宝
@@ -23,7 +26,7 @@
  *   result∈{hit|skip|fail|not-selected}；战力场景同时打印 me.power/enemy.power，未知显式记 power=unknown→assume-max。
  *   全部未命中 → 不向游戏侧告警（不聊天、不弹窗），只本地日志照记。
  *
- * 合规：只读游戏数据 + 发包（910/911/902/630），不调任何游戏 Update/Delete 改写本地数据。
+ * 合规：只读游戏数据 + 发包（910/911/902/630）+ 只读订阅（10167/10007 推送），不调任何游戏 Update/Delete 改写本地数据。
  *   场景 ['Home','NWorldMap']；不声明 offInCombat——战斗模式下照常防御（与快捷战斗/奉旨出征同侧）。
  *   世界态门（B 档，见可行性报告 §7.3）：kinds ['homeland','wushuang','kvk','adp_war']——战场里城照样被打破，
  *   所以整档不停；只有秘境/征服者（副本世界体系与球体场景，不是「你的世界城被攻打」）让本 feat 整体 pause。
@@ -47,6 +50,7 @@ import {
   CMD_PEACE_SHIELD,
   CMD_MOVE_CITY_POSITION,
   CMD_MARCH_WORLD_POINT,
+  CMD_MARCH_INFO,
 } from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=AUTO_DEFENSE） */
@@ -74,6 +78,13 @@ const ALL_SIDS = [SID.shield, SID.attack, SID.relocate, SID.counter];
 /** @type {number} 已触发防御的 marchId 内存上限（FIFO 淘汰，防长会话无界增长） */
 const SEEN_MAX = 200;
 
+/** @type {number} marchId → 行军起点图缓存上限（FIFO 淘汰） */
+const MARCH_BEGIN_MAX = 200;
+
+/** @type {number} 等 10007 行军信息补位的轮询间隔/上限（ms）：录制实证 10007 早于 10167 约 2s，仅兜晚到/乱序 */
+const MARCH_BEGIN_POLL_MS = 50;
+const MARCH_BEGIN_WAIT_MS = 250;
+
 /** @type {number} 迁城回执后等待 myWorldPos 落地刷新的轮询间隔/上限（ms）：防「迁城未落地即攻击打空」 */
 const LAND_POLL_MS = 250;
 const LAND_TIMEOUT_MS = 2000;
@@ -90,6 +101,10 @@ var busy = false;
 var seenMarch = new Set();
 /** @type {string[]} seenMarch 的插入序镜像（FIFO 淘汰用） */
 var seenQueue = [];
+/** @type {Map<string, number>} marchId → 行军起点图（10007 begin.bk；判敌城当前是否在本图） */
+var marchBeginMap = new Map();
+/** @type {string[]} marchBeginMap 的插入序镜像（FIFO 淘汰用） */
+var marchBeginQueue = [];
 /** @type {{strategies:number[], order:number[], preset:number, skipPowerCheck:boolean}} 面板配置（configure 推入） */
 var cfg = {
   strategies: ALL_SIDS.slice(),
@@ -128,17 +143,22 @@ function serverId() {
 
 /**
  * 同区攻击前提校验（游戏铁律：攻击只能在同一个区内发生——敌我双方基地都须在当前战场区，才互相打得到）。
- * 能被打到的敌，其基地必在本人当前区。若 630 查得的 `enemy.serverId` 存在且 ≠ 本人当前服号
- * （`serverId()`），说明该敌并不在本区（要么尚在老家区打不到、要么 630 回的是其注册/老家服号），
- * 此时绕后迁城/flyTo 飞向那个区既违反同区规则又会被服务器拒 → 返回该区号供调用方跳过顺延；
- * 敌在我区(号相等)或 630 未回服号/为 0 时返回 null(放行)。
+ * 首选证据：来袭行军实际起点图（10007 begin.bk，经 10167 marchId 关联）——起点图即敌城对我开拔时所在图；
+ *   与本人当前图不等 → 敌城不在本图、跨图打不到 → 返回该图号供调用方跳过顺延。
+ *   盟决（adp_war）实证：跨服登录后我方图=战场服 4402、敌城被迁入本图，而 630 serverId 仍回敌老家服 4405，
+ *   旧口径拿 4405 比对 4402 会把所有可打的绕后/反击误判成「跨区」漏掉；起点图 4402 才对。
+ * 退路（10007 缺位，如视野在 Home 未下发）：沿用 630 serverId 比对（有值且 ≠ 本人当前服号 → 视为不在本区）。
+ * 本人服号未知或两路证据皆空 → 返回 null(放行)：宁可尝试被服务器拒，也不误杀可打的敌。
  * @param {object} snap 共享快照
- * @returns {number|null} 不在本区时返回敌服号，可在本区攻击时返回 null
+ * @returns {number|null} 不在本区时返回敌所在图，可在本区攻击时返回 null
  */
 function enemyOffZone(snap) {
-  var z = snap && snap.enemy && snap.enemy.serverId;
   var mine = serverId();
-  return z && mine && z !== mine ? z : null;
+  if (!mine) return null; // 本人当前图未知：无从比对，放行
+  var cur = snap && snap.enemyMap;
+  if (cur) return cur !== mine ? cur : null;
+  var z = snap && snap.enemy && snap.enemy.serverId;
+  return z && z !== mine ? z : null;
 }
 
 /**
@@ -201,15 +221,53 @@ async function getPlayerInfoByUid(uid) {
     y = numOrNull(d.y);
   var power = numOrNull(d.power);
   var level = Number(d.level) || 0;
-  // 敌基地服号：查「他人」=其基地真实所在服（chat-window 飞图口径已实证）；跨区绕后据此定落点区，勿与「查自己回注册服」混用。
+  // 敌 630 serverId = 其注册/老家服（chat-window 飞图口径），**不是**城当前所在图：
+  //   盟决跨服时敌城已迁入战场服，这里仍是老家服——同区判定别以它为准（见 enemyOffZone）。
   var serverId = numOrNull(d.serverId);
   if (x == null && y == null && power == null) return null; // 啥都没解析出来 → 视为查无
   return { x: x, y: y, power: power, level: level, serverId: serverId };
 }
 
 /**
+ * 10007 MARCH_INFO 推送登记：记 marchId → 行军起点图 begin.bk，供「敌城是否在当前图」判定。
+ * 视口绑定推送（视野在 Home 时不下发），故只作首选证据；缺位时 enemyOffZone 退回 630 口径。
+ * @param {object} ev net 推送事件 {data}
+ */
+function onMarchInfo(ev) {
+  if (!aliveFn()) return;
+  var d = ev && typeof ev.data === 'object' ? ev.data : safeParse(ev && ev.data);
+  if (!d || typeof d !== 'object') return;
+  var mid = d.marchId != null ? String(d.marchId) : '';
+  var bk = d.begin ? numOrNull(d.begin.bk) : null;
+  if (!mid || bk == null) return;
+  if (!marchBeginMap.has(mid)) {
+    marchBeginQueue.push(mid);
+    while (marchBeginQueue.length > MARCH_BEGIN_MAX) marchBeginMap.delete(marchBeginQueue.shift());
+  }
+  marchBeginMap.set(mid, bk);
+}
+
+/**
+ * 取来袭行军实际起点图（10167 的 marchId 关联 10007 begin.bk）。
+ * 10007 通常早于 10167 到达（录制实证 ~2s，21/21 命中），直接读缓存；晚到/乱序时短轮询补位（≤250ms，pause 早醒）。
+ * @param {string} marchId
+ * @returns {Promise<number|null>} 起点图；缺位（视口未下发）返回 null，调用方退回 630 口径
+ */
+async function resolveEnemyMap(marchId) {
+  if (!marchId) return null;
+  var deadline = Date.now() + MARCH_BEGIN_WAIT_MS;
+  for (;;) {
+    var bk = marchBeginMap.get(marchId);
+    if (bk != null) return bk;
+    if (!aliveFn() || Date.now() >= deadline) return null;
+    await sleep(MARCH_BEGIN_POLL_MS, ctxRef && ctxRef.signal);
+  }
+}
+
+/**
  * 单条 10167 算一份共享快照，三策略复用。
  * 敌主城坐标+战力：一次 630 PLAYER_INFO 按 uid 直查（应答顶层 x/y=主城、power/level），与视口/场景无关，Home 亦可。
+ * 敌城当前图 enemyMap：10167 marchId 反查 10007 begin.bk（起点图），同区判定首选；缺位为 null。
  * @param {object} pushData 10167 载荷 {uid,level,marchId,...}
  * @returns {Promise<object>} snapshot
  */
@@ -221,6 +279,9 @@ async function buildSnapshot(pushData) {
   // 2) 敌主城坐标+战力：630 按 uid 直查（城点固定，行军不影响）
   var info = await getPlayerInfoByUid(uid);
   if (!aliveFn()) return null;
+  // 3) 敌城当前所在图：优先用来袭行军起点图（10007 begin.bk），缺位为 null（enemyOffZone 退回 630 口径）
+  var enemyMap = await resolveEnemyMap(pushData.marchId != null ? String(pushData.marchId) : '');
+  if (!aliveFn()) return null;
   var enemy = info
     ? {
         x: info.x,
@@ -231,7 +292,7 @@ async function buildSnapshot(pushData) {
         src: '630',
       }
     : { x: null, y: null, power: null, level: 0, serverId: null, src: 'none' };
-  // 3) 在外部队数
+  // 4) 在外部队数
   var marchesOut = 0;
   var ms = await march.list();
   for (var i = 0; i < ms.length; i++) {
@@ -240,6 +301,7 @@ async function buildSnapshot(pushData) {
   return {
     marchId: pushData.marchId != null ? String(pushData.marchId) : '',
     enemy: enemy,
+    enemyMap: enemyMap,
     me: me,
     shieldItem: defense.pickShieldItem(),
     shieldActive: gameData.shieldActive(),
@@ -677,10 +739,11 @@ async function runFlow(pushData) {
     var snap = await buildSnapshot(pushData);
     if (!snap || !aliveFn()) return;
     log.info(
-      'snapshot ready. enemy=(%s,%s) src=%s power=%s; me=(%s,%s) power=%s',
+      'snapshot ready. enemy=(%s,%s) src=%s map=%s power=%s; me=(%s,%s) power=%s',
       snap.enemy.x,
       snap.enemy.y,
       snap.enemy.src,
+      snap.enemyMap != null ? snap.enemyMap : '-',
       snap.enemy.power,
       snap.me.x,
       snap.me.y,
@@ -815,13 +878,15 @@ function install(ctx) {
 }
 
 /**
- * 激活：订阅被攻击推送（pause 由 ctx.on.push 统一摘除）。
+ * 激活：订阅被攻击推送与行军信息推送（pause 由 ctx.on.push 统一摘除）。
+ * 10007 只登记 marchId→起点图，不触发任何动作；10167 到来时据此判敌城是否在本图。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
   ctxRef = ctx;
   busy = false;
   ctx.on.push(CMD_PUSH_ATTACK_ARMIES, onAttack);
+  ctx.on.push(CMD_MARCH_INFO, onMarchInfo);
   log.info(
     'started, strategies=%s;order=%s;preset=%d;skipPowerCheck=%s',
     JSON.stringify(cfg.strategies),

@@ -744,6 +744,113 @@ test('自动出发：非队长（含队员模式）一律不发 9486', async (t)
   assert.equal(cmds(rig, 9486).length, 0, '只有队长可发出发');
 });
 
+// 12-12 案例：10 分钟延迟出发撞上 public907，两次即整场熔断导致白丢一场。
+// 出发改为脱离全局两连拒熔断，瞬态拒绝按 10s→60s 独立退避（≤8 次），明确业务拒绝或用尽即停。
+function battleSnap(now) {
+  return {
+    type: 1,
+    state: 4,
+    startMs: now - 7200e3,
+    endMs: now + 3600e3,
+    fightMs: now - 600e3,
+    stageEndMs: now + 3600e3,
+    battlesMs: [now - 600e3],
+    prepareSec: 1800,
+    fightDurSec: 3300,
+  };
+}
+
+test('自动出发：public907 瞬态拒绝不熔断，退避后重试成功', async (t) => {
+  const team = goTeam('920000000000000134', [true, true]);
+  const base = Date.now();
+  let calls = 0;
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 10 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: {
+      9486: () => {
+        calls += 1;
+        return calls === 1 ? { ok: false, code: 3, reason: 'public907' } : OK;
+      },
+    },
+  });
+  t.mock.timers.setTime(base);
+  rig.snapshotRef.value = battleSnap(Date.now());
+  await rig.wake();
+  assert.equal(cmds(rig, 9486).length, 1, '到点首发');
+  await rig.step(10000); // 退避第一档 10s
+  assert.equal(cmds(rig, 9486).length, 2, 'public907 后 10s 重试');
+  await rig.step(60000);
+  assert.equal(cmds(rig, 9486).length, 2, '重试成功后本场不再发');
+  assert.match(TeamEngine.goStatusText(), /^已出发（/);
+});
+
+test('自动出发：明确业务拒绝键立即停发（不退避重试）', async (t) => {
+  const team = goTeam('920000000000000135', [true, true]);
+  const base = Date.now();
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 0 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: { 9486: { ok: false, code: 3, reason: 'enigma_team_030' } },
+  });
+  t.mock.timers.setTime(base);
+  rig.snapshotRef.value = battleSnap(Date.now());
+  await rig.wake();
+  assert.equal(cmds(rig, 9486).length, 1);
+  await rig.step(120000);
+  assert.equal(cmds(rig, 9486).length, 1, '业务拒绝不自愈，不再空刷');
+  assert.match(TeamEngine.goStatusText(), /enigma_team_030/);
+  assert.match(TeamEngine.goStatusText(), /请手动出发/);
+});
+
+test('自动出发：非终态业务拒绝键（如未齐员）仍按退避重试，齐备后成功', async (t) => {
+  const team = goTeam('920000000000000137', [true, true]);
+  const base = Date.now();
+  let calls = 0;
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 0 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: {
+      9486: () => {
+        calls += 1;
+        return calls === 1 ? { ok: false, code: 3, reason: 'enigma_realm_team05' } : OK;
+      },
+    },
+  });
+  t.mock.timers.setTime(base);
+  rig.snapshotRef.value = battleSnap(Date.now());
+  await rig.wake();
+  assert.equal(cmds(rig, 9486).length, 1);
+  await rig.step(10000);
+  assert.equal(cmds(rig, 9486).length, 2, '非终态业务键会自愈，需继续试');
+  assert.match(TeamEngine.goStatusText(), /^已出发（/);
+});
+
+test('自动出发：public907 持续拒绝重试用尽即停，面板公告留原因', async (t) => {
+  const team = goTeam('920000000000000136', [true, true]);
+  const base = Date.now();
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader', autoGo: true, goDelayMin: 0 },
+    context: { ok: false, team, selfUid: SELF, leaderUid: SELF },
+    protocols: { ...P, go: 9486 },
+    handlers: { 9486: { ok: false, code: 3, reason: 'public907' } },
+  });
+  t.mock.timers.setTime(base);
+  rig.snapshotRef.value = battleSnap(Date.now());
+  await rig.wake();
+  for (let i = 0; i < 10; i++) await rig.step(60000);
+  const total = cmds(rig, 9486).length;
+  assert.ok(total > 2, '瞬态拒绝必须继续试，不能两次就熔断整场');
+  assert.ok(total <= 8, '重试次数有上限（GO_RETRY_MAX=8）');
+  await rig.step(120000);
+  assert.equal(cmds(rig, 9486).length, total, '用尽后本场不再发');
+  assert.match(TeamEngine.goStatusText(), /public907/);
+  assert.match(TeamEngine.goStatusText(), /已停止重试，请手动出发/);
+});
+
 // 真实 teamContext 门控契约：假 PabController 驱动，不经 teamContext stub。
 // 组队协议是 TES/V1 族（9475-9487），仅联盟秘境 type=1、state 3（组队窗口）、活动未结束（endTime）
 // 且未过 currStageEndTimeMs 才放行；state 1（休赛）/2（匹配中）/4（战斗中）/5（本场结束）与普通秘境 type=0 均不放行。

@@ -3,8 +3,9 @@
 // 尚未登录时（换机/清缓存/新浏览器），popup 入口不受登录态约束，随时可点。
 //
 // 分工（远程体零感知）：
-//   账号库 chrome.storage.local（CRED_KEY）只由本页写；page-boot 在 document_start 按 URL ?uid= 预置 token；
-//   远程体的 auto-login 照旧无条件重放 localStorage，不知道多账号存在。
+//   账号库 chrome.storage.local（CRED_KEY）由本页增删改（登录成功回写由 auto-login 只刷新 token）；
+//   page-boot 在 document_start 按 URL ?uid= 预置 token；远程体的 auto-login 照旧无条件重放 localStorage，
+//   不知道多账号存在。
 //   本页经 chrome.scripting 注函数到游戏 tab 的 MAIN world 读 token / 探测 UID（注入函数自包含、不 import 本包符号）。
 //
 // 合规红线：凭证 = 账号登录权限，只做本地读写与剪贴板，零网络外发；token 原文不进日志/状态文案。
@@ -269,7 +270,7 @@ async function loadDoc() {
 }
 
 /**
- * 写账号库（仅 popup 调用；page-boot 只读）
+ * 写账号库（popup 的整库写入口；登录成功回写走 auto-login 的单记录更新）
  * @param {{v: number, entries: Record<string, object>}} next 新库
  * @returns {Promise<void>}
  */

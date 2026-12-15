@@ -823,3 +823,26 @@ export async function verifyIntegrity(text, ver, tags, pubkey) {
     return { ok: false, reason: 'no-crypto', sha256: sha };
   }
 }
+
+/** @type {number} 远程体缓存结构版本：v2 起必须自带 ECDSA 签名，缺签名一律视为不可执行 */
+export const CACHE_SCHEMA = 2;
+
+/**
+ * 校验本地缓存的远程体记录：旧版记录（无 v / 无 sig）与任何验签失败都拒绝。
+ * 缓存是 chrome.storage 里的普通键，能被页面脚本经 bridge 写入；执行前必须重新验签，
+ * 不能因为「下载时验过」就信任落盘后的文本。
+ * @param {object|null} rec 缓存记录 {v,ver,text,sha256,sig}
+ * @param {string} [pubkey] 公钥（测试可注入）
+ * @returns {Promise<{ok:boolean, reason:string, sha256?:string}>}
+ */
+export async function verifyCachedBundle(rec, pubkey) {
+  if (!rec || typeof rec !== 'object' || !rec.text) return { ok: false, reason: 'empty' };
+  if (rec.v !== CACHE_SCHEMA) return { ok: false, reason: 'legacy-cache' };
+  if (!String(rec.sig || '').trim()) return { ok: false, reason: 'no-sig' };
+  return verifyIntegrity(
+    String(rec.text),
+    String(rec.ver || ''),
+    { sha256: String(rec.sha256 || ''), sig: String(rec.sig) },
+    pubkey,
+  );
+}

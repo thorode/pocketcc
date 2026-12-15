@@ -36,6 +36,8 @@
  *     未到延迟点/未全员派兵不发。
  *   - 9487 成功后按 teamId+openTime 记账，不因 sendTroops 暂留 false 立即重发。
  *   - 写请求超时后不盲重试：建队先查权威队伍信息，审批/派兵等下一轮推送或快照对账。
+ *     例外是 9486 出发：整场一次、错过即白丢，瞬态拒绝（public907/超时）按 10s→60s 退避重试
+ *     （≤8 次，约 6 分钟），明确业务拒绝或用尽即停，面板「出发状态」提示手动出发。
  */
 import { Battle } from '../../../core/battle.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -85,11 +87,28 @@ const REJECT_TERMINAL = new Set([
   'enigma_realm17', // 战场即将封闭（收场期）
 ]);
 
+/**
+ * 自动出发（9486）失败重试曲线：public907 类瞬时错误历史上 3~4s 内重试即成功
+ *   （10-11 20:00:03→20:00:07、11-14 21:00:16→21:00:19 录制），但延迟 10 分钟出发时
+ *   连撞两次就会被全局两连拒熔断白丢一整场（12-12 案例），故 team-go 脱离全局熔断、
+ *   按本曲线独立退避；明确业务拒绝或用尽次数即停并提示手动出发。
+ */
+const GO_RETRY_BACKOFF_MS = [10000, 20000, 30000, 60000];
+/** 出发重试次数上限：曲线合计约 6 分钟，覆盖瞬态窗口，也不对确定性拒绝长时间空刷 */
+const GO_RETRY_MAX = 8;
+
 /** 从 `键,参数` 形态的拒绝文案中取键部（参数按逗号分隔，判定只用键全等）。 */
 function rejectKey(reason) {
   const s = String(reason == null ? '' : reason);
   const i = s.indexOf(',');
   return (i < 0 ? s : s.slice(0, i)).trim();
+}
+
+/** 面板公告用时刻：HH:mm:ss（本地时区）。 */
+function hhmmss(ms) {
+  const d = new Date(ms);
+  const p2 = (n) => (n < 10 ? '0' + n : String(n));
+  return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
 }
 /** 队长兜底轮询；入队申请/成员变化推送（21511/21512/21513）会主动唤醒 */
 const CAPTAIN_POLL_MS = 60 * 1000;
@@ -208,10 +227,20 @@ export class TeamEngine {
   static #deployed = new Set();
   /** 自动出发（9486）记账：键 = teamId+开战时刻，跨 pause/resume 不重发；页面刷新自然清空。 */
   static #goSent = new Set();
+  /** 自动出发放弃闩：键 = teamId+开战时刻；明确业务拒绝或重试用尽后本场不再发。 */
+  static #goHalted = new Set();
+  /** 出发结果公告（面板只读展示）：最近一次成功/重试/放弃的文案。 */
+  static #goNote = '';
   /** 战斗阶段锚点（state=4 首次观测的 fightMs/now）：延迟出发从开战时刻起算，快照缺 fightMs 时固定不回退。 */
   #goAnchorAt = 0;
   /** 自动出发等待日志闩：延迟等待/等派兵各只打一行，防每拍刷屏。 */
   #goWaitKey = '';
+  /** 本次出发的记账键：换场次（键变）重置重试计数与下次重试时刻。 */
+  #goKey = '';
+  /** 本场出发失败累计次数（成功/换场次归零）。 */
+  #goAttempts = 0;
+  /** 下次允许重试的时刻（毫秒；0=无等待）。 */
+  #goNextAt = 0;
   /** @type {Map<string,number>} 队长 uid → 所在区（630 serverId；仅本场次有效，换场次清空重查） */
   #leaderZone = new Map();
   /** @type {Map<string,number>} 队长 uid → 按区查询连续未见到该队长的拍数（到 ZONE_MISS_MAX 清区重查） */
@@ -885,6 +914,11 @@ export class TeamEngine {
     else if (!this.#goAnchorAt) this.#goAnchorAt = Date.now() || 1;
     const key = tid + ':' + this.#goAnchorAt;
     if (TeamEngine.#goSent.has(key)) return 0;
+    if (this.#goKey !== key) {
+      this.#goKey = key;
+      this.#goAttempts = 0;
+      this.#goNextAt = 0;
+    }
     const goAt = this.#goAnchorAt + c.goDelayMin * 60000;
     const now = Date.now();
     if (now < goAt) {
@@ -899,6 +933,10 @@ export class TeamEngine {
       }
       return Math.min(goAt - now, IDLE_POLL_MS);
     }
+    // 已放弃本场（明确业务拒绝/重试用尽）：睡到阶段边界，让 #reject 熔断在下一场自然重置
+    if (TeamEngine.#goHalted.has(key)) return this.#sleepDelay(snap);
+    // 退避未到：早醒（推送/切图 kick）按剩余时长继续睡，不提前再发
+    if (this.#goNextAt > now) return Math.min(this.#goNextAt - now, IDLE_POLL_MS);
     const members = Array.isArray(team.member) ? team.member : [];
     const deployed = members.filter((m) => m && m.sendTroops).length;
     if (!members.length || deployed < members.length) {
@@ -917,15 +955,73 @@ export class TeamEngine {
     if (!this.#live()) return OFFSCENE_MS;
     if (!isOk(r)) {
       this.#reject('team-go', r);
-      return TEAM_SCAN_MS;
+      return this.#goRetry(tid, key, r, snap);
     }
     TeamEngine.#goSent.add(key);
     if (TeamEngine.#goSent.size > DEPLOY_KEEP) {
       TeamEngine.#goSent.delete(TeamEngine.#goSent.values().next().value);
     }
     this.#goWaitKey = '';
+    TeamEngine.#goNote = '已出发（' + hhmmss(Date.now()) + '）';
     this.#env.log.info('team: hunt march started (9486 go) for team %s.', tid);
     return OFFSCENE_MS;
+  }
+
+  /**
+   * 出发失败处置（9486 专用，不进全局两连拒熔断）：
+   *   - 终态文案键（REJECT_TERMINAL：场次/报名冻结、战场封闭）→ 本场立即放弃；
+   *   - 其余（public907、超时未发出、其他业务拒绝）→ 按 GO_RETRY_BACKOFF_MS 退避重试，
+   *     期间队伍状态推送（21512/21513）会让本拍提前以 status≠0 退出，不会对已出发的队空刷；
+   *   - 重试次数用尽 → 本场放弃。
+   *   放弃时 warn 并写面板「出发状态」公告：玩家没进场时也能看到服务端拒绝原因、改手动出发。
+   * @param {string} tid teamId 文本
+   * @param {string} key teamId+开战锚点记账键
+   * @param {object|null} r sendGuarded 结果
+   * @param {object} snap 活动快照
+   * @returns {number} 本拍睡多久
+   */
+  #goRetry(tid, key, r, snap) {
+    const code = r ? r.code : -1;
+    const reason = rejectKey(r && r.reason);
+    const terminal = REJECT_TERMINAL.has(reason);
+    this.#goAttempts += 1;
+    const at = Date.now();
+    if (terminal || this.#goAttempts >= GO_RETRY_MAX) {
+      TeamEngine.#goHalted.add(key);
+      if (TeamEngine.#goHalted.size > DEPLOY_KEEP) {
+        TeamEngine.#goHalted.delete(TeamEngine.#goHalted.values().next().value);
+      }
+      TeamEngine.#goNote =
+        '出发被拒(' + (reason || '未发出') + ')，已停止重试，请手动出发（' + hhmmss(at) + '）';
+      this.#env.log.warn(
+        'team: go gave up for team %s (code=%s, reason=%s, attempt %d); depart manually.',
+        tid,
+        code,
+        reason || '-',
+        this.#goAttempts,
+      );
+      return this.#sleepDelay(snap);
+    }
+    const wait = GO_RETRY_BACKOFF_MS[Math.min(this.#goAttempts - 1, GO_RETRY_BACKOFF_MS.length - 1)];
+    this.#goNextAt = at + wait;
+    TeamEngine.#goNote =
+      '出发被拒(' +
+      (reason || '未发出') +
+      ')，' +
+      hhmmss(at + wait) +
+      ' 重试 ' +
+      this.#goAttempts +
+      '/' +
+      GO_RETRY_MAX;
+    this.#env.log.info(
+      'team: go retry in %ds (attempt %d/%d, code=%s, reason=%s).',
+      Math.round(wait / 1000),
+      this.#goAttempts,
+      GO_RETRY_MAX,
+      code,
+      reason || '-',
+    );
+    return wait;
   }
 
   #reject(action, r) {
@@ -937,6 +1033,9 @@ export class TeamEngine {
     }
     this.#env.log.info('team: %s rejected (code=%s, reason=%s).', action, code, reason || '-');
     if (!WRITE_ACTIONS.has(action)) return;
+    // 出发是整场一次的时效动作：public907 历史上重试 3~4s 即恢复，失败处置交给 #goRetry 的
+    //   独立退避（用尽/明确业务拒绝才放弃并提示手动出发），不得计入全局两连拒熔断。
+    if (action === 'team-go') return;
     // 业务拒绝：置位强制补拉，下一拍先用 9470 纠偏再按新快照重判；
     // 终态文案键（场次/报名冻结、战场封闭）首次即熔断，纠偏顺延到熔断到期后的第一拍；
     // 其余拒绝连续两次才熔断，避免固定节拍撞同一堵墙（建队 10s、审批/派兵 4s+）。
@@ -957,5 +1056,14 @@ export class TeamEngine {
       code,
       key || '-',
     );
+  }
+
+  /**
+   * 面板「出发状态」只读公告：最近一次自动出发的结果（成功/重试中/已放弃请手动出发）。
+   *   public907 等瞬态拒绝若重试用尽，这里会留下服务端原因与时刻，玩家不必翻日志。
+   * @returns {string} 无记录回 '—'
+   */
+  static goStatusText() {
+    return TeamEngine.#goNote || '—';
   }
 }

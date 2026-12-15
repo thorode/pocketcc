@@ -416,3 +416,42 @@ export const LUCKY_GIFTS = [
 
 /** @type {number} 630 PLAYER_INFO：按 uid 查玩家昵称（陪跑按名搜队用；业务强相关报文，收口本 feat，不入通用 net.js） */
 export const CMD_PLAYER_INFO = 630;
+
+// ─────────────────────── 夺宝飞船（SnatchTreasureShip）：材料建造 + 个人奖励 ───────────────────────
+
+/**
+ * @type {number} 7989 GET_SNATCH_TREASURE_SHIP_INFO：飞船信息（V1 send，req `{}`），应答
+ *   `{x,y,canMarch,myScore,myServerScore,dropNum,receiveList[],overReceive,...}`。
+ *   x/y = 飞船所在地块（原地块坐标，902 直接用）；myScore = 个人交付材料累计；
+ *   receiveList = 已领个人档位 specId 列表；overReceive = 已领无限个人宝箱次数。
+ *   报文实证 dashcam-rec-20261214T181200/181312/181423（同名录制 `夺宝材料运输`）。
+ */
+export const CMD_SHIP_INFO = 7989;
+/**
+ * @type {number} 7991 RECEIVE_SNATCH_TREASURE_SHIP_REWARD：领取飞船「个人奖励」（V1 send，req `{specId}`）。
+ *   specId = treasure_build_personal_reward 行 id；-1 = 无限个人宝箱（应答成功后客户端 overReceive+1）。
+ *   应答 `{reward:{...}}`，客户端以 `reward` 存在判成功（公开客户端 CSHuntController.receiveSnatchPersonalReward 逐字）。
+ */
+export const CMD_SHIP_REWARD = 7991;
+/**
+ * @type {number} 21454 SNATCH_TREASURE_SHIP_RED_POINT：可领个人奖励红点推送，载荷 `{redCount}`。
+ *   客户端 handler 逐字 `updateRewardRed(t.redCount)`，redCount>0 即存在可领个人奖励；
+ *   报文实证：宝材料运输录制 18:31 运送 33 材料后推 `{"redCount":2}`。
+ */
+export const PUSH_SHIP_RED = 21454;
+/**
+ * @type {number} MarchType.CROSS_TREASURE_SHIP——材料运输零部队行军（902，
+ *   `{marchType:160,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],ext:{treasureShipNum:N}}`，
+ *   N=本次运往飞船的材料数）。报文实证 dashcam-rec-20261214T181200/181312/181423（N=1/14/33）。
+ *   注意与 138 CS_ATTACK_TREASURE（拦截夺宝飞船）区分，二者同块不同玩法。
+ */
+export const MARCH_TYPE_SNATCH_SHIP = 160;
+/** @type {number} 902 MARCH_WORLD_POINT：世界地图行军（march.pickUp 内部同号；此处供 isSending 在途闸判读） */
+export const CMD_MARCH_WORLD_POINT = 902;
+/** @type {string} 飞船主配置表（主键 "1"：ship_material_item/material_march_num/infinite_personal_box/level_condition…） */
+export const TABLE_TREASURE_SHIP_PARA = 'treasure_ship_para';
+/**
+ * @type {string} 个人奖励档位表（主键 id；treasure_build_personal_score=个人积分门槛，ship_personal_reward=奖励）。
+ *   客户端 SnatchTreasureRewardNode 逐行读：`myScore>=score && receiveList 不含 id` 即可领 7991{specId:id}。
+ */
+export const TABLE_TREASURE_BUILD_PERSONAL_REWARD = 'treasure_build_personal_reward';

@@ -42,7 +42,10 @@
  *   - 非我轮值 → 整段跳过（服务器只对 `uidDecide` 那个 uid 放行 7532，其他人发一律 s:3 拒）；
  *   - 硬约束：以 21376 eventDecideInfo.timePhaseEnd 为权威倒计时，剩余 ≤ DECIDE_ACT_MS(10s) 即自主决（较旧「观测起 10s」提前落地、避开服务器 auto-decide 抢窗）；无 timePhaseEnd 异常形态才退回「进 DECIDE 起 elapsed≥DECIDE_MIN_MS」观测兜底。
  *
- * 密码大爆炸（codeBox，7537，全员）：本端视图 viewToStr 发频道 17（每回合一次）+ 收队友视图 merge 累积；
+ * 密码大爆炸（codeBox，7537，全员）：本端视图 viewToStr 发频道 17（每回合一次）+ 收队友片段汇总；
+ *   队友片段含完整视图与**纯数字短串**（2 人队队友常只报自己那一位，全角/空白/标点均已归一），按消息时间全局排序，
+ *   同一位置后说覆盖先说——**单人报错后二次修正与多人各自修正同一规则**；裸数字优先对位到该队友此前报过的已知位（5 人队每人一位），
+ *   无完整视图可参照时退回本端未知位对位（个数不符即弃）。
  *   汇总满 → 提交；有未知位 → 等队友视图≤15s；超时后未知≤2 → solveCandidates 兜底；未知>2 → 放弃；uidWinMap[我]=true 即停手。
  *
  * 角色门控（**陪跑轮值实录修正旧「7532 全员发」口径**）：
@@ -86,8 +89,9 @@ import {
 import {
   isFullyKnown,
   merge,
+  mergePeerMsgs,
   nextUntried,
-  parseCodeViews,
+  parseCodeSegments,
   solveCandidates,
   viewToStr,
 } from './codebox.js';
@@ -246,8 +250,11 @@ export class FlowEngine {
   #enterAt = {};
   /** @type {Object<string,number>} 每回合 pickSkill 已用全量刷新次数（≤2） */
   #refreshCount = {};
-  /** @type {Object<string,Array<Array<number>>>} 每回合从频道 17 收到的队友视图 */
-  #peerViews = {};
+  /**
+   * @type {Object<number,Array<{at:number,id:string|null,uid:string,segs:Array<object>}>>}
+   *   每回合从频道 17 收到的队友片段，**全局按消息时间排序**（跨发送者同一位置后说覆盖先说，单人/多人修正同一规则）。
+   */
+  #peerMsgs = {};
   /** @type {Object<string,boolean>} 每回合是否已广播本端视图 */
   #codeBcast = {};
   /** @type {Object<string,number>} 每回合 codeBox 首次触发时刻（用于等待队友视图超时判定） */
@@ -300,7 +307,9 @@ export class FlowEngine {
   }
 
   /**
-   * 频道 17 入站推送（TeamEngine 转发）：归一 → 认夺宝频道且非本人 → 抽 `[-0-9]{5}` 视图 token → 按当前回合累积。
+   * 频道 17 入站推送（TeamEngine 转发）：归一 → 认夺宝频道且非本人 → 切出视图/局部数字串片段 → 按回合累积。
+   *   携带发送者 uid（裸数字修正要落到该队友自己报过的那一位），整回合条目按消息时间排序、同 id 去重：
+   *   单人报错后二次修正与多人各自修正都在全局时间线上做「后说覆盖先说」，历史重放不会把旧消息排到新消息之后。
    * @param {object|null} rawMsg socket 原始推送项
    */
   onChatPush(rawMsg) {
@@ -308,12 +317,29 @@ export class FlowEngine {
     if (!chat || typeof chat.normalize !== 'function') return;
     var n = chat.normalize(rawMsg);
     if (!n || Number(n.channel) !== CHAT_CHANNEL_CS_HUNT || n.isSelf) return;
+    var segs = parseCodeSegments(n.text);
+    if (!segs.length) return;
     var round = Number(this.#hunt && this.#hunt.round) || 0;
-    // 队友手输密码视图：数字位=已知、任意非数字符号=未知占位（* ? - × … 不限，符号不固定但数字位固定），按位定长切分
-    var views = parseCodeViews(n.text);
-    if (!views.length) return;
-    var bucket = this.#peerViews[round] || (this.#peerViews[round] = []);
-    for (var i = 0; i < views.length; i++) bucket.push(views[i]);
+    var uid = n.from && n.from.uid ? String(n.from.uid) : 'anon';
+    var list = this.#peerMsgs[round] || (this.#peerMsgs[round] = []);
+    var id = n.id == null ? null : String(n.id);
+    for (var i = 0; i < list.length; i++) if (id != null && list[i].id === id) return; // 重复推送
+    var at = Number(n.time) || Date.now();
+    list.push({ at: at, id: id, uid: uid, segs: segs });
+    list.sort(function (a, b) {
+      return a.at - b.at;
+    });
+  }
+
+  /**
+   * 本回合队友汇总视图：整回合已按消息时间排序，直接交 {@link mergePeerMsgs} 做全局「后说覆盖先说」
+   *   （含单人多条修正与多人互相修正）；局部数字串的对位依赖本端视图与该队友此前报过的已知位，故在此处解析。
+   * @param {number} round 回合
+   * @param {Array<number>} own 本端视图
+   * @returns {Array<number>|null} 队友汇总视图；无可对齐信息回 null
+   */
+  #peerView(round, own) {
+    return mergePeerMsgs(this.#peerMsgs[round], own);
   }
 
   /**
@@ -669,11 +695,9 @@ export class FlowEngine {
         broadcast: function (r, str) {
           self.#broadcastCode(r, str);
         },
-        peerViews: function (r) {
-          return self.#peerViews[r] || [];
-        },
         merged: function (r, own) {
-          return merge([own].concat(self.#peerViews[r] || []));
+          var peer = self.#peerView(r, own);
+          return peer ? merge([own, peer]) : merge([own]);
         },
         tried: function (r) {
           return self.#codeTried[r] || (self.#codeTried[r] = new Set());
@@ -1485,7 +1509,7 @@ export class FlowEngine {
     this.#lastWarnAt = 0;
     this.#enterAt = {};
     this.#refreshCount = {};
-    this.#peerViews = {};
+    this.#peerMsgs = {};
     this.#codeBcast = {};
     this.#codeBoxEnterAt = {};
     this.#sceneMiss.clear();

@@ -31,10 +31,13 @@
  *   3 战斗结束判据 = siege.isEnd==1 || siege.endTime>0（et 是展示结束，晚于战斗结束数小时，仅作兜底）；
  *   4 派兵锚点 = siege.startTime − 300（不是活动 st）；
  *   5 type30 占位/边沿自订 10007（uid+marchType30 过滤），不用 march.list/onStateChange（对 type30 全盲）。
+ *   6 刷新丢账本后重派会吃 100488「行军失败！」（本人已在该点驻防）：该拒绝是唯一可重建的服务器口径，
+ *     置本场 latch 停派，等本人 type30 返程/到家（3/4）边沿解锁——既不连弹 toast，又保留打光后补派。
  *
  * 闸门判据（按序短路）：
  *   派兵腿：siege.startTime>0 && 未结束 && targetId>0 && now≥startTime−300 && 本轮未封顶 && 无冷却 &&
- *           无本人 type30 在场（10007 本地跟踪）&& march.canMarch(1) && 坐标可解码 && minimal 能出兵。
+ *           无 100488 latch && 无本人 type30 在场（10007 本地跟踪）&& march.canMarch(1) &&
+ *           坐标可解码 && minimal 能出兵。
  *   领奖腿：battleOver && now<det && aid>0；type42 以 redDot42>0 为闸；type47 无红点、每场 latch+冷却重试；
  *           排行奖以 redDot43>0 为闸（1355 无参数，同 latch+冷却重试）。
  *
@@ -71,6 +74,10 @@ const FEAT_ID = 'allianceDefender';
 const ACTIVITY_TYPE = 26;
 /** @type {number} 902 的 marchType：保卫战驻防（实证 marchType30） */
 const MARCH_TYPE_DEFEND = 30;
+/** @type {number} 902 业务拒绝的原始回包状态码（s=3） */
+const CODE_SERVER_REJECT = 3;
+/** @type {string} 「行军失败！(100488)」服务器口径：本人已在该点驻防，重复派兵被拒（游戏字典 100488） */
+const REASON_OCCUPIED = '100488';
 /** @type {number} 1792 个人积分奖励 type（targetType42，defend_alliance_01） */
 const REWARD_PERSONAL = 42;
 /** @type {number} 1792 联盟累计奖励 type（targetType47，defend_alliance_02） */
@@ -132,6 +139,37 @@ var claim47 = { done: false, tries: 0, cool: 0 };
 var claim43 = { done: false, tries: 0, cool: 0 };
 /** @type {Map<string,number>} 本人 type30 行军 marchId→state（10007 本地跟踪，占位闸） */
 var ownMarches = new Map();
+
+/**
+ * 占位 latch（100488 服务器口径）：刷新后本地账本清零且 10007 不重放、856/10019 对 type30 全盲，
+ *   重复派兵被服务器以「行军失败！」(100488) 拒绝时，据此认定本人已在该点驻防，本场不再补派；
+ *   本人 type30 返程/到家（3/4）边沿清除，覆盖「驻防被打光后补派」。
+ * @returns {{active:function():boolean,set:function():void,clearOnOwnReturn:function():boolean,reset:function():void}}
+ */
+export function createOccupiedLatch() {
+  var on = false;
+  return {
+    /** @returns {boolean} */
+    active: function () {
+      return on;
+    },
+    /** @returns {void} */
+    set: function () {
+      on = true;
+    },
+    /** @returns {boolean} 是否由本次返程清除（供调用方决定重判/kick） */
+    clearOnOwnReturn: function () {
+      var was = on;
+      on = false;
+      return was;
+    },
+    /** @returns {void} */
+    reset: function () {
+      on = false;
+    },
+  };
+}
+var occupied = createOccupiedLatch();
 
 /** @type {boolean} 本拍刚派兵（择时切到点复核档） */
 var justDispatched = false;
@@ -214,6 +252,7 @@ function pause() {
   claim47 = { done: false, tries: 0, cool: 0 };
   claim43 = { done: false, tries: 0, cool: 0 };
   ownMarches.clear();
+  occupied.reset();
   justDispatched = false;
   justClaimed = false;
   pendingDispatch = false;
@@ -256,7 +295,8 @@ function onSiegePush(ev) {
 
 /**
  * 10007：联盟行军广播（含他人）。只认本人 type30：state 1/11 记占位，3/4 清占位并 kick（补派）。
- *   驻防生命周期只走这条（856/10019 对 type30 全盲），故占位闸完全依赖此本地跟踪。
+ *   驻防生命周期只走这条（856/10019 对 type30 全盲），故占位闸完全依赖此本地跟踪；
+ *   100488 latch 同样只在这条返程/到家边沿解锁（刷新丢账本后的补派自愈点）。
  * @param {object} ev 推送事件
  */
 function onMarchInfoPush(ev) {
@@ -272,7 +312,9 @@ function onMarchInfoPush(ev) {
   if (st === 1 || st === 11) {
     ownMarches.set(id, st);
   } else if (st === 3 || st === 4) {
-    if (ownMarches.delete(id)) {
+    var known = ownMarches.delete(id);
+    var unlocked = occupied.clearOnOwnReturn();
+    if (known || unlocked) {
       log.debug('10007 type30 returned state=%d id=%s, kick.', st, id);
       if (aliveFn()) cycle.kick();
     }
@@ -329,6 +371,7 @@ function ensureBattle(key) {
   claim47 = { done: false, tries: 0, cool: 0 };
   claim43 = { done: false, tries: 0, cool: 0 };
   ownMarches.clear();
+  occupied.reset();
 }
 
 /**
@@ -441,6 +484,18 @@ async function readActivityData() {
 
 // ── 派兵腿 ────────────────────────────────────────────────────────────
 /**
+ * 派兵回包是否为「本人已在该点驻防」（100488 行军失败）：code=3 且 reason/data 为 100488。
+ *   这是刷新后唯一能重建占位事实的服务器口径（856/10019 对 type30 全盲、10007 不重放）。
+ * @param {object|null} ret march.attack 返回
+ * @returns {boolean}
+ */
+export function isOccupiedReject(ret) {
+  if (!ret || ret.ok || !ret.code) return false;
+  if (Number(ret.code) !== CODE_SERVER_REJECT) return false;
+  return rejectText(ret) === REASON_OCCUPIED;
+}
+
+/**
  * 驻防派兵（占 1 条行军队列）。锚定 siege.startTime−300，迟到可补派；任一闸门不过只打日志不动作。
  * @param {number} nowSec 服务器秒
  * @returns {Promise<void>}
@@ -475,6 +530,12 @@ async function dispatchLeg(nowSec) {
   }
   if (Date.now() < coolUntilMs) {
     log.debug('dispatch cooling after reject (%dms left).', coolUntilMs - Date.now());
+    return;
+  }
+  // 100488 latch：服务器已确认本人驻防在场（刷新丢账本后的权威口径），本场不再重复派兵
+  if (occupied.active()) {
+    pendingDispatch = false;
+    log.debug('own garrison confirmed by server (100488), hold this battle.');
     return;
   }
   // 占位闸：本人 type30 已在场（在途/驻防）就不重复占队列（10007 本地跟踪 + 902 受理乐观播种）
@@ -515,6 +576,17 @@ async function dispatchLeg(nowSec) {
     return;
   }
   if (!ret || !ret.ok) {
+    if (isOccupiedReject(ret)) {
+      // 服务器口径=本人已在该点驻防：重复派兵只会刷「行军失败！」toast，
+      // 本场置 latch 停派，等本人 type30 返程/到家边沿解锁；该发不算一次补派，退还额度
+      dispatchTries = Math.max(0, dispatchTries - 1);
+      occupied.set();
+      log.info(
+        '902(30) occupied (100488): own garrison stands, hold until it returns. try=%d',
+        dispatchTries + 1,
+      );
+      return;
+    }
     coolUntilMs = Date.now() + REJECT_COOL_MS;
     log.info(
       '902(30) rejected. code=%s reason=%s try=%d',

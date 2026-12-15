@@ -12,6 +12,7 @@
  *   2) 902（MARCH_WORLD_POINT）{marchType:298,x,y,armyList...} → 派该预设部队攻打；载荷与「快捷攻击」同源（core/battle.js）。
  *
  * 调度（不轮询）：在场期间以回包 finishTime 为在场截止（liveUntil）每 TICK_INTERVAL 慢扫补派；
+ *   攻打成功后改用 POST_ATTACK_INTERVAL 短间隔兜底（行军回城 onHomeArrived 为主触发），快速用满额度；
  *   另订阅本人行军 10019（USER_MARCH_INFO）只认 state===4 回城即补扫；不在场靠本地日程排睡到下一窗口起点+WARMUP_DELAY。
  *   真正攻打与否只由 9956 回包 alive 决定（fail-closed）；配置取不到退化为同节奏兜底定时，不静默停摆。
  *
@@ -64,11 +65,14 @@ const DEFAULT_LIFE = 60 * 30;
 /** @type {number} 每天攻打总次数上限（跨所有窗口累计，打满即收工） */
 const DAILY_LIMIT = 5;
 
-/** @type {number} 窗口起点后延迟开扫（毫秒）：起始扫描错开刷新瞬间，默认 5 分钟 */
-const WARMUP_DELAY = 1000 * 60 * 5;
+/** @type {number} 窗口起点后延迟开扫（毫秒）：起始扫描错开刷新瞬间，默认 1 分钟 */
+const WARMUP_DELAY = 1000 * 60 * 1;
 
-/** @type {number} 窗口内的慢扫间隔（毫秒）：只查 9956 + 尝试补一派，默认 3 分钟 */
-const TICK_INTERVAL = 1000 * 60 * 3;
+/** @type {number} 窗口内的慢扫间隔（毫秒）：只查 9956 + 尝试补一派，默认 1 分钟 */
+const TICK_INTERVAL = 1000 * 60 * 1;
+
+/** @type {number} 攻击成功后的短间隔兜底（毫秒）：行军回城回调(onHomeArrived)为主触发，此为兜底防漏 */
+const POST_ATTACK_INTERVAL = 1000 * 30;
 
 /** @type {number} 回城推送补扫的最小间隔（毫秒）：合并一场行军的多条 10019 状态推送，避免 9956 突发 */
 const PUSH_SCAN_MIN_GAP = 1000 * 5;
@@ -121,6 +125,8 @@ export class AttackFlow {
     this.dailyState = { date: '', count: 0 };
     /** @type {boolean} 持久态是否已读回 */
     this.dailyStateLoaded = false;
+    /** @type {boolean} 上轮攻打是否成功：成功后用 POST_ATTACK_INTERVAL 短间隔兜底（行军回城回调为主触发） */
+    this.justAttacked = false;
     // march.onHomeReturn 复播回调需绑 this（全局单点订阅、非 ctx 级）
     this.onHomeArrived = this.onHomeArrived.bind(this);
     /** @type {Function|null} march.onHomeReturn 退订句柄（防重激活重复注册） */
@@ -310,9 +316,9 @@ export class AttackFlow {
       var u = (this.dc && this.dc.UserData) || {};
       var now = +(this.dc && this.dc.ServerTime) || 0;
       if (this.liveUntil > now && now > 0) {
-        // 已知当前 BOSS 在场（上次 9956 回 alive=1 且未到 finishTime）：按 tick 慢扫用满额度，
-        // 不再依赖本地窗口表（其 life_time 推导不可靠，会把 2 小时长窗口误算成短窗口而睡过）。
-        ms = TICK_INTERVAL;
+        // 已知当前 BOSS 在场（上次 9956 回 alive=1 且未到 finishTime）：刚攻打成功用短间隔兜底，
+        // 否则按 tick 慢扫。行军回城回调(onHomeArrived)为主触发，此间隔仅在回调漏触发时兜底。
+        ms = this.justAttacked ? POST_ATTACK_INTERVAL : TICK_INTERVAL;
       } else {
         var windows = this.buildWindows();
         if (!windows || !windows.length || !now) {
@@ -379,6 +385,7 @@ export class AttackFlow {
    * @returns {Promise<void>}
    */
   async scanOnce() {
+    this.justAttacked = false; // 每轮扫描重置：成功后 attackOnce 会重新置 true 驱动短间隔
     if (this.quotaLeft() <= 0) {
       if (this.alive()) this.scheduleNext();
       return;
@@ -552,6 +559,7 @@ export class AttackFlow {
     if (!this.alive()) return;
 
     if (ret.ok) {
+      this.justAttacked = true;
       this.bumpDailyCount();
       log.info(
         'attack ok. bossId=%d;type=%d;preset=%d;left=%d;x=%d;y=%d',
@@ -591,6 +599,7 @@ export class AttackFlow {
     this.scanning = false;
     this.liveUntil = 0; // 清在场标记，首次扫描重新以 9956 回包 alive/finishTime 认定
     this.lastPushScanAt = 0;
+    this.justAttacked = false;
     log.info('attack started, marchType=%d;dailyLimit=%d', MARCH_TYPE, DAILY_LIMIT);
     // BOSS 行军到家即补派下一次（全局单点 10019；先退再挂防 resume 重激活重复注册）
     if (this._offHomeReturn) this._offHomeReturn();

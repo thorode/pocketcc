@@ -752,14 +752,14 @@ export const PANEL_CSS = `
       .pc-sch-del{width:18px;font-size:var(--pc-fs-l1);}
     }
     /* 怪物清单字段（type:'huntlist'，自动打野）：固定行（每种怪一行）的表格，列头与数据行共用同一 grid 模板逐列对齐。
-       列：怪物 | 方式 | 数量 | 已打 | 参与☑（等级不入清单，固定搜最高档）。行不可增删，交互走面板级事件委托（见 wirePanel）。
-       后三列按视口比例定宽（clamp：360 视口下限 60/48/40，宽屏上限 78/58/48——上限不取整不抢怪名），
-       行内间距同步收窄，怪名列吃剩余宽度——此前三列写死 84/64/52，360 视口怪名只剩 ~26px，被截成「黑…」。 */
+       列：怪物 | 方式 | 数量 | 已打 | ⚙等级 | 参与☑。行不可增删，交互走面板级事件委托（见 wirePanel）。
+       后四列按视口比例定宽（clamp：320 视口下限 54/42/34，宽屏上限 72/54/44），齿轮/勾选固定 24/22px；
+       行内间距同步收窄，怪名列吃剩余宽度——三列曾写死 84/64/52，360 视口怪名只剩 ~26px，被截成「黑…」。 */
     .pc-hl{display:flex;flex-direction:column;width:100%;margin:2px 0 6px;}
     .pc-hltop{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;}
-    .pc-hlrow{display:grid;grid-template-columns:minmax(0,1fr) clamp(60px,16vw,78px) clamp(48px,12.5vw,58px) clamp(40px,10.5vw,48px) 22px;
-      align-items:center;gap:clamp(4px,1.5vw,8px);padding:6px 2px;}
-    .pc-hlhead{padding:2px 2px 4px;border-bottom:1px solid rgba(255,255,255,.16);font-size:var(--pc-fs-s2);opacity:.62;}
+    .pc-hlrow{display:grid;grid-template-columns:minmax(0,1fr) clamp(52px,15vw,72px) clamp(40px,11.5vw,54px) clamp(30px,9.5vw,44px) 24px 22px;
+      align-items:center;gap:clamp(4px,1.25vw,8px);padding:6px 0;}
+    .pc-hlhead{padding:2px 0 4px;border-bottom:1px solid rgba(255,255,255,.16);font-size:var(--pc-fs-s2);opacity:.62;}
     .pc-hlhead .pc-hlmode,.pc-hlhead .pc-hlcnt,.pc-hlhead .pc-hldone,.pc-hlhead .pc-hlon{text-align:center;}
     /* ctrlrow 表格式变体（fd.table，惧星集结）：与怪物清单同一套 .pc-hl/.pc-hlrow/.pc-hlhead 外观（表头小字 + 表头/表身分隔线，数据行无分隔线），
        列数由内联 grid-template-columns 决定（等分），故不沿用 .pc-hlrow 的 5 列固定模板 */
@@ -780,7 +780,36 @@ export const PANEL_CSS = `
     .pc-hlstat{box-sizing:border-box;width:100%;min-width:0;padding:3px 2px;border-radius:5px;
       border:1px solid rgba(255,255,255,.09);background:rgba(158,203,255,.07);color:#9ecbff;opacity:1;
       font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;overflow:hidden;}
-    .pc-hlon{width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;justify-self:center;}
+    .pc-hlon{grid-column:6;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;justify-self:center;}
+    /* 等级齿轮（第 5 列，不另占一行）：24px 命中区，当前区间只在 title/弹层里；自定义端点时转蓝表示已脱离系统默认区间。
+       无等级入口的行（难民营）不渲染该格，勾选固定在末列不跟着左移。行距沿用 6px 上下内边距，不再叠加块间距。 */
+    .pc-lvline{grid-column:5;display:flex;align-items:center;justify-content:center;min-width:0;padding:0;}
+    .pc-lvbtn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;
+      border-radius:6px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:#93a4b8;
+      cursor:pointer;flex:none;}
+    .pc-lvbtn svg{display:block;width:14px;height:14px;}
+    @media (hover:hover){.pc-lvbtn:hover{border-color:rgba(120,180,255,.55);background:rgba(120,180,255,.10);color:#d3e6ff;}}
+    .pc-lvbtn.pc-lvcustom{border-color:rgba(106,167,255,.55);background:rgba(63,127,212,.16);color:#bcd8ff;}
+    /* 等级区间弹层：原生 dialog 进 top layer，避开面板/卡片的 overflow 裁切与 backdrop-filter；
+       模态遮罩由 ::backdrop 画，点外/Esc 由浏览器收起（取消不落盘）。 */
+    .pc-lvdlg{width:min(300px,calc(100vw - 28px));max-width:none;padding:0;margin:auto;border:0;background:transparent;color:inherit;font:inherit;}
+    .pc-lvdlg::backdrop{background:rgba(6,8,12,.62);}
+    .pc-lvbox{box-sizing:border-box;width:100%;background:#232936;border:1px solid rgba(255,255,255,.16);
+      border-radius:12px;padding:12px 13px;box-shadow:0 14px 34px rgba(0,0,0,.55);color:#cfd8e3;}
+    .pc-lvttl{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin-bottom:10px;min-width:0;}
+    .pc-lvname{font-size:var(--pc-fs-l2);font-weight:600;white-space:nowrap;}
+    .pc-lvsub{font-size:var(--pc-fs-s2);opacity:.5;margin-left:auto;min-width:0;}
+    .pc-lvinputs{display:flex;align-items:center;gap:8px;}
+    .pc-lvinputs .pc-hln{width:68px;height:30px;padding:2px 4px;font-size:var(--pc-fs-l2);}
+    .pc-lvinputs span{opacity:.45;}
+    .pc-lvhint{font-size:var(--pc-fs-s2);opacity:.5;margin-top:7px;}
+    .pc-lvnote{font-size:var(--pc-fs-s2);opacity:.4;margin-top:3px;}
+    .pc-lvacts{display:flex;align-items:center;gap:8px;margin-top:14px;}
+    .pc-lvacts .sp{flex:1;}
+    .pc-lvacts button{height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:var(--pc-fs-s1);cursor:pointer;}
+    .pc-lvreset{border:1px solid rgba(255,255,255,.18);background:transparent;color:#a9b8c9;}
+    .pc-lvcancel{border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.07);color:#dce6f2;}
+    .pc-lvok{border:1px solid #5f96e8;background:#3f7fd4;color:#fff;}
     /* 打野预设池字段（type:'presetpool'，自动打野）：动态增删的单选行，每行一枚下拉选战斗预设（1~8）+ × 移除，跨行去重。
        增删/改选整块重刷以重算其它行可选项，交互走面板级事件委托（见 wirePanel）。 */
     .pc-pp{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}

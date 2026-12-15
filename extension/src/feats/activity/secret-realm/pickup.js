@@ -671,6 +671,7 @@ export class PickupEngine {
     gotCount += await this.#pipe(tasks, ts);
 
     // B. 掉落宠物（仅 on/off；checkPetIdGeted 语义：dropBeastInfo 已含我 uid 的一条即视为满）
+    let petTasks = [];
     const petMine = dropBeastInfo.some(function (o) {
       return o && String(o.uid) === me;
     });
@@ -736,8 +737,21 @@ export class PickupEngine {
       }
       // 先按优先级定序再夹配额：反过来会先砍掉尾部、把用户排在后面的项当成「配额不够」丢弃
       const petRoom = itemGetMax > 0 ? Math.max(0, itemGetMax - gotCount) : petCands.length;
-      const petTasks = petCands.sort(this.#byPriority(cfg)).slice(0, petRoom);
+      petTasks = petCands.sort(this.#byPriority(cfg)).slice(0, petRoom);
       await this.#pipe(petTasks, ts);
+    }
+
+    // C. 队长领完信号（与 #pickupRes E 段同口径）：物品与宠物本轮都零候选才报；
+    //   有候选但领取失败不算领完（留在领取相位重试）。
+    if (
+      tileKey &&
+      (dropInfo.length > 0 || dropBeastInfo.length > 0) &&
+      tasks.length === 0 &&
+      petTasks.length === 0 &&
+      this.#tileGate(tileKey, ts)
+    ) {
+      env.markTileDone(tileKey);
+      env.log.debug('pickup: drop (%s) no claimable left for captain → mark done.', tileKey);
     }
   }
 
@@ -853,7 +867,7 @@ export class PickupEngine {
       itemMax > 0 ? Math.max(0, itemMax - gotBag) : cands.length,
       cfg,
     );
-    const bagOk = await this.#pipe(tasks, ts);
+    await this.#pipe(tasks, ts);
 
     // D. 增益井 buff（buffEffects 类勾选；RESOURCE_GET_BUFF req {rId,pos}；仅队长可装；pos 依 buffMap 同类替换或首个空槽）
     let buffSent = false;
@@ -910,22 +924,20 @@ export class PickupEngine {
       }
     }
 
-    // E. 回灌「此点对我已采完/无需采」给方向盘：单人开车时井里常剩自己不需要的货（未勾选/达单项上限/同道具只拿一次/配额已够），
-    //   或整批 GET 都没拿成（频控/超时耗尽重试）——服务器看仍非空→pilot 双路拿空判据失效、会硬等 driveWorkMaxMs 兜底。
-    //   本批 bag 成功数为 0（无候选或全失败）且载荷确实有货、buff 也未发出 → 报给 pilot 即时离站（防重派靠离站时的 #consume）。
-    //   只在仍停靠本点时报（#tileGate）。
+    // E. 回灌「队长已领完」给方向盘：井里常剩自己不需要的货（未勾选/达单项上限/同道具只拿一次/配额已够），
+    //   服务器看仍非空 → 真空判据抓不到，只能由 pickup 主动报。
+    //   口径**只认零候选**（本轮没有任何可发任务）；领取失败（频控/超时，tasks 非空但 0 成功）不是「领完」，
+    //   不能提前撤——留在领取相位重试，等 push/补拉把货拿到或确认无候选。
+    //   只在仍停靠本点时报（#tileGate）；防重派靠离站时的 #consume。
     if (
       tileKey &&
       (bagInfo.length > 0 || buffInfo.length > 0) &&
-      bagOk === 0 &&
+      tasks.length === 0 &&
       !buffSent &&
       this.#tileGate(tileKey, ts)
     ) {
-      env.markTileExhausted(tileKey);
-      env.log.debug(
-        'pickup: resource (%s) had entries but took nothing → mark exhausted.',
-        tileKey,
-      );
+      env.markTileDone(tileKey);
+      env.log.debug('pickup: resource (%s) no claimable left for captain → mark done.', tileKey);
     }
   }
 

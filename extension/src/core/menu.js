@@ -82,6 +82,7 @@ export const MENU = [
           { id: 'mailAutoRead', kind: 'feature', label: '邮件自动已读', inlineStatus: true },
         ],
       },
+      { id: 'sandboxDrill', kind: 'feature', label: '沙盘演习', showFields: true },
       { id: 'armoryMaterial', kind: 'feature', label: '军火库生产', showFields: true },
       { id: 'potionCraft', kind: 'feature', label: '机械制药', showFields: true },
       { id: 'playerLike', kind: 'feature', label: '玩家点赞', showFields: true },
