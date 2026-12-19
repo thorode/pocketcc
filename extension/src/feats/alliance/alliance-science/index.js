@@ -644,10 +644,7 @@ async function donateSkill() {
   }
   // 目标由 ACL 合成：推荐位技能非自身可捐（能量已满/冷却中）则已自动回退首个可捐技能
   if (!sk.donateTarget) {
-    log.debug(
-      'skill: no donateable skill (%s), skip.',
-      sk.emptyReason || 'all charged/cooling',
-    );
+    log.debug('skill: no donateable skill (%s), skip.', sk.emptyReason || 'all charged/cooling');
     return { donated: false, energy: energy, capped: false, nextTs: sk.nextDonateableTs || 0 };
   }
   var target = {

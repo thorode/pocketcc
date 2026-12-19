@@ -7,7 +7,7 @@
  * 恢复时 body 重渲（同样走 fd.get 拿新鲜数据）。收起态在 rebuild 后回到收起骨架。
  * 数据流：feat 侧 queueSkillData（预设分节 → 英雄 → 结构化技能清单）；core/ui 不反查 feat，
  * 数据一律经 ctx.fd.get 进来。
- * 渲染形态（body）：每条下田规则一个分节（「预设N · 家族」+ 未启用标记），节内逐英雄一行——
+ * 渲染形态（body）：每条下田规则一个分节（「战斗N/采集N · 家族」+ 未启用标记），节内逐英雄一行——
  * 英雄头像（无边框满铺 + 等级角标深底白字，星级类 s5/s4/s3 仅语义标记不着色，名字 hover title 展示，
  * bundle 图加载中回退首字占位）+ 技能徽章链（图标即徽章：无边框 +
  * 等级角标深底白字，稀有度类 rare/plain/act 仅语义标记，名称/稀有度/等级 hover title 展示）。
@@ -22,6 +22,7 @@
  */
 import { escAttr } from '../dom.js';
 import { heroIcon } from '../../acl/hero-icon.js';
+import { presetLabel } from '../../preset-label.js';
 
 /** @type {Map<string, boolean>} 展开态记忆（fid → open）：卡 rebuild 后恢复展开不打断阅读 */
 const openState = new Map();
@@ -79,7 +80,7 @@ function heroHTML(h) {
 }
 
 /**
- * body 内层 HTML：逐规则分节（节头「预设N · 家族」+ 未启用标记），节内逐英雄行。
+ * body 内层 HTML：逐规则分节（节头「战斗N/采集N · 家族」+ 未启用标记），节内逐英雄行。
  * 数据经 fd.get(cfg) 现算——只在展开时被调（懒读取，恒新鲜）。
  * @param {object} fd 字段描述符（label / hint / get）
  * @param {object} cfg 该功能当前配置（透传给 fd.get）
@@ -96,7 +97,7 @@ function bodyHTML(fd, cfg) {
             : `<div class="pc-fqrow"><span class="pc-fqnone">英雄集未就绪，稍后刷新</span></div>`;
           return (
             `<div class="pc-fqgrp">` +
-            `<div class="pc-fqsec">${escAttr('预设' + (s.preset | 0) + (s.fam ? ' · ' + s.fam : ''))}${off}</div>` +
+            `<div class="pc-fqsec">${escAttr(presetLabel(s.preset | 0) + (s.fam ? ' · ' + s.fam : ''))}${off}</div>` +
             rows +
             `</div>`
           );

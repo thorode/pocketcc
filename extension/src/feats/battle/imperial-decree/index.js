@@ -2,7 +2,7 @@
  * 奉旨出征（reactor 说明书形态）
  *
  * 让玩家盟友（「执政官」名单内的玩家）通过聊天 @我 下旨：消息格式 `X:Y #N`——
- * X/Y 为世界坐标（game 口径，与聊天坐标卡/全局地图同系），N 为预设部队号（1 起，战斗预设）。
+ * X/Y 为世界坐标（game 口径，与聊天坐标卡/全局地图同系），N 为战斗预设号（1 起，战斗预设）。
  * 收到旨令即向 (X,Y) 用预设 N 发 902 行军，并在原频道 @执政官复旨：
  *   成功 → 「得令」；失败 → 服务器拒因经游戏 l10n（getNetMsgText 同源）翻译成中文后回复。
  *
@@ -45,7 +45,7 @@ const log = createLog('IMPERIAL_DECREE');
  *  X/Y 1~4 位、N 1~2 位；靠 "#数字" 作为必选锚点降低误命率 */
 const DECREE_RE = /[[(\uFF08]?\s*(\d{1,4})\s*[:\uFF1A]\s*(\d{1,4})\s*[\])\uFF09]?\s*#\s*(\d{1,2})/;
 
-/** @type {number} 预设部队号上限（与快捷战斗 1..8 对齐） */
+/** @type {number} 战斗预设号上限（与快捷战斗 1..8 对齐） */
 const PRESET_MAX = 8;
 
 /**
@@ -256,7 +256,7 @@ function handleMsg(chat, raw, kind) {
     return;
   }
   if (order.preset < 1 || order.preset > PRESET_MAX) {
-    reply(chat, order, '旨令部队号 #' + order.preset + ' 超界（仅预设 1~' + PRESET_MAX + '）');
+    reply(chat, order, '旨令战斗预设 #' + order.preset + ' 超界（仅战斗1~' + PRESET_MAX + '）');
     return;
   }
 
@@ -305,11 +305,11 @@ async function dispatch(chat, order) {
     return;
   }
 
-  // 2) 预设部队造行军数据（Battle 预设号 1 起，内部减 1）
+  // 2) 战斗预设造行军数据（Battle 预设号 1 起，内部减 1）
   var marchData = new Battle().plan().preset(order.preset).adjust().build();
   if (!marchData.armyListNew.length) {
     log.info('preset empty, reject. preset=%d;x=%d;y=%d', order.preset, order.x, order.y);
-    reply(chat, order, '预设 #' + order.preset + ' 无兵可派');
+    reply(chat, order, '战斗预设 #' + order.preset + ' 无兵可派');
     return;
   }
 
@@ -525,7 +525,7 @@ reactor.register({
       type: 'uidlist',
       max: 10,
       placeholder: '请输入玩家UID',
-      hint: '仅名单内玩家 @我 发送 X:Y #N（坐标+预设号）才会奉旨出征',
+      hint: '仅名单内玩家 @我 发送 X:Y #N（坐标+战斗预设号）才会奉旨出征',
     },
   ],
   // 面板值经 toModuleCfg 透传给 configure（同 player-like 口径）：漏传则运行时名单永远为空

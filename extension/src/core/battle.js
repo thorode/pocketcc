@@ -8,15 +8,17 @@
  * 未指定来源/读取失败 → 派空；重算符号不可用时按口径降级（普通=手写过滤，活动=满编原样）。详见 docs/core/battle.md。
  *
  * 两个可选能力（不调则行为逐字节不变）：
- *   autoFill(opts) —— 缺格补兵：adjust 校准后对「预设有兵但整格被剔」的空缺格，用本队军种（出征英雄
- *     军种投票，平票看战力）等级最高的可派部队补满；本军种无兵退其它军种；雷神默认排除（allowThor 才参与）。
+ *   autoFill(opts) —— 缺格补兵：adjust 校准后对「预设有兵但整格被剔」的空缺格，以预设中本队军种
+ *     （出征英雄军种投票，平票看战力）最高等级的非机甲兵为上限，从该等级向下找可派部队补满；该最高级是
+ *     雷神时才允许雷神参与（opts.allowThor 可显式覆盖）。无英雄（军种判不出）按全部预设兵种的最高级为上限。
+ *     本军种无兵退其它军种（同受上限约束）；预设兵种表读不到时回落旧口径（不补雷神、不封顶）。
  *   heroStatus() —— 预设英雄可派差集（同步只读、零发包），出征前「英雄是否全部归队」闸的唯一口径；
  *     不得用 build() 后 heroList 长度比较（那是可派遣+数量上限双重截断，会把上阵名额缩减误报成英雄外出）。
  *
  * 依赖游戏运行时模块经 core/game.js 软获取，缺失即 null，各入口自行降级。
  */
 import { game } from './game.js';
-import { battlePreset, l10n } from './game-api.js';
+import { battlePreset, l10n, army as armyApi } from './game-api.js';
 import { createLog } from './log.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=BATTLE） */
@@ -131,7 +133,7 @@ function toExtraArmy(extra) {
   return { armyId: list[0].ArmyId, armyNum: armyNum };
 }
 
-// ── 预设部队读取 ────────────────────────────────────────────────────────
+// ── 战斗预设读取 ────────────────────────────────────────────────────────
 /**
  * PresetMarchController 单例（缺失时记日志并返回 null）
  * @returns {object|null}
@@ -334,11 +336,33 @@ function isThorArmy(army) {
 }
 
 /**
+ * 补位参考（预设推导）：预设里 num>0 的非机甲兵按 ARMY 规格表取等级，branch>0 时只认该军种；
+ * 返回其中最高等级及「最高级是否雷神」（是雷神才允许雷神参与补位）。
+ * 无可用条目/表读不到返回 null，调用方回落旧口径（不补雷神、不封顶）。
+ * @param {object} d raw 完备集
+ * @param {number} branch 本队军种（0=无英雄，按全局参考）
+ * @returns {{level:number, allowThor:boolean}|null}
+ */
+function presetFillRef(d, branch) {
+  var best = null;
+  (d.armyInfo || []).forEach(function (it) {
+    if (!it || it.isMecha || (it.num | 0) <= 0) return;
+    var s = armyApi.spec(it.armyId);
+    if (!s) return;
+    if (branch && s.type !== branch) return;
+    if (!best || s.level > best.level) best = { level: s.level, allowThor: s.tier === 'thor' };
+    else if (s.level === best.level && s.tier === 'thor') best.allowThor = true;
+  });
+  return best;
+}
+
+/**
  * 补位候选（全序、含所有军种）：只收 Normal && CanBattle 且在营的三军种部队；未 allowThor 时排除雷神；
- * 排除在途口径下预筛「可派额度>0」（仅初筛，最终由重算器逐格裁决）。排序：本队军种优先（0/1）→
- * 等级降序 → 战力降序 → ArmyId 降序（本军种由高到低，再接其它军种由高到低）。
- * @param {number} branch 本队军种
- * @param {{allowThor:boolean}} opts autoFill 意图
+ * maxLevel>0 时只收等级不超过它的部队（预设推导的封顶）。排除在途口径下预筛「可派额度>0」
+ * （仅初筛，最终由重算器逐格裁决）。排序：本队军种优先（0/1）→ 等级降序 → 战力降序 → ArmyId 降序
+ * （本军种由高到低，再接其它军种由高到低）。
+ * @param {number} branch 本队军种（0=无英雄，不设军种优先）
+ * @param {{allowThor:boolean, maxLevel?:number}} opts autoFill 意图
  * @param {boolean} excludeMarched 与重算同口径（true 时预筛可派额度）
  * @returns {{armyId:number, type:number, level:number, power:number}[]}
  */
@@ -346,6 +370,7 @@ function collectFillCandidates(branch, opts, excludeMarched) {
   var u = userData();
   if (!u || typeof u.userArmyForEach !== 'function') return [];
   var allowThor = !!(opts && opts.allowThor);
+  var maxLevel = (opts && opts.maxLevel) | 0;
   var cands = [];
   u.userArmyForEach(function (army) {
     if (!army || !army.ArmyId) return;
@@ -353,11 +378,13 @@ function collectFillCandidates(branch, opts, excludeMarched) {
     var type = (army.Data && army.Data.type) | 0;
     if (type !== 101 && type !== 201 && type !== 301) return; // 只认三军种（机甲/异常部队不进候选）
     if (!allowThor && isThorArmy(army)) return;
+    var level = (army.Data && army.Data.level) | 0;
+    if (maxLevel > 0 && level > maxLevel) return;
     if (excludeMarched && getAvailableArmyNum(army.ArmyId) <= 0) return;
     cands.push({
       armyId: army.ArmyId,
       type: type,
-      level: (army.Data && army.Data.level) | 0,
+      level: level,
       power: (army.Data && army.Data.power) | 0,
     });
   });
@@ -374,15 +401,17 @@ function collectFillCandidates(branch, opts, excludeMarched) {
 
 /**
  * 缺格补兵：对「预设 num>0 但首次重算后整格被剔（live<=0）」的空缺格逐格试配候选。
+ * 候选范围由预设推导（presetFillRef）：本队军种最高级非机甲兵为等级上限，且仅当该最高级是雷神时允许雷神；
+ * 无英雄（军种判不出）按全部预设兵种的最高级为上限、不设军种优先。opts.allowThor 可显式覆盖雷神开关。
  * 约束（docs/core/battle.md §5/§6）：按 pos 升序定案（重算器按数组序扣池，后格只能吃剩余，
  * 已定案格份额不会被反噬）；每轮从 raw 重建 entry.armyInfo 并 sort(pos) 后喂重算器（重算会就地剔除
  * num<=0 条目，不能复用）；中途 recalc 失败 → 回滚到补位前快照（fail closed，不补位）。
  * @param {object} entry 已完成首次 recalc 的自建 entry（就地改写）
  * @param {object} d raw 完备集
- * @param {{allowThor:boolean}} opts autoFill 意图
+ * @param {{allowThor?:boolean}} opts autoFill 意图（allowThor 缺省按预设推导）
  * @param {boolean} excludeMarched 与首次 recalc 同口径
  * @returns {{branch:number, filled:{pos:number,armyId:number,cross:boolean}[], skipped:number[]}|null}
- *   null = 无可补（无空缺 / 军种判不出 / 无候选），此时 entry 未被改写；filled/skipped 的 pos 为战斗位编码
+ *   null = 无可补（无空缺 / 无候选），此时 entry 未被改写；filled/skipped 的 pos 为战斗位编码
  */
 function fillVacantCells(entry, d, opts, excludeMarched) {
   var livePos = {};
@@ -394,14 +423,22 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
     if ((it.num | 0) > 0 && !livePos[it.pos]) vacant.push(it.pos);
   });
   if (!vacant.length) return null;
-  var branch = queueBranch(entry.heroIds);
-  if (!branch) {
-    log.debug('autoFill skip: queue branch undetermined. heroes=%d;vacant=%d', (entry.heroIds || []).length, vacant.length);
-    return null;
-  }
-  var cands = collectFillCandidates(branch, opts, excludeMarched);
+  var branch = queueBranch(entry.heroIds); // 0 = 无英雄：不设军种优先，上限按全局参考
+  var ref = presetFillRef(d, branch);
+  var eff = {
+    allowThor:
+      opts && typeof opts.allowThor === 'boolean' ? opts.allowThor : !!(ref && ref.allowThor),
+    maxLevel: ref ? ref.level : 0,
+  };
+  var cands = collectFillCandidates(branch, eff, excludeMarched);
   if (!cands.length) {
-    log.debug('autoFill skip: no candidate army. branch=%d;vacant=%d', branch, vacant.length);
+    log.debug(
+      'autoFill skip: no candidate army. branch=%d;thor=%s;cap=%d;vacant=%d',
+      branch,
+      eff.allowThor ? 'y' : 'n',
+      eff.maxLevel,
+      vacant.length,
+    );
     return null;
   }
   vacant.sort(function (a, b) {
@@ -462,11 +499,29 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
   }
   for (var k in assigned) {
     if (!Object.prototype.hasOwnProperty.call(assigned, k)) continue;
-    info.filled.push({ pos: toBattlePos(k | 0), armyId: assigned[k].armyId, cross: assigned[k].type !== branch });
+    info.filled.push({
+      pos: toBattlePos(k | 0),
+      armyId: assigned[k].armyId,
+      cross: assigned[k].type !== branch,
+    });
   }
   info.filled.sort(function (a, b) {
     return a.pos - b.pos;
   });
+  log.info(
+    'autoFill. branch=%d;thor=%s;cap=%d;filled=%s;skipped=%s',
+    info.branch,
+    eff.allowThor ? 'y' : 'n',
+    eff.maxLevel,
+    info.filled.length
+      ? info.filled
+          .map(function (f) {
+            return f.pos + ':' + f.armyId + (f.cross ? '*' : '');
+          })
+          .join(',')
+      : '-',
+    info.skipped.length ? info.skipped.join(',') : '-',
+  );
   return info;
 }
 
@@ -478,7 +533,7 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
  *   按 pos 升序喂入（兵池按数组序消耗）、只喂自建副本（重算器就地改写）。
  * @param {object} d raw 完备集（{armyInfo(grid pos), heroIds, formationV2, extraRaw}）
  * @param {boolean} excludeMarched true=排除在途（普通）/ false=全量池（活动）
- * @param {{allowThor:boolean}|null} [autoFillOpts] 补位意图（MarchPlan#autoFill）；不传则零影响
+ * @param {{allowThor?:boolean}|null} [autoFillOpts] 补位意图（MarchPlan#autoFill）；不传则零影响
  * @returns {object|null} MarchData；重算能力不可用返回 null（调用方降级）
  */
 function recalcData(d, excludeMarched, autoFillOpts) {
@@ -505,23 +560,8 @@ function recalcData(d, excludeMarched, autoFillOpts) {
   // excludeMarched=true → checkMarch=true（排除在途）；false → checkMarch=false（全部持有池，容量校准恒做）
   if (battlePreset.recalc(entry, excludeMarched !== false) === null) return null;
 
-  // 缺格补兵（可选意图）：首次校准后执行；null=无可补，entry 保持首次结果
+  // 缺格补兵（可选意图）：首次校准后执行；null=无可补，entry 保持首次结果（摘要日志在 fillVacantCells 内打）
   var fillInfo = autoFillOpts ? fillVacantCells(entry, d, autoFillOpts, excludeMarched) : null;
-  if (autoFillOpts && fillInfo) {
-    log.info(
-      'autoFill. branch=%d;thor=%s;filled=%s;skipped=%s',
-      fillInfo.branch,
-      autoFillOpts.allowThor ? 'y' : 'n',
-      fillInfo.filled.length
-        ? fillInfo.filled
-            .map(function (f) {
-              return f.pos + ':' + f.armyId + (f.cross ? '*' : '');
-            })
-            .join(',')
-        : '-',
-      fillInfo.skipped.length ? fillInfo.skipped.join(',') : '-',
-    );
-  }
   var fillMap = {}; // pos -> true（补位格：机甲皮肤不落到普通兵）
   if (fillInfo) {
     fillInfo.filled.forEach(function (f) {
@@ -660,7 +700,7 @@ function readPreset(index, type) {
 
 // ── 装载：来源 → raw 完备集（存 grid pos，不编码、不重算、不过滤）───────
 /**
- * 装载某个预设队伍为 raw 完备集（覆盖式来源选择）。
+ * 装载某个战斗预设为 raw 完备集（覆盖式来源选择）。
  * @param {number} index 预设索引（0 起）
  * @param {number} type  预设类型：0 战斗 / 1 采集
  * @returns {object|null} {source,armyInfo,heroIds,formationV2,extraRaw}；读取失败返回 null
@@ -812,14 +852,14 @@ class MarchPlan {
   #data = null;
   /** @type {{excludeMarched:boolean}|null} 校准意图（adjust 设置、build 执行）；null=不校准 */
   #recalc = null;
-  /** @type {{allowThor:boolean}|null} 缺格补兵意图（autoFill 设置、build 执行）；null=不补位 */
+  /** @type {{allowThor?:boolean}|null} 缺格补兵意图（autoFill 设置、build 执行）；null=不补位 */
   #autoFill = null;
   /** @type {object[]|null} 多队列 raw 完备集；presets 与单队列来源互斥 */
   #many = null;
 
   /**
-   * 覆盖式装载预设队伍为完备集（来源选择，与 minimal 互斥）。
-   * @param {number} [index=1] 预设队伍号（1 起，内部减 1）
+   * 覆盖式装载战斗预设为完备集（来源选择，与 minimal 互斥）。
+   * @param {number} [index=1] 战斗预设号（1 起，内部减 1）
    * @param {number|boolean} [type] 预设类型：0 战斗（默认）/ 1 采集；传 true 等价采集
    * @returns {MarchPlan} this
    */
@@ -833,7 +873,7 @@ class MarchPlan {
 
   /**
    * 批量装载多个预设槽（秘境三槽）。保留顺序与重复项，不与 presetpool 一样跨行去重。
-   * @param {number[]} indexes 预设队伍号数组（1 起；0/非法项由调用方先剔除）
+   * @param {number[]} indexes 战斗预设号数组（1 起；0/非法项由调用方先剔除）
    * @returns {MarchPlan} this
    */
   presets(indexes) {
@@ -869,13 +909,15 @@ class MarchPlan {
 
   /**
    * 记「缺格补兵」意图（与 adjust 同为意图记录，延迟到 build 执行）：校准后对「预设有兵但整格被剔」
-   * 的空缺格，用本队军种（出征英雄军种投票，平票看战力）等级最高的可派部队补满；本军种无兵退其它军种。
+   * 的空缺格，以预设中本队军种（出征英雄军种投票，平票看战力）最高级非机甲兵为上限，从该等级向下找
+   * 可派部队补满；该最高级是雷神才允许雷神参与；无英雄按全部预设兵种的最高级为上限。本军种无兵退其它军种。
    * 仅对 preset+adjust 路径有效（补位依赖重算器给的每格容量；无 adjust 时静默无效）。
-   * @param {{allowThor?:boolean}} [opts] allowThor=true 时雷神兵参与补位（默认 false）
+   * @param {{allowThor?:boolean}} [opts] 显式指定雷神是否参与（缺省按预设推导）
    * @returns {MarchPlan} this
    */
   autoFill(opts) {
-    this.#autoFill = { allowThor: !!(opts && opts.allowThor) };
+    this.#autoFill =
+      opts && typeof opts.allowThor === 'boolean' ? { allowThor: opts.allowThor } : {};
     return this;
   }
 
@@ -958,6 +1000,8 @@ class MarchPlan {
 /**
  * 战斗工具入口：new Battle().plan() 开始一份行军计划（用法见 MarchPlan / docs/core/battle.md §4）。
  */
+export { heroBranch, queueBranch, presetFillRef, collectFillCandidates };
+
 export class Battle {
   /** 开始一份行军计划 @returns {MarchPlan} */
   plan() {

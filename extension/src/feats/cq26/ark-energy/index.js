@@ -42,7 +42,7 @@
  *   `march.onStateChange` 306 的 **state===4(ARRIVED_HOME)** 边沿（规范坑记：10019 对所有行军状态都推，
  *   唤醒只认到家态）+ `createCycle` 档位择时（红点待派 20s 短巡、派后 30s 复核红点翻转、无事长睡靠 push）。
  *
- * 用户口径：自动派兵/补兵是默认行为不设勾选，可调项仅剩战斗预设队列；面板出只读「作战状态」三行
+ * 用户口径：自动派兵/补兵是默认行为不设勾选，可调项仅剩战斗预设；面板出只读「作战状态」三行
  *   （阶段/波次/止时、红点驻守+本轮派次、最近派兵结算），全部镜像 22007 push（未启用时回落读 ACL 投影，
  *   同源零发包）与本会话记账，不为展示发任何请求；参战人数（2336）不展示——纯展示数据不值得轮询。
  *   状态行只如实镜像可读真相，不臆造中间态（口径同 energy-convoy 的亮/灭两态）。
@@ -61,6 +61,7 @@ import { gameData, bits } from '../../../core/game-api.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 import { CODE_NOT_SENT, parseData, rejectText } from '../../../core/util.js';
 
 import { PUSH_ARK_STATUS } from './constants.js';
@@ -602,7 +603,7 @@ function fmtTime(ms) {
 
 // ── descriptor ────────────────────────────────────────────────────────
 /**
- * 面板 defaults（用户口径：战斗预设队列 1；自动派兵/补兵是默认行为，不设开关）。
+ * 面板 defaults（用户口径：战斗预设 1；自动派兵/补兵是默认行为，不设开关）。
  * @returns {object}
  */
 function buildDefaults() {
@@ -613,13 +614,11 @@ function buildDefaults() {
 }
 
 /** @type {object[]} 战斗预设下拉项（1~8；与 cq26/mammoth.js、train.js 同口径，select 回写保留原类型） */
-var presetOptions = [1, 2, 3, 4, 5, 6, 7, 8].map(function (i) {
-  return { value: i, label: '预设部队 ' + i };
-});
+var presetOptions = battlePresetOptions();
 
 /**
  * 面板 fields：3 行只读作战状态（纯镜像 22007 push / ACL 投影 + 本会话派兵记账，零发包）
- *   + 1 个可调项（战斗预设队列）。自动派兵/补兵是默认行为不设勾选（用户口径）。
+ *   + 1 个可调项（战斗预设）。自动派兵/补兵是默认行为不设勾选（用户口径）。
  * 刻意**不列 `enabled` 字段**：功能卡片标题行已有直驱 `enabled` 的开关（core/ui/panel.js），
  *   再出一行同义 checkbox 属重复控件（口径逐字同 mammoth.js）。
  * @returns {object[]}
@@ -670,17 +669,17 @@ function buildFields() {
     {
       key: 'preset',
       type: 'select',
-      label: '战斗预设队列',
+      label: '战斗预设',
       section: '驻塔（部队数秒到家，不长期占队列）',
       options: presetOptions,
-      hint: '部署期首派与波次间补兵共用同一预设；战斗阶段游戏禁点参战，引擎同口径不派。',
+      hint: '部署期首派与波次间补兵共用同一战斗预设；战斗阶段游戏禁点参战，引擎同口径不派。',
     },
   ];
 }
 
 /**
  * 面板 cfg → 运行时 cfg（硬契约：`core/registry.js` 的 applyFeature 对每个 reactor 功能无条件调它）。
- * 未声明键不透传；数值区间钳制，预设默认 1（用户口径「战斗预设队列 1」）。
+ * 未声明键不透传；数值区间钳制，预设默认 1（用户口径「战斗预设 1」）。
  * @param {object} c 面板合并后配置
  * @returns {object}
  */

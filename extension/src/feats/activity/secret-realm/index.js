@@ -80,6 +80,7 @@ import {
 } from './constants.js';
 import { configs, findFeature, saveFeature, applyFeature } from '../../../core/registry.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 /** @type {ReturnType<createLog>} feat 日志器（tag=SECRETM，沿用 createLog 大写模块名规范） */
 const log = createLog('SECRETM');
@@ -1110,29 +1111,19 @@ reactor.register({
       type: 'checkbox',
       label: '自动派兵',
       section: '自动组队',
-      hint: '默认关。仅给本人尚未派兵的队伍派出下面三槽预设；不自动准备、不开始战斗、不退出队伍。三槽共享兵力/英雄/军阵额度。',
+      hint: '默认关。仅给本人尚未派兵的队伍派出下面三槽战斗预设；不自动准备、不开始战斗、不退出队伍。三槽共享兵力/英雄/军阵额度。',
     },
     ...[1, 2, 3].map(function (slot) {
       return {
         key: 'teamMarchPreset' + slot,
         type: 'select',
-        label: '派兵队列 ' + slot,
+        label: '派兵战斗预设 ' + slot,
         section: '自动组队',
-        options: [
-          { value: 0, label: '空槽' },
-          { value: 1, label: '战斗预设 1' },
-          { value: 2, label: '战斗预设 2' },
-          { value: 3, label: '战斗预设 3' },
-          { value: 4, label: '战斗预设 4' },
-          { value: 5, label: '战斗预设 5' },
-          { value: 6, label: '战斗预设 6' },
-          { value: 7, label: '战斗预设 7' },
-          { value: 8, label: '战斗预设 8' },
-        ],
+        options: [{ value: 0, label: '空槽' }].concat(battlePresetOptions()),
         showIf: function (cfg) {
           return !!(cfg && cfg.teamAutoMarch);
         },
-        hint: '三槽按顺序派出，可选同一预设；0=空槽。派兵前一次性重算三槽共享额度。',
+        hint: '三槽按顺序派出，可选同一战斗预设；0=空槽。派兵前一次性重算三槽共享额度。',
       };
     }),
     {

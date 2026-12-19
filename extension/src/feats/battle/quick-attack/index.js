@@ -3,8 +3,8 @@
  *
  * 世界地图打开目标面板时，用键盘快捷键对面板目标发起行军（默认 902 MARCH_WORLD_POINT；
  * 同盟增援类分支走 1205 ALLIANCE_Defend，见下）：
- *   [1]-[8]      以对应预设编队单次攻击；
- *   Shift+[1]-[8] 三连：第 1 发该预设，随后 2 发最小出征（Battle.plan().minimal()），次间固定间隔 TRIPLE_INTERVAL_MS。
+ *   [1]-[8]      以对应战斗预设单次攻击；
+ *   Shift+[1]-[8] 三连：第 1 发该战斗预设，随后 2 发最小出征（Battle.plan().minimal()），次间固定间隔 TRIPLE_INTERVAL_MS。
  *
  * 归属分流与「出征上限」（增援类目标都有容量，发多了服务器拒/截断）：
  *   - 玩家城（NWorldCityPopup）：面板自己算好的 `_btnType`（0 ENEMY / 1 SELF / 2 FRIEND，源码实证
@@ -95,13 +95,14 @@
  * 把实际间隔记成 `since855` 进日志，日后想再压档直接按「间隔 → 过/拒」对表；仍撞限流 → 同一载荷退避重发（不限流类拒绝依旧“被拒即中止”，不拿空兵白打）；
  * 本波确定没打出去 → 按待机档归位（revertSkinOnAbort），不让皮整场停在出征皮。
  *
- * 缺格补兵与英雄闸（本轮新增）：
+ * 缺格补兵与英雄闸：
  *   - 英雄闸：预设配了英雄但可派名单有缺（外出/死亡/治疗/驻防，任何原因）→ 整波不发，
  *     并 toast「预设英雄未全部归队，未发兵」；按键时先同步预检（零发包、不切皮），
  *     build 后再复检一次兜住竞态。攻击与增援统一拦；预设本来就没配英雄（如采集预设）不受影响。
- *   - 补兵（随功能常开，雷神默认不参与）：adjust 校准后因兵在外/机甲出征整格被剔的空缺格，
- *     自动用本队军种（出征英雄军种投票，平票看战力）等级最高的闲置部队补满；
- *     本军种没兵退用其它军种最高级的；补不到保持空缺照常发。三连波1 照常补，minimal 陪次波天然不补。
+ *   - 补兵（随功能常开，范围由预设推导）：adjust 校准后因兵在外/机甲出征整格被剔的空缺格，
+ *     以预设中本队军种（出征英雄军种投票，平票看战力）最高等级兵种为上限，从该等级向下找闲置部队补满；
+ *     该最高级是雷神才允许雷神参与；无英雄的预设按全部预设兵种的最高级（全局）为上限。
+ *     本军种没兵退用其它军种（同受上限约束）；补不到保持空缺照常发。三连波1 照常补，minimal 陪次波天然不补。
  */
 import { sleep, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -1313,10 +1314,9 @@ function rejectErrKey(data) {
 }
 
 /**
- * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」「缺格补兵」区段归一。
- * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」、
- *   补军区段回落「不用雷神」，与旧版无面板字段时的行为逐字节一致（零回归）。
- * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap, refillThor }
+ * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」区段归一。
+ * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」。
+ * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap }
  */
 function buildModuleCfg(c) {
   var targets = {};
@@ -1329,8 +1329,7 @@ function buildModuleCfg(c) {
     touchBarSlots: normalizeTouchBarSlots(c && c.touchBarSlots),
     targets: targets,
     skinSwap: normalizeSkinSwapCfg(c || {}),
-    // 缺格补兵：补兵随功能常开，只有「是否允许占用雷神兵」一个面板项（默认关）
-    refillThor: !!(c && c.refillThor),
+    // 缺格补兵随功能常开，补位范围由预设推导（core/battle.js autoFill），面板不再提供开关
   };
 }
 
@@ -1792,7 +1791,7 @@ function dispatchFire(digit, triple) {
       heroChk.expected,
       heroChk.ready,
     );
-    ui.toast('预设英雄未全部归队，未发兵');
+    ui.toast('战斗预设英雄未全部归队，未发兵');
     return;
   }
 
@@ -2019,7 +2018,7 @@ async function attackFlow(spec, target, planList, branch, comp) {
 
     var plan = new Battle().plan();
     if (step.kind === 'preset')
-      plan.preset(step.index).adjust().autoFill({ allowThor: !!cfg.refillThor });
+      plan.preset(step.index).adjust().autoFill(); // 补位范围由预设推导（core/battle.js）
     else plan.minimal();
     var marchData = plan.build();
 
@@ -2053,7 +2052,7 @@ async function attackFlow(spec, target, planList, branch, comp) {
         heroChk.ready,
       );
       await revertSkinOnAbort(full, swap);
-      ui.toast('预设英雄未全部归队，未发兵');
+      ui.toast('战斗预设英雄未全部归队，未发兵');
       return;
     }
 
@@ -2240,9 +2239,9 @@ function resolveMarchType(spec, target, branch) {
 
 /**
  * 注入模块配置：`tripleIntervalMs`/`targets` 是内置常量（面板不出这两项，随 toModuleCfg 原样推入），
- * `skinSwap`/`refillThor` 是面板可调区段 —— 热更后下一波攻击即生效（相位 D 的宿主面与补位决策都现读 cfg）。
+ * `skinSwap` 是面板可调区段 —— 热更后下一波攻击即生效（相位 D 的宿主面现读 cfg）。
  * enabled=false 时顺带摘净钩子（reactor 稍后会 pause；此处保证停用不留常驻包装）。
- * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap, refillThor }
+ * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap }
  * @returns {object} 当前 cfg
  */
 function configure(partial) {
@@ -2266,8 +2265,6 @@ function configure(partial) {
   }
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
-  // 缺格补兵：只调「是否允许占用雷神兵」，热更立即生效（下一波 build 即按新值）
-  if (typeof partial.refillThor === 'boolean') cfg.refillThor = partial.refillThor;
   // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
   if (partial.touchBar != null) {
     cfg.touchBar = normalizeTouchBarMode(partial.touchBar);
@@ -2472,17 +2469,18 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
- * 面板字段：「缺格补兵」区段（补兵随功能常开，只留雷神勾选 + 一行说明）。
+ * 面板字段：「缺格补兵」区段（补兵随功能常开，范围由预设推导，仅留一行说明）。
  * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
  * @type {Array<object>}
  */
 const REFILL_FIELDS = [
-  { key: 'refillThor', type: 'checkbox', label: '补兵使用雷神兵', section: '缺格补兵' },
   {
     key: '_refillNote',
     type: 'note',
     section: '缺格补兵',
-    text: '队伍有空位时自动补兵：优先同军种最高级闲置部队，没兵再用其它军种；勾选后雷神兵优先参与。',
+    text:
+      '队伍有空位时自动补兵：以战斗预设中本队军种（按出征英雄军种）最高等级兵种为上限，从该等级向下找闲置部队补满；' +
+      '该最高级是雷神时才会用雷神。战斗预设没配英雄时按全部战斗预设兵种的最高级补。',
   },
 ];
 
@@ -2521,8 +2519,6 @@ reactor.register({
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
-    // 缺格补兵：补兵常开，雷神兵默认不参与（勾选后才按等级参与排序）
-    refillThor: false,
   },
   fields: TOUCH_BAR_FIELDS.concat(SKIN_SWAP_FIELDS, REFILL_FIELDS),
   toModuleCfg: buildModuleCfg,

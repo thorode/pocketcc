@@ -8,7 +8,7 @@
  *     WorldMapMonsterSearchComponentNew：_residueThorSearchNum 同口径）。计数落 data blob（按日期跳日归零），
  *     面板重载先显示盘上值；激活/重载/跨日各补一次 1026 校正（体力不足也发这一次），
  *     其余运行期仅体力充足、真正要判定余量时才重同步，等待期不发包。
- *   预设队伍 —— 单选一个出兵预设 preset（1~8，下拉单选；内部归一化为 0/1 长度池）；该预设本轮无兵则不出兵、等其回城再派。
+ *   战斗预设 —— 单选一个出兵预设 preset（1~8，下拉单选；内部归一化为 0/1 长度池）；该预设本轮无兵则不出兵、等其回城再派。
  *   面板排版 —— 上述四项排成一张表（type:'ctrlrow' + table），与自动打野怪物清单同外观：表头行说明各列含义 + 一行数据（无逐行 checkbox）。
  *
  * 惧星隐性规则（用户口径）：
@@ -54,6 +54,7 @@ import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { map } from '../../../core/map.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 import { CMD_CREATE_RALLY, CMD_GET_JION_ALL_RCTIME, PUSH_ENERGY } from './constants.js';
 
@@ -840,8 +841,8 @@ function buildDefaults() {
 }
 
 /**
- * 生成 fields：整卡一张表（ctrlrow + table），与自动打野怪物清单同外观——表头行说明各列（等级 | 方式 | 预设队伍 | 今日剩余）。
- * 一行数据：等级/方式/预设队伍 为下拉、今日剩余为只读（惧星只一种怪，无需逐行 checkbox）。
+ * 生成 fields：整卡一张表（ctrlrow + table），与自动打野怪物清单同外观——表头行说明各列（等级 | 方式 | 战斗预设 | 今日剩余）。
+ * 一行数据：等级/方式/战斗预设 为下拉、今日剩余为只读（惧星只一种怪，无需逐行 checkbox）。
  * 行内控件各自持存档键（level/mode/preset），remainingCount 只读不入库；key 'fearStarRow' 只是行级标识。
  * @returns {object[]}
  */
@@ -872,13 +873,9 @@ function buildFields() {
         },
         {
           key: 'preset',
-          label: '预设队伍',
-          title: '单选一个出兵预设（战斗 1~8）；该预设本轮无兵则不出兵，等其回城再派',
-          options: [{ value: 0, label: '未设置' }].concat(
-            Array.apply(null, { length: 8 }).map(function (_, i) {
-              return { value: i + 1, label: '战斗' + (i + 1) };
-            }),
-          ),
+          label: '战斗预设',
+          title: '单选一个出兵战斗预设（战斗1~8）；该战斗预设本轮无兵则不出兵，等其回城再派',
+          options: battlePresetOptions('未设置'),
         },
         {
           key: 'remainingCount',

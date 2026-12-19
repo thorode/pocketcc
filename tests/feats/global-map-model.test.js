@@ -155,7 +155,7 @@ test('地图恢复常驻停止按钮与原 Canvas 网格，不再使用 SVG 图�
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
   );
-  assert.match(src, /act-stop" disabled>停止扫描/);
+  assert.match(src, /act-stop" type="button" disabled>停止扫描/);
   assert.equal(src.includes('pcg-mapsvg'), false);
   assert.equal(src.includes('每 8 秒刷新'), false);
   assert.match(src, /this\.view\.setAllowedPoints/);
@@ -465,6 +465,204 @@ test('向下拖动分隔条放大地图，向上拖动收小地图', async () =>
   assert.ok(Math.abs(overlay._mapRatio - 0.4566) < 0.001);
   listeners.keydown({ key: 'ArrowUp', preventDefault() {} });
   assert.ok(Math.abs(overlay._mapRatio - 0.4366) < 0.001);
+});
+
+test('窄屏地图默认紧凑可收起，折叠态同步无障碍状态', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const savedWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      innerWidth: 360,
+      innerHeight: 780,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const attrs = {};
+    const toggleAttrs = {};
+    const toggleText = { textContent: '' };
+    const bodyClasses = new Set();
+    const overlay = Object.create(MapOverlay.prototype);
+    Object.assign(overlay, {
+      _body: {
+        clientHeight: 600,
+        classList: {
+          toggle(name, on) {
+            if (on) bodyClasses.add(name);
+            else bodyClasses.delete(name);
+          },
+        },
+      },
+      _wrap: { style: {} },
+      _splitter: {
+        tabIndex: 0,
+        setAttribute(key, value) {
+          attrs[key] = value;
+        },
+      },
+      _mapToggle: {
+        title: '',
+        setAttribute(key, value) {
+          toggleAttrs[key] = value;
+        },
+        querySelector: () => toggleText,
+      },
+      _mapCollapsed: false,
+      _mapRatio: 0.58,
+      _syncCanvas() {},
+    });
+    overlay._applyMapRatio();
+    assert.equal(overlay._wrap.style.height, '144px');
+    assert.equal(overlay._wrap.style.flexBasis, '144px');
+    assert.equal(attrs['aria-valuemin'], '136');
+    assert.equal(attrs['aria-valuemax'], '148');
+    assert.equal(attrs['aria-valuenow'], '144');
+    assert.equal(overlay._splitter.tabIndex, -1);
+    assert.equal(toggleAttrs['aria-expanded'], 'true');
+    assert.equal(toggleAttrs['aria-label'], '收起地图');
+    assert.equal(toggleText.textContent, '收起地图');
+    assert.equal(bodyClasses.has('is-map-collapsed'), false);
+
+    overlay._mapCollapsed = true;
+    overlay._applyMapRatio();
+    assert.equal(overlay._wrap.style.height, '0px');
+    assert.equal(overlay._wrap.style.flexBasis, '0px');
+    assert.equal(attrs['aria-valuenow'], '0');
+    assert.equal(attrs['aria-valuetext'], '地图已收起');
+    assert.equal(toggleAttrs['aria-expanded'], 'false');
+    assert.equal(toggleAttrs['aria-label'], '展开地图');
+    assert.equal(toggleText.textContent, '展开地图');
+    assert.equal(bodyClasses.has('is-map-collapsed'), true);
+
+    overlay._mapCollapsed = false;
+    overlay._body.clientHeight = 400;
+    overlay._applyMapRatio();
+    assert.equal(overlay._wrap.style.height, '136px');
+    overlay._body.clientHeight = 700;
+    overlay._applyMapRatio();
+    assert.equal(overlay._wrap.style.height, '148px');
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
+});
+
+test('窄屏分隔条禁用拖拽，点击切换按钮折叠地图并提示', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const savedWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      innerWidth: 360,
+      innerHeight: 780,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const splitterListeners = {};
+    const toggleListeners = {};
+    const overlay = Object.create(MapOverlay.prototype);
+    Object.assign(overlay, {
+      _body: { clientHeight: 600, classList: { toggle() {} } },
+      _wrap: { style: {} },
+      _splitter: {
+        tabIndex: 0,
+        classList: { add() {}, remove() {} },
+        setAttribute() {},
+        addEventListener(name, fn) {
+          splitterListeners[name] = fn;
+        },
+      },
+      _mapToggle: {
+        title: '',
+        setAttribute() {},
+        querySelector: () => ({ textContent: '' }),
+        addEventListener(name, fn) {
+          toggleListeners[name] = fn;
+        },
+      },
+      _mapCollapsed: false,
+      _mapRatio: 0.5,
+      _splitDrag: null,
+      _applyMapRatio() {
+        this._ratioCalls = (this._ratioCalls || 0) + 1;
+      },
+      toast(msg) {
+        this._toasts = (this._toasts || []).concat(msg);
+      },
+    });
+    MapOverlay.prototype._wireSplitter.call(overlay);
+    splitterListeners.pointerdown({
+      button: 0,
+      pointerId: 1,
+      clientY: 100,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(overlay._splitDrag, null, '窄屏不应进入分隔条拖拽');
+    const ev = { preventDefault() {}, stopPropagation() {} };
+    toggleListeners.click(ev);
+    assert.equal(overlay._mapCollapsed, true);
+    assert.equal(overlay._ratioCalls, 1);
+    assert.deepEqual(overlay._toasts, ['地图已收起 · 点上方展开']);
+    toggleListeners.click(ev);
+    assert.equal(overlay._mapCollapsed, false);
+    assert.equal(overlay._ratioCalls, 2);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
+});
+
+test('筛选选项默认收起，按钮显示启用数量且所有宽度可展开', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /class="pcg-mfilterbtn"/);
+  assert.match(src, /aria-expanded="false" aria-controls="pcg-player-filters"/);
+  assert.match(src, /<div class="pcg-filters" id="pcg-player-filters"/);
+  assert.match(src, /\.pcg-win \.pcg-filters\{display:none;flex-basis:100%;width:100%;\}/);
+  assert.match(src, /\.pcg-win \.pcg-tools\.mf-open \.pcg-filters\{display:flex;\}/);
+  assert.match(src, /\.pcg-win \.pcg-mfilterbtn\.has-active \.pcg-fcount\{display:inline-flex;\}/);
+  assert.match(src, /class="pcg-maptoggle"/);
+  assert.match(src, /\.pcg-win \.pcg-body\.is-map-collapsed \.pcg-cwrap\{display:none;\}/);
+
+  const classes = new Set();
+  const attrs = {};
+  const badge = { textContent: '' };
+  const overlay = Object.create(MapOverlay.prototype);
+  Object.assign(overlay, {
+    _filterBtn: {
+      classList: {
+        toggle(name, on) {
+          if (on) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+      querySelector: () => badge,
+      setAttribute(key, value) {
+        attrs[key] = value;
+      },
+    },
+    _playerFilter: 'all',
+    _playerLevelMin: null,
+  });
+  overlay._syncFilterToggle();
+  assert.equal(classes.has('has-active'), false);
+  assert.equal(badge.textContent, '');
+  assert.equal(attrs['aria-label'], '筛选');
+  overlay._playerFilter = 'has';
+  overlay._syncFilterToggle();
+  assert.equal(classes.has('has-active'), true);
+  assert.equal(badge.textContent, '1');
+  assert.equal(attrs['aria-label'], '筛选，已启用 1 项');
+  overlay._playerLevelMin = 50;
+  overlay._syncFilterToggle();
+  assert.equal(badge.textContent, '2');
+  overlay._playerFilter = 'all';
+  overlay._playerLevelMin = null;
+  overlay._syncFilterToggle();
+  assert.equal(classes.has('has-active'), false);
+  assert.equal(badge.textContent, '');
 });
 
 test('块内清扫只查矩形格子，并保留本轮已确认与块外点', async () => {
@@ -1120,7 +1318,7 @@ test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩�
   assert.doesNotMatch(render, /_minZoom/);
 });
 
-test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状态按钮', () => {
+test('工具栏改为状态胶囊 + 进度条两行，保留扫描状态按钮且不回归旧元素', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -1130,15 +1328,32 @@ test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状
     'utf8',
   );
   assert.match(overlay, /<span class="pcg-prog"><span class="pcg-text">/);
-  assert.match(overlay, /\.pcg-track\{[^}]*height:9px/);
+  assert.match(overlay, /\.pcg-win \.pcg-tl-progress \.pcg-track\{[^}]*height:5px/);
   // fill 必须 display:block，inline span 上 width/height 不生效会永远空条
   assert.match(overlay, /\.pcg-fill\{display:block;height:100%/);
-  assert.match(overlay, /class="pcg-mapbtn primary act-scan">开始扫描/);
-  assert.match(overlay, /class="pcg-mapbtn warn act-stop" disabled>停止扫描/);
-  assert.match(overlay, /class="pcg-mapbtn act-clear" title="重置本区已扫点位">重置/);
-  assert.match(overlay, /clr\.textContent = '重置'/);
-  assert.match(overlay, /clr\.textContent = '确认重置\?'/);
+  assert.match(overlay, /class="pcg-live is-ready">已就绪/);
+  assert.match(overlay, /class="pcg-mapbtn primary act-scan" type="button">开始扫描/);
+  assert.match(overlay, /class="pcg-mapbtn warn act-stop" type="button" disabled>停止扫描/);
+  assert.match(
+    overlay,
+    /class="pcg-mapbtn act-clear" type="button" title="清空本区已扫点位">清空本区/,
+  );
+  assert.match(overlay, /this\._btnScan\.textContent = '扫描中…'/);
+  assert.match(overlay, /this\._btnScan\.textContent = '开始扫描'/);
+  assert.match(overlay, /this\._btnScan\.textContent = '重新扫描'/);
+  assert.match(
+    overlay,
+    /this\._btnClear\.textContent = this\._clearing \? '确认清空？' : '清空本区'/,
+  );
   assert.match(overlay, /this\._srvBadge\.textContent = k \+ '区'/);
+  assert.match(overlay, /pcg-mapcontrols" role="group" aria-label="地图缩放"/);
+  assert.match(overlay, /id="btnZoomIn"[^>]*aria-label="放大"/);
+  assert.match(overlay, /id="btnZoomOut"[^>]*aria-label="缩小"/);
+  assert.match(overlay, /id="btnFit"[^>]*aria-label="适应全图"/);
+  assert.match(overlay, /id="btnPickStart"[^>]*aria-pressed="false"/);
+  assert.match(overlay, /id="chipFilter"/);
+  assert.match(overlay, /id="mobilebarPlayer"/);
+  assert.match(overlay, /id="mobilebarShip"/);
   assert.doesNotMatch(
     overlay,
     /<div class="pcg-legend">[\s\S]*?玩家目标[\s\S]*?夺宝飞船[\s\S]*?<\/div>/,
@@ -1155,6 +1370,7 @@ test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状
   assert.doesNotMatch(overlay, /class="pcg-btn act-zout"/);
   assert.doesNotMatch(overlay, /class="pcg-btn act-grid"/);
   assert.doesNotMatch(overlay, /note \? ' · ' \+ note/);
+  assert.doesNotMatch(overlay, /pcg-key-hint/);
 });
 
 test('隐藏网格按钮后 Canvas 网格仍默认开启', () => {
@@ -1190,6 +1406,418 @@ test('缺少进度条 DOM 时 setProgress 仍刷新扫描状态与开始/停止�
   assert.equal(overlay._btnScan.disabled, false);
   assert.equal(overlay._btnStop.disabled, true);
   assert.deepEqual(scanning, [true, false]);
+});
+
+test('工具栏状态胶囊/新鲜度/进度条/按钮按扫描阶段切换', async () => {
+  const { MapOverlay, relTime } =
+    await import('../../extension/src/feats/system/map/map-overlay.js');
+  const mkEl = () => {
+    const classes = new Set();
+    const el = {
+      textContent: '',
+      innerHTML: '',
+      disabled: false,
+      hidden: false,
+      style: {},
+      dataset: {},
+      classes,
+      classList: {
+        toggle: (c, on) => {
+          const next = on === undefined ? !classes.has(c) : !!on;
+          if (next) classes.add(c);
+          else classes.delete(c);
+        },
+        remove: (c) => classes.delete(c),
+        add: (c) => classes.add(c),
+        contains: (c) => classes.has(c),
+      },
+    };
+    Object.defineProperty(el, 'className', {
+      get: () => [...classes].join(' '),
+      set: (v) => {
+        classes.clear();
+        String(v)
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach((c) => classes.add(c));
+      },
+    });
+    return el;
+  };
+  const overlay = Object.create(MapOverlay.prototype);
+  Object.assign(overlay, {
+    _win: mkEl(),
+    _livePill: mkEl(),
+    _progText: mkEl(),
+    _progMeta: mkEl(),
+    _fill: mkEl(),
+    _btnScan: mkEl(),
+    _btnStop: mkEl(),
+    _btnClear: mkEl(),
+    _clearing: false,
+    _clearTimer: null,
+    _scanView: null,
+    _playerFilter: 'all',
+    _playerLevelMin: null,
+    _tab: 'player',
+    _players: [],
+    _paintTables() {},
+    view: {
+      calls: [],
+      setScanning(v) {
+        this.calls.push(v);
+      },
+    },
+  });
+  const now = Date.now();
+
+  overlay.setProgress({ done: 0, total: 91, running: false, count: 0 });
+  assert.equal(overlay._livePill.textContent, '未扫描');
+  assert.equal(overlay._win.dataset.scan, 'idle');
+  assert.equal(overlay._progText.textContent, '0/91');
+  assert.equal(overlay._progMeta.textContent, '暂无点位');
+  assert.equal(overlay._btnScan.textContent, '开始扫描');
+  assert.equal(overlay._btnScan.disabled, false);
+  assert.equal(overlay._btnStop.disabled, true);
+  assert.equal(overlay._btnClear.disabled, true);
+  assert.equal(overlay._fill.style.width, '0.0%');
+  assert.equal(overlay._livePill.className, 'pcg-live is-idle');
+
+  overlay.setProgress({ done: 12, total: 91, running: true, count: 5 });
+  assert.equal(overlay._livePill.textContent, '扫描中');
+  assert.equal(overlay._win.dataset.scan, 'scanning');
+  assert.equal(overlay._progText.textContent, '进度 12/91');
+  assert.equal(overlay._progMeta.innerHTML, '已存 <b>5</b> 点');
+  assert.equal(overlay._btnScan.textContent, '扫描中…');
+  assert.equal(overlay._btnScan.disabled, true);
+  assert.equal(overlay._btnStop.disabled, false);
+  assert.equal(overlay._btnClear.disabled, false);
+  assert.equal(overlay._fill.style.width, '13.2%');
+
+  overlay.setProgress({
+    done: 42,
+    total: 91,
+    running: false,
+    stopped: true,
+    count: 30,
+    updatedAt: now - 5 * 60 * 1000,
+  });
+  assert.equal(overlay._livePill.textContent, '已停止');
+  assert.equal(overlay._win.dataset.scan, 'stopped');
+  assert.equal(overlay._progText.textContent, '进度 42/91');
+  assert.match(overlay._progMeta.innerHTML, /30<\/b> 点 · 5 分钟前/);
+  assert.equal(overlay._btnScan.textContent, '重新扫描');
+  assert.equal(overlay._btnScan.disabled, false);
+  assert.equal(overlay._fill.style.width, '46.2%');
+
+  overlay.setProgress({
+    done: 91,
+    total: 91,
+    running: false,
+    count: 120,
+    updatedAt: now - 2 * 60 * 1000,
+  });
+  assert.equal(overlay._livePill.textContent, '已就绪');
+  assert.equal(overlay._win.dataset.scan, 'done');
+  assert.equal(overlay._progText.textContent, '已完成 91/91');
+  assert.equal(overlay._progMeta.innerHTML, '<b>120</b> 点 · 2 分钟前');
+  assert.equal(overlay._fill.style.width, '100.0%');
+  assert.equal(overlay._btnScan.textContent, '重新扫描');
+  assert.equal(overlay._btnClear.disabled, false);
+
+  overlay.setProgress({
+    done: 91,
+    total: 91,
+    running: false,
+    count: 120,
+    updatedAt: now - 25 * 3600 * 1000,
+  });
+  assert.equal(overlay._livePill.textContent, '已过期');
+  assert.equal(overlay._win.dataset.scan, 'done');
+  assert.match(overlay._progMeta.innerHTML, /已过期/);
+  assert.ok(overlay._progMeta.classes.has('stale'));
+
+  assert.equal(relTime(0, now), '');
+  assert.equal(relTime(now - 30 * 1000, now), '刚刚');
+  assert.equal(relTime(now - 2 * 60 * 1000, now), '2 分钟前');
+  assert.equal(relTime(now - 3 * 3600 * 1000, now), '3 小时前');
+  assert.equal(relTime(now - 2 * 24 * 3600 * 1000, now), '2 天前');
+});
+
+test('空状态分场景文案：未扫描/扫描中/筛选无结果/暂无飞船', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const overlay = Object.create(MapOverlay.prototype);
+  Object.assign(overlay, {
+    _scanView: { done: 0, total: 91, running: false, count: 0, updatedAt: 0, stopped: false },
+    _playerFilter: 'all',
+    _playerLevelMin: null,
+    _players: [],
+    _win: { querySelector: () => ({ value: '' }) },
+  });
+  let html = overlay._emptyHtml('player');
+  assert.match(html, /本区还没有扫描数据/);
+  assert.match(html, /采集当前区的玩家城池点位/);
+  assert.match(html, /act-empty-scan/);
+  assert.match(overlay._emptyHtml('ship'), /采集当前区的夺宝飞船点位/);
+
+  overlay._scanView = { done: 6, total: 91, running: true, count: 0, updatedAt: 0, stopped: false };
+  html = overlay._emptyHtml('player');
+  assert.match(html, /正在扫描本区点位…/);
+  assert.match(html, /扫完后玩家城池会自动出现在这里/);
+  assert.match(overlay._emptyHtml('ship'), /扫完后夺宝飞船会自动出现在这里/);
+
+  overlay._scanView = {
+    done: 91,
+    total: 91,
+    running: false,
+    count: 20,
+    updatedAt: Date.now(),
+    stopped: false,
+  };
+  overlay._playerFilter = 'has';
+  html = overlay._emptyHtml('player');
+  assert.match(html, /没有符合筛选的玩家/);
+  assert.match(html, /act-empty-clear/);
+  assert.match(html, /清除筛选/);
+  assert.match(overlay._emptyHtml('ship'), /本区暂未发现外来夺宝飞船/);
+  assert.match(overlay._emptyHtml('ship'), /点「重新扫描」更新/);
+});
+
+test('地图徽标联动：起扫块、拾取提示与筛选结果一键清除', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const overlay = Object.create(MapOverlay.prototype);
+  Object.assign(overlay, {
+    _win: {
+      querySelector: () => ({ value: '' }),
+      querySelectorAll: () => [],
+    },
+    _tab: 'player',
+    _playerFilter: 'all',
+    _playerLevelMin: null,
+    _startBlock: null,
+    _pickStart: false,
+    _players: [
+      { name: 'a', shieldEnd: 0 },
+      { name: 'b', shieldEnd: Date.now() + 60000 },
+    ],
+    _chipStart: { hidden: true },
+    _chipStartText: { textContent: '' },
+    _chipPickHint: { hidden: true },
+    _chipFilter: { hidden: true },
+    _chipFilterCount: { textContent: '' },
+    _fillSortControls() {},
+    view: {
+      calls: [],
+      setStartBlock(b) {
+        this.calls.push(b);
+      },
+    },
+    _paintTables() {},
+  });
+  overlay.setStartBlock({ i: 3, j: 4 });
+  assert.deepEqual(overlay._startBlock, { i: 3, j: 4 });
+  assert.equal(overlay._chipStart.hidden, false);
+  assert.equal(overlay._chipStartText.textContent, '3,4');
+  assert.deepEqual(overlay.view.calls.at(-1), { i: 3, j: 4 });
+
+  overlay._playerFilter = 'has';
+  overlay._updateMapChips();
+  assert.equal(overlay._chipFilter.hidden, false);
+  assert.equal(overlay._chipFilterCount.textContent, '1');
+  overlay._tab = 'ship';
+  overlay._updateMapChips();
+  assert.equal(overlay._chipFilter.hidden, true);
+
+  overlay._pickStart = true;
+  overlay._updateMapChips();
+  assert.equal(overlay._chipPickHint.hidden, false);
+  overlay._pickStart = false;
+  overlay.setStartBlock(null);
+  assert.equal(overlay._chipStart.hidden, true);
+  assert.equal(overlay.view.calls.at(-1), null);
+
+  // 清除筛选复位搜索/等级/护盾并重绘
+  const input = { value: 'abc' };
+  const lv = { value: '50' };
+  const filters = [
+    { dataset: { pfilter: 'has' }, classList: { toggle() {} }, setAttribute() {} },
+    { dataset: { pfilter: 'all' }, classList: { toggle() {} }, setAttribute() {} },
+  ];
+  overlay._win = {
+    querySelector: (sel) => (sel === '.pcg-lsearch' ? input : sel === '.pcg-lvmin' ? lv : null),
+    querySelectorAll: (sel) => (sel === '[data-pfilter]' ? filters : []),
+  };
+  overlay._playerFilter = 'has';
+  overlay._playerLevelMin = 50;
+  let painted = 0;
+  overlay._paintTables = () => painted++;
+  overlay._clearPlayerFilters();
+  assert.equal(overlay._playerFilter, 'all');
+  assert.equal(overlay._playerLevelMin, null);
+  assert.equal(input.value, '');
+  assert.equal(lv.value, '');
+  assert.equal(painted, 1);
+});
+
+test('选中态写入列表行并支持移动端单键排序', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const player = MapOverlay.prototype._renderRow.call(
+    { _expandedShips: new Set(), _selectedKey: 'p:123' },
+    {
+      id: '123',
+      name: '测试玩家',
+      level: 100,
+      basePower: 1,
+      baseTroops: 2,
+      shieldEnd: 0,
+      gx: 1,
+      gy: 2,
+      cx: 1,
+      cy: 2,
+      k: 1,
+    },
+    0,
+    true,
+  );
+  assert.match(player, /class="pcg-tr pcg-trow on" data-row="0" data-id="123"/);
+  assert.match(player, /data-id="123" title="直达 X1 Y2"/);
+  const ship = MapOverlay.prototype._renderShipRow.call(
+    { _expandedShips: new Set(), _selectedKey: 's:s1' },
+    { id: 's1', name: '船', members: 1, maxMembers: 5, cx: 1, cy: 2, gx: 3, gy: 4 },
+    0,
+  );
+  assert.match(ship, /class="pcg-tr pcg-trow pcg-shiprow on" data-row="0" data-id="s1"/);
+
+  const toggled = [];
+  const rows = [
+    {
+      dataset: { id: '123' },
+      classList: {
+        contains: (c) => (c === 'pcg-shiprow' ? false : false),
+        toggle: (c, on) => toggled.push(['123', c, on]),
+      },
+    },
+  ];
+  const selStub = Object.create(MapOverlay.prototype);
+  Object.assign(selStub, {
+    _selectedKey: 'p:123',
+    _win: { querySelectorAll: () => rows },
+  });
+  selStub.refreshRowSelection();
+  assert.deepEqual(toggled, [['123', 'on', true]]);
+
+  const mob = Object.create(MapOverlay.prototype);
+  Object.assign(mob, {
+    _sort: {
+      player: { keys: [{ key: 'name', dir: 1 }] },
+      ship: { keys: [{ key: 'name', dir: 1 }] },
+    },
+    _paintTables() {},
+  });
+  mob._applyMobileSort('player', 'level', -1);
+  assert.deepEqual(mob._sort.player.keys, [{ key: 'level', dir: -1 }]);
+  mob._applyMobileSort('ship', 'troopsTotal', 1);
+  assert.deepEqual(mob._sort.ship.keys, [{ key: 'troopsTotal', dir: 1 }]);
+
+  const dirBtn = { textContent: '', title: '', setAttribute() {} };
+  const select = { options: { length: 0 }, innerHTML: '', value: '' };
+  mob._mbarSort = { player: select };
+  mob._mbarDir = { player: dirBtn };
+  mob._fillSortControls('player');
+  assert.match(select.innerHTML, /昵称/);
+  assert.match(select.innerHTML, /等级/);
+  assert.match(select.innerHTML, /战力/);
+  assert.match(select.innerHTML, /兵力/);
+  assert.match(select.innerHTML, /护盾/);
+  assert.equal(dirBtn.textContent, '↓');
+  assert.match(dirBtn.title, /当前降序/);
+});
+
+test('地图定位环/起扫块命中块与双指缩放入口', async () => {
+  const { MapView } = await import('../../extension/src/feats/system/map/render.js');
+  const { SCAN_GRID } = await import('../../extension/src/feats/system/map/map-meta.js');
+  let invalidated = 0;
+  const view = {
+    _gg: SCAN_GRID,
+    selectedPoint: null,
+    invalidate() {
+      invalidated++;
+    },
+  };
+  MapView.prototype.setSelectedPoint.call(view, 12.9, 34.1);
+  assert.deepEqual(view.selectedPoint, { cx: 12, cy: 34 });
+  MapView.prototype.setSelectedPoint.call(view, null, null);
+  assert.equal(view.selectedPoint, null);
+  assert.equal(invalidated, 2);
+
+  const blk = MapView.prototype.blockIndexAt.call(view, 200, 100);
+  assert.deepEqual(blk, { i: 3, j: 1 });
+  const clamped = MapView.prototype.blockIndexAt.call(view, 9999, 9999);
+  assert.deepEqual(clamped, { i: SCAN_GRID.nx - 1, j: SCAN_GRID.ny - 1 });
+
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/render.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /this\.onViewChange = \(opts && opts\.onViewChange\) \|\| null/);
+  assert.match(src, /this\._pointers = new Map\(\)/);
+  assert.match(src, /this\._pinch = /);
+  assert.match(src, /is-dragging/);
+  assert.match(src, /pointercancel', this\._onCancel/);
+  assert.match(src, /setSelectedPoint\(cx, cy\)/);
+  assert.match(src, /blockIndexAt\(cellX, cellY\)/);
+  assert.match(src, /if \(this\.selectedPoint\) \{/);
+});
+
+test('scanner.resetProgress 清空已停扫描进度且运行中拒绝复位', async () => {
+  const scanner = await import('../../extension/src/feats/system/map/scanner.js');
+  const { mapStore } = await import('../../extension/src/feats/system/map/store.js');
+  mapStore.entities.clear();
+  mapStore.loadedVk = 4402;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const ctx = { net: { sendGuarded: () => pending } };
+  assert.equal(scanner.start(ctx, { k: 4402, dwellMs: 800, jitterMs: 0 }, {}), true);
+  assert.equal(scanner.resetProgress(), false);
+  scanner.stop();
+  release({ ok: true, code: 0, data: { pointList: [] } });
+  await scanner.whenIdle();
+  assert.equal(scanner.progress().done, 1);
+  assert.equal(scanner.progress().total, 91);
+  assert.equal(scanner.resetProgress(), true);
+  assert.deepEqual(scanner.progress(), { done: 0, total: 0, running: false });
+});
+
+test('全局地图分层刷新进度，清空与起扫块回调接入扫描生命周期', () => {
+  const src = readFileSync(
+    new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+    'utf8',
+  );
+  const refresh = src.slice(
+    src.indexOf('function refreshBucket('),
+    src.indexOf('function applyView('),
+  );
+  assert.match(refresh, /const fallbackTotal = SCAN_GRID\.nx \* SCAN_GRID\.ny;/);
+  assert.match(refresh, /const sameBucket = !curK \|\| curK === key;/);
+  assert.match(refresh, /done,\s*total,/);
+  assert.match(refresh, /count: n,/);
+  assert.match(refresh, /updatedAt: stamp,/);
+  assert.match(refresh, /stopped,/);
+  assert.match(src, /refreshBucket\(scanner\.currentK\(\) \|\| lastVk, Date\.now\(\)\)/);
+  assert.match(src, /scanner\.resetProgress\(\)/);
+  const clear = src.slice(
+    src.indexOf('function clearCurrentBucket('),
+    src.indexOf('/**\n * 定位：'),
+  );
+  assert.match(clear, /scanner\.stop\(\)/);
+  assert.match(clear, /scanner\.whenIdle\(\)\.then\(finish\)/);
+  assert.match(clear, /mapStore\.clearBucket\(vk\)/);
+  assert.match(clear, /mapStore\.persist\(true\)/);
+  assert.match(clear, /overlay\.clearPointState\(\)/);
+  assert.match(src, /onCellPick: \(i, j\) => \{/);
+  assert.match(src, /onStartBlockClear: clearStartBlock/);
 });
 
 test('玩家行等级只显示数字，坐标仅在定位按钮内作为提示', async () => {
@@ -1323,11 +1951,60 @@ test('夺宝列表在人数前展示队伍总兵力，成员名单默认收起�
   const troopsIdx = src.indexOf("label: '队伍总兵力'");
   const membersIdx = src.indexOf("label: '人数'");
   assert.ok(troopsIdx >= 0 && membersIdx > troopsIdx);
-  // 默认收起：展开集合初始为空，成员 sub 行仅对该 id 展开时渲染。
+  // 默认收起：展开集合初始为空，成员列表仅对该 id 展开时渲染。
   assert.match(src, /this\._expandedShips = new Set\(\);/);
   assert.match(src, /this\._expandedShips\.has\(String\(it\.id\)\)/);
   assert.match(src, /data-shipexp=/);
   assert.match(src, /const expanded = this\._expandedShips\.has\(String\(it\.id\)\);/);
+  // 整条成员入口 + 纵向成员名单；旧小三角与「满编」筛选行已移除。
+  assert.match(src, /class="pcg-shiptoggle"/);
+  assert.match(src, /成员名单/);
+  assert.match(src, /class="pcg-members"/);
+  assert.match(src, /class="pcg-member"/);
+  assert.match(src, /\.pcg-shiprow\[data-expanded="true"\]/);
+  assert.doesNotMatch(src, /pcg-shipexp/);
+  assert.doesNotMatch(src, /data-sfilter/);
+  assert.doesNotMatch(src, /满编/);
+  assert.doesNotMatch(src, /全部飞船/);
+});
+
+test('夺宝飞船成员名单渲染为纵向列表，整条入口可展开收起', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const proto = MapOverlay.prototype;
+  const ship = {
+    id: 's1',
+    name: '测试飞船',
+    troopsTotal: 240000000000,
+    members: 2,
+    maxMembers: 5,
+    departAt: Date.now() - 60000,
+    cx: 1,
+    cy: 2,
+    gx: 800,
+    gy: 600,
+    deployments: [
+      { name: '甲', troops: 120000000000 },
+      { name: '乙', troops: 120000000000 },
+    ],
+  };
+  const collapsed = proto._renderShipRow.call({ _expandedShips: new Set() }, ship, 0);
+  assert.match(collapsed, /class="pcg-tr pcg-trow pcg-shiprow"/);
+  assert.match(collapsed, /class="pcg-shiptoggle"/);
+  assert.match(collapsed, /data-shipexp="s1"/);
+  assert.match(collapsed, /aria-expanded="false"/);
+  assert.match(collapsed, /成员名单/);
+  assert.match(collapsed, /class="pcg-count">2 \/ 5</);
+  assert.match(collapsed, /data-toggle-text>展开</);
+  assert.match(collapsed, /class="pcg-members" id="[^"]+" hidden/);
+  assert.match(collapsed, /class="pcg-member-name">甲</);
+  assert.match(collapsed, /class="pcg-member-power"><span class="lab">兵力<\/span>/);
+  assert.equal((collapsed.match(/class="pcg-member"/g) || []).length, 2);
+
+  const expanded = proto._renderShipRow.call({ _expandedShips: new Set(['s1']) }, ship, 0);
+  assert.match(expanded, /data-expanded="true"/);
+  assert.match(expanded, /aria-expanded="true"/);
+  assert.match(expanded, /data-toggle-text>收起</);
+  assert.doesNotMatch(expanded, /class="pcg-members"[^>]* hidden/);
 });
 
 test('901 不再推送的夺宝船按最后更新时间老化，不从列表与详情查询里复活', () => {

@@ -318,3 +318,119 @@ test('load：形态漂移兜底（sf-first 单参带 getRect 仍可取帧）', (
 test('cached：未开始加载回 null（在途占位同形），不误报已失败', () => {
   assert.equal(heroIcon.cached('image/hero_skill/skill_icon099'), null);
 });
+
+/** 记录型 canvas 桩：收集 translate/rotate/drawImage，供断言图集旋转帧的裁剪变换 */
+function withRecordingCanvas(fn) {
+  const canvases = [];
+  const prevCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    if (tag !== 'canvas') return prevCreate.call(globalThis.document, tag);
+    const ops = [];
+    const cv = {
+      width: 0,
+      height: 0,
+      ops,
+      getContext: () => ({
+        translate: (x, y) => ops.push(['translate', x, y]),
+        rotate: (a) => ops.push(['rotate', a]),
+        drawImage: (...args) => ops.push(['drawImage', args]),
+        getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: () => {},
+      }),
+      toDataURL: () => 'data:image/png;base64,FAKE',
+    };
+    canvases.push(cv);
+    return cv;
+  };
+  try {
+    fn();
+    return canvases;
+  } finally {
+    globalThis.document.createElement = prevCreate;
+  }
+}
+
+/**
+ * 图集旋转帧（cc2.4 _rotated）：块在 atlas 中占 rect.height × rect.width，
+ * 需按块裁剪后逆时针 90° 复原（真机对照引擎离屏渲染实证 20261215）。
+ */
+test('load：旋转帧按块（rect.height × rect.width）裁剪并逆时针 90° 复原', () => {
+  const canvases = withRecordingCanvas(() => {
+    withLM(
+      {
+        __esModule: true,
+        LoadManager: {
+          loadSpriteFrame(p, cb) {
+            cb(null, {
+              isRotated: () => true,
+              getRect: () => ({ x: 10, y: 20, width: 256, height: 322 }),
+              getTexture: () => ({ getHtmlElementObj: () => ({ img: true }) }),
+            });
+          },
+        },
+      },
+      'image/world_unit2/rot_frame',
+      () => {},
+    );
+  });
+  const cv = canvases[0];
+  assert.equal(cv.width, 256); // 输出仍是 rect 宽高（复原后的正立朝向）
+  assert.equal(cv.height, 322);
+  const tr = cv.ops.find((o) => o[0] === 'translate');
+  assert.deepEqual(tr.slice(1), [0, 322]);
+  const rot = cv.ops.find((o) => o[0] === 'rotate');
+  assert.ok(rot && Math.abs(rot[1] + Math.PI / 2) < 1e-9);
+  const di = cv.ops.find((o) => o[0] === 'drawImage');
+  assert.deepEqual(Array.from(di[1].slice(1)), [10, 20, 322, 256, 0, 0, 322, 256]);
+});
+
+test('load：正立帧按 rect 直裁，不做旋转；_rotated 字段兜底同样生效', () => {
+  const plain = withRecordingCanvas(() => {
+    withLM(
+      {
+        __esModule: true,
+        LoadManager: {
+          loadSpriteFrame(p, cb) {
+            cb(null, {
+              isRotated: () => false,
+              getRect: () => ({ x: 10, y: 20, width: 256, height: 322 }),
+              getTexture: () => ({ getHtmlElementObj: () => ({ img: true }) }),
+            });
+          },
+        },
+      },
+      'image/world_unit2/plain_frame',
+      () => {},
+    );
+  })[0];
+  assert.equal(
+    plain.ops.some((o) => o[0] === 'rotate'),
+    false,
+  );
+  const di = plain.ops.find((o) => o[0] === 'drawImage');
+  assert.deepEqual(Array.from(di[1].slice(1)), [10, 20, 256, 322, 0, 0, 256, 322]);
+
+  const legacy = withRecordingCanvas(() => {
+    withLM(
+      {
+        __esModule: true,
+        LoadManager: {
+          loadSpriteFrame(p, cb) {
+            cb(null, {
+              _rotated: true,
+              getRect: () => ({ x: 0, y: 0, width: 64, height: 32 }),
+              getTexture: () => ({ getHtmlElementObj: () => ({ img: true }) }),
+            });
+          },
+        },
+      },
+      'image/world_unit2/legacy_rot',
+      () => {},
+    );
+  })[0];
+  const rot = legacy.ops.find((o) => o[0] === 'rotate');
+  assert.ok(rot && Math.abs(rot[1] + Math.PI / 2) < 1e-9);
+  const di2 = legacy.ops.find((o) => o[0] === 'drawImage');
+  assert.deepEqual(Array.from(di2[1].slice(1)), [0, 0, 32, 64, 0, 0, 32, 64]);
+});

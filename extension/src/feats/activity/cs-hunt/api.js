@@ -29,6 +29,56 @@ function int64Num(v) {
 }
 
 /**
+ * PB team（21371/7501 等）→ 归一队伍快照：readState().team 与 readTeam() 的唯一构造入口，防两处口径漂移。
+ *   maxMemberPower 供 FlowEngine 预警式防御的敌强门控读取；遗漏会使防御在 901 侦察前提前返回。
+ * @param {object} raw PB team（非 null 对象）
+ * @param {string} uid 当前玩家 uid（字符串）
+ * @param {object} bits ACL bits（int64Str）
+ * @returns {object} 归一队伍快照
+ */
+function normalizeTeam(raw, uid, bits) {
+  var members = Array.isArray(raw.member) ? raw.member : [];
+  var memberUids = [];
+  var marchedCount = 0;
+  var maxMemberPower = 0; // 队内最强成员战力（预警式防御敌强门控用；竞对 onAttacking 同读 team.member[].power）
+  var selfMarchId = '';
+  for (var i = 0; i < members.length; i++) {
+    var mu = bits.int64Str(members[i] && members[i].uid);
+    memberUids.push(mu);
+    var mid = bits.int64Str(members[i] && members[i].marchId);
+    if (mid && mid !== '0') marchedCount++; // marchId 非零 = 该成员已派兵到集结点
+    var mpw = Number(members[i] && members[i].power) || 0;
+    if (mpw > maxMemberPower) maxMemberPower = mpw;
+    if (mu && mu === uid) selfMarchId = mid; // 回填本人 marchId（页外快照判「队长自己是否已出兵」的唯一依据）
+  }
+  var ready = Array.isArray(raw.readyMember) ? raw.readyMember : [];
+  var readyUids = [];
+  for (var j = 0; j < ready.length; j++) {
+    var ru = ready[j];
+    readyUids.push(bits.int64Str(ru && ru.uid != null ? ru.uid : ru));
+  }
+  return {
+    id: bits.int64Str(raw.id),
+    uid: bits.int64Str(raw.uid),
+    cfg: Number(raw.cfg) || 0,
+    status: Number(raw.status) || 0,
+    treasureId: bits.int64Str(raw.treasureId),
+    memberCount: memberUids.length,
+    memberUids: memberUids,
+    selfInTeam: memberUids.indexOf(uid) >= 0,
+    selfMarchId: selfMarchId,
+    marchedCount: marchedCount,
+    maxMemberPower: maxMemberPower,
+    readyCount: readyUids.length,
+    readyUids: readyUids,
+    readyStartTimeMill: int64Num(raw.readyStartTimeMill),
+    marchStartTimeMill: int64Num(raw.marchStartTimeMill),
+    marchArriveTimeMill: int64Num(raw.marchArriveTimeMill),
+    marchReturnArriveTimeMill: int64Num(raw.marchReturnArriveTimeMill),
+  };
+}
+
+/**
  * 夺宝奇兵控制器实例（CSHuntController.getInstance()）；subpack2 Real 未接管/符号缺失回 null。
  * 实证 getInstance 内部 `realCSHuntController ? (_instance || (_instance = realCSHuntController())) : null`，
  *   即玩法子包未加载时恒 null——调用方必须自己处理降级。
@@ -119,50 +169,8 @@ export const csHunt = {
       var m = game.get(SYM.modules.dataCenter);
       uid = bits.int64Str(m && m.DATA && m.DATA.UserData ? m.DATA.UserData.UID : null);
     } catch (e) {}
-    var team = null;
-    var selfMarchId = '';
-    if (t) {
-      var members = Array.isArray(t.member) ? t.member : [];
-      var memberUids = [];
-      var marchedCount = 0;
-      var maxMemberPower = 0; // 队内最强成员战力（预警式防御敌强门控用；竞对 onAttacking 同读 team.member[].power）
-      for (var i = 0; i < members.length; i++) {
-        var mu = bits.int64Str(members[i] && members[i].uid);
-        memberUids.push(mu);
-        var mid = bits.int64Str(members[i] && members[i].marchId);
-        if (mid && mid !== '0') marchedCount++; // marchId 非零 = 该成员已派兵到集结点
-        var mpw = Number(members[i] && members[i].power) || 0;
-        if (mpw > maxMemberPower) maxMemberPower = mpw;
-        if (mu && mu === uid) {
-          selfMarchId = mid;
-        }
-      }
-      var ready = Array.isArray(t.readyMember) ? t.readyMember : [];
-      var readyUids = [];
-      for (var j = 0; j < ready.length; j++) {
-        var ru = ready[j];
-        readyUids.push(bits.int64Str(ru && ru.uid != null ? ru.uid : ru));
-      }
-      team = {
-        id: bits.int64Str(t.id),
-        uid: bits.int64Str(t.uid),
-        cfg: Number(t.cfg) || 0,
-        status: Number(t.status) || 0,
-        treasureId: bits.int64Str(t.treasureId),
-        memberCount: memberUids.length,
-        memberUids: memberUids,
-        selfInTeam: memberUids.indexOf(uid) >= 0,
-        selfMarchId: selfMarchId,
-        marchedCount: marchedCount,
-        maxMemberPower: maxMemberPower,
-        readyCount: readyUids.length,
-        readyUids: readyUids,
-        readyStartTimeMill: int64Num(t.readyStartTimeMill),
-        marchStartTimeMill: int64Num(t.marchStartTimeMill),
-        marchArriveTimeMill: int64Num(t.marchArriveTimeMill),
-        marchReturnArriveTimeMill: int64Num(t.marchReturnArriveTimeMill),
-      };
-    }
+    var team = t ? normalizeTeam(t, uid, bits) : null;
+    var selfMarchId = team ? team.selfMarchId : '';
     var info = c.csHuntInfo || null;
     return {
       open: Number(c.open) || 0,
@@ -197,41 +205,7 @@ export const csHunt = {
     try {
       uid = bits.int64Str(userData() ? userData().UID : null);
     } catch (e) {}
-    var members = Array.isArray(raw.member) ? raw.member : [];
-    var memberUids = [];
-    var marchedCount = 0;
-    var selfMarchId = '';
-    for (var i = 0; i < members.length; i++) {
-      var mu = bits.int64Str(members[i] && members[i].uid);
-      memberUids.push(mu);
-      var mid = bits.int64Str(members[i] && members[i].marchId);
-      if (mid && mid !== '0') marchedCount++; // marchId 非零 = 该成员已派兵到集结点
-      if (mu && mu === uid) selfMarchId = mid; // 与 readState().team 同形：回填本人 marchId（页外快照判「队长自己是否已出兵」的唯一依据）
-    }
-    var ready = Array.isArray(raw.readyMember) ? raw.readyMember : [];
-    var readyUids = [];
-    for (var j = 0; j < ready.length; j++) {
-      var ru = ready[j];
-      readyUids.push(bits.int64Str(ru && ru.uid != null ? ru.uid : ru));
-    }
-    return {
-      id: bits.int64Str(raw.id),
-      uid: bits.int64Str(raw.uid),
-      cfg: Number(raw.cfg) || 0,
-      status: Number(raw.status) || 0,
-      treasureId: bits.int64Str(raw.treasureId),
-      memberCount: memberUids.length,
-      memberUids: memberUids,
-      selfInTeam: memberUids.indexOf(uid) >= 0,
-      selfMarchId: selfMarchId,
-      marchedCount: marchedCount,
-      readyCount: readyUids.length,
-      readyUids: readyUids,
-      readyStartTimeMill: int64Num(raw.readyStartTimeMill),
-      marchStartTimeMill: int64Num(raw.marchStartTimeMill),
-      marchArriveTimeMill: int64Num(raw.marchArriveTimeMill),
-      marchReturnArriveTimeMill: int64Num(raw.marchReturnArriveTimeMill),
-    };
+    return normalizeTeam(raw, uid, bits);
   },
   /**
    * 当前服务器毫秒时刻（与玩法 timeInfo 的 beginMill/endMill 同量纲）；serverTime 秒 ×1000，取不到回 0。

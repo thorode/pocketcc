@@ -1,0 +1,202 @@
+<div id="wd-unit-picker">
+<style>
+#wd-unit-picker{
+  font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.55;color:#e8eef7;
+  --mut:#9fb4cc;--ln:rgba(255,255,255,.14);--ln2:rgba(255,255,255,.08);
+  --acc:#5eb3e8;--ok:#8fe3a8;--warn:#e3c07a;--bad:#ff8a8a;
+}
+#wd-unit-picker *{box-sizing:border-box}
+#wd-unit-picker [hidden]{display:none!important}
+#wd-unit-picker .panel{max-width:390px;background:linear-gradient(180deg,rgba(30,39,54,.98),rgba(17,22,31,.98));
+  border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:11px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+#wd-unit-picker .ph{display:flex;align-items:center;gap:7px;margin-bottom:8px}
+#wd-unit-picker .back{width:22px;height:22px;border-radius:6px;border:1px solid var(--ln);background:rgba(255,255,255,.05);
+  color:#cfe8ff;font-size:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto}
+#wd-unit-picker .ttl{flex:1;min-width:0;line-height:1.2}
+#wd-unit-picker .ttl b{display:block;font-size:13px;font-weight:600;color:#cfe8ff}
+#wd-unit-picker .ttl span{display:block;font-size:10px;color:var(--mut)}
+#wd-unit-picker .cnt{font-size:10px;border-radius:20px;padding:1px 6px;background:rgba(90,169,230,.18);color:#9ecbff;white-space:nowrap}
+#wd-unit-picker .close{appearance:none;border:1px solid rgba(94,179,232,.45);background:rgba(94,179,232,.14);color:#9fc9ef;
+  border-radius:6px;font-size:10px;padding:2px 7px;cursor:pointer;font-family:inherit}
+#wd-unit-picker .filters{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px}
+#wd-unit-picker .f{appearance:none;border:1px solid var(--ln);background:rgba(255,255,255,.05);color:#dfe8f3;
+  border-radius:20px;font-size:11px;padding:2px 9px;cursor:pointer;font-family:inherit}
+#wd-unit-picker .f.on{background:rgba(70,140,255,.25);border-color:rgba(120,190,255,.55);color:#dbeaff;font-weight:600}
+#wd-unit-picker .toolbar{display:flex;align-items:center;gap:7px;margin-bottom:7px;font-size:10px;color:var(--mut)}
+#wd-unit-picker .sort{appearance:none;border:1px solid var(--ln);background:rgba(255,255,255,.05);color:#cfe8ff;
+  border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer;font-family:inherit}
+#wd-unit-picker .showon{margin-left:auto;display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+#wd-unit-picker .showon input{width:13px;height:13px;margin:0;accent-color:#4aa3ff}
+#wd-unit-picker .recwrap{border:1px dashed rgba(120,190,255,.3);background:rgba(70,140,220,.07);border-radius:7px;padding:5px 6px;margin-bottom:7px}
+#wd-unit-picker .rl{font-size:10px;color:var(--mut);margin-bottom:4px}
+#wd-unit-picker .recs{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+#wd-unit-picker .rec{appearance:none;text-align:left;font-family:inherit;border:1px solid rgba(143,227,168,.35);
+  background:rgba(76,175,125,.10);color:#e8eef7;border-radius:6px;padding:3px 6px;cursor:pointer;min-width:0}
+#wd-unit-picker .rec b{display:block;font-size:11px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unit-picker .rec span{display:block;font-size:9px;color:var(--ok);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unit-picker .rec:disabled{opacity:.4;cursor:default}
+#wd-unit-picker .grp{margin-bottom:6px}
+#wd-unit-picker .gl{font-size:10px;color:var(--mut);margin:0 0 3px 2px}
+#wd-unit-picker .urow{display:flex;align-items:center;gap:6px;padding:4px 5px;border:1px solid var(--ln2);
+  border-radius:6px;background:rgba(255,255,255,.04);margin-bottom:3px;min-width:0}
+#wd-unit-picker .urow.dim{opacity:.55}
+#wd-unit-picker .ug{width:22px;height:22px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+  background:#1b2635;border:1px solid rgba(120,190,255,.35);font-size:10px;color:#cfe8ff}
+#wd-unit-picker .un{flex:1;min-width:0;line-height:1.25}
+#wd-unit-picker .un b{display:block;font-size:11px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unit-picker .un span{display:block;font-size:9px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unit-picker .uadd{appearance:none;border:1px solid rgba(94,179,232,.45);background:rgba(94,179,232,.16);
+  color:#9fc9ef;border-radius:5px;font-size:10px;padding:2px 7px;cursor:pointer;font-family:inherit;flex:0 0 auto;white-space:nowrap}
+#wd-unit-picker .uadd.done{border-color:rgba(143,227,168,.45);background:rgba(76,175,125,.14);color:var(--ok)}
+#wd-unit-picker .uadd:disabled{opacity:.45;cursor:default}
+#wd-unit-picker .foot{font-size:10px;color:var(--mut);margin:6px 1px 0;line-height:1.45}
+#wd-unit-picker .foot b{color:#cfe8ff;font-weight:500}
+#wd-unit-picker .empty{font-size:11px;color:var(--mut);padding:8px;text-align:center;border:1px dashed var(--ln);border-radius:6px}
+@media (max-width:400px){#wd-unit-picker .recs{grid-template-columns:1fr}}
+</style>
+<div class="panel">
+  <div class="ph">
+    <span class="back" title="返回坞位">←</span>
+    <div class="ttl"><b>选择兵种</b><span>战备坞 · 按规格（兵种 × 等级）添加</span></div>
+    <span class="cnt" id="cnt">3 / 6</span>
+    <button class="close" type="button" id="doneBtn">完成</button>
+  </div>
+  <div class="filters" id="filters">
+    <button class="f on" type="button" data-f="all">全部</button>
+    <button class="f" type="button" data-f="陆">陆军</button>
+    <button class="f" type="button" data-f="海">海军</button>
+    <button class="f" type="button" data-f="空">空军</button>
+  </div>
+  <div class="toolbar">
+    <button class="sort" type="button" id="sortBtn">按可战 ↓</button>
+    <label class="showon"><input type="checkbox" id="showNon">显示不可补员 (2)</label>
+  </div>
+  <div class="recwrap" id="recWrap">
+    <div class="rl">推荐 · 可补员且当前可战最高</div>
+    <div class="recs" id="recs"></div>
+  </div>
+  <div id="list"></div>
+  <p class="foot" id="foot">只列出<b>拥有或可补员</b>的规格；同名不同等级是不同规格。添加后默认目标 = 当前可战，<b>不会立即消耗材料</b>，可回到槽位再调高。</p>
+</div>
+</div>
+<script>
+(function(){
+  var root=document.getElementById('wd-unit-picker');
+  if(!root) return;
+  function $(s){return root.querySelector(s);}
+  var MAX=6;
+  var pool=[
+    {id:'l12',name:'Lv.12 射手',svc:'陆',combat:352,hurt:12,cards:8,ok:true,docked:true},
+    {id:'l9a',name:'Lv.9 射手',svc:'陆',combat:156,hurt:4,cards:6,ok:true},
+    {id:'l10s',name:'Lv.10 盾卫',svc:'陆',combat:96,hurt:0,cards:2,ok:true},
+    {id:'l7',name:'Lv.7 射手',svc:'陆',combat:60,hurt:0,cards:0,ok:false,why:'无兵卡 · 生产未解锁'},
+    {id:'l5s',name:'Lv.5 盾卫',svc:'陆',combat:24,hurt:0,cards:0,ok:false,why:'无兵卡 · 生产未解锁'},
+    {id:'s9',name:'Lv.9 护卫舰',svc:'海',combat:180,hurt:0,cards:0,ok:true,docked:true},
+    {id:'s7',name:'Lv.7 护卫舰',svc:'海',combat:88,hurt:0,cards:0,ok:false,why:'无兵卡 · 造船未解锁'},
+    {id:'t10',name:'雷神 Lv.10',svc:'空',combat:10,hurt:0,cards:1,ok:true},
+    {id:'t8',name:'雷神 Lv.8',svc:'空',combat:30,hurt:0,cards:0,ok:true}
+  ];
+  var added=['l12','s9'];
+  var filter='all', sortMode='combat', showNon=false, done=false;
+  var groups={陆:'陆军（按规格）',海:'海军（按规格）',空:'空军 / 雷神（按等级）'};
+
+  function glyph(name){
+    if(name.indexOf('射')>=0) return '射';
+    if(name.indexOf('盾')>=0) return '盾';
+    if(name.indexOf('护卫')>=0) return '护';
+    if(name.indexOf('雷')>=0) return '雷';
+    return '兵';
+  }
+  function levelOf(name){ var m=/(\d+)/.exec(name); return m?parseInt(m[1],10):0; }
+  function total(){ return added.length+1; }
+  function canAdd(){ return total()<MAX; }
+
+  function renderRecs(){
+    var recs=pool.filter(function(u){return u.ok&&added.indexOf(u.id)<0;});
+    recs.sort(function(a,b){return b.combat-a.combat;});
+    recs=recs.slice(0,2);
+    if(!recs.length){
+      $('#recs').innerHTML='<div class="empty" style="grid-column:1/-1">可补员规格都已入坞</div>';
+      return;
+    }
+    $('#recs').innerHTML=recs.map(function(u){
+      return '<button class="rec" type="button" data-add="'+u.id+'" '+(canAdd()?'':'disabled')+'>'
+        +'<b>'+u.name+'</b><span>可战 '+u.combat+' · 点击添加</span></button>';
+    }).join('');
+  }
+
+  function rowHtml(u){
+    var inDock=added.indexOf(u.id)>=0;
+    var btn;
+    if(inDock) btn='<button class="uadd done" type="button" disabled>已入坞</button>';
+    else if(!u.ok) btn='<button class="uadd" type="button" disabled>不可补</button>';
+    else if(!canAdd()) btn='<button class="uadd" type="button" disabled>已满 6 槽</button>';
+    else btn='<button class="uadd" type="button" data-add="'+u.id+'">添加</button>';
+    var sub=u.ok?('可战 '+u.combat+' · 待修 '+u.hurt+' · 兵卡 '+u.cards):u.why;
+    return '<div class="urow '+(u.ok?'':'dim')+'">'
+      +'<span class="ug">'+glyph(u.name)+'</span>'
+      +'<span class="un"><b>'+u.name+'</b><span>'+sub+'</span></span>'
+      +btn+'</div>';
+  }
+
+  function renderList(){
+    var order=['陆','海','空'], html='';
+    order.forEach(function(svc){
+      if(filter!=='all'&&filter!==svc) return;
+      var list=pool.filter(function(u){
+        return u.svc===svc && (showNon||u.ok);
+      });
+      if(!list.length) return;
+      list.sort(function(a,b){
+        return sortMode==='combat'?b.combat-a.combat:levelOf(b.name)-levelOf(a.name);
+      });
+      html+='<div class="grp"><div class="gl">'+groups[svc]+'</div>'
+        +list.map(rowHtml).join('')+'</div>';
+    });
+    if(!html) html='<div class="empty">该筛选下没有可显示的规格</div>';
+    $('#list').innerHTML=html;
+  }
+
+  function render(){
+    $('#cnt').textContent=total()+' / '+MAX;
+    Array.prototype.forEach.call(root.querySelectorAll('[data-f]'),function(b){
+      b.className='f'+(b.getAttribute('data-f')===filter?' on':'');
+    });
+    $('#sortBtn').textContent=sortMode==='combat'?'按可战 ↓':'按等级 ↓';
+    var tb=root.querySelector('.toolbar');
+    if(done){
+      tb.hidden=true; $('#filters').hidden=true; $('#recWrap').hidden=true;
+      $('#list').innerHTML='<div class="empty">已选 '+total()+' 个槽位 · 返回后逐个设置目标（示意）</div>';
+      $('#doneBtn').textContent='继续添加';
+      $('#foot').innerHTML='返回坞位列表后，点开每个兵种槽位设置<b>战场保有量目标</b>；目标默认为当前可战，需手动调高。';
+      return;
+    }
+    tb.hidden=false; $('#filters').hidden=false; $('#recWrap').hidden=false;
+    $('#doneBtn').textContent='完成';
+    $('#foot').innerHTML='只列出<b>拥有或可补员</b>的规格；同名不同等级是不同规格。添加后默认目标 = 当前可战，<b>不会立即消耗材料</b>，可回到槽位再调高。';
+    renderRecs(); renderList();
+  }
+
+  root.addEventListener('click',function(e){
+    var t=e.target; if(!t||!t.closest) return;
+    var f=t.closest('[data-f]');
+    if(f){ filter=f.getAttribute('data-f'); render(); return; }
+    if(t.closest('#sortBtn')){ sortMode=sortMode==='combat'?'level':'combat'; render(); return; }
+    if(t.closest('#doneBtn')){ done=!done; render(); return; }
+    var a=t.closest('[data-add]');
+    if(a){
+      var id=a.getAttribute('data-add');
+      if(added.indexOf(id)<0&&canAdd()){ added.push(id); render(); }
+      return;
+    }
+    if(t.closest('#showNon')) return;
+    if(t.closest('.back')){ done=true; render(); }
+  });
+
+  root.addEventListener('change',function(e){
+    if(e.target&&e.target.id==='showNon'){ showNon=e.target.checked; render(); }
+  });
+
+  render();
+})();
+</script>

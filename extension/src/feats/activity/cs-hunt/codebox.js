@@ -15,15 +15,20 @@
  *   `strToView(s)`→视图数组：**数字位=已知、任意标点/符号或 x/o 字母=未知占位（-1）**——不枚举掩码符，凡「非数字、
  *   非分隔符」皆视作未知位（真机队友手输的未知位符号五花八门：`?`/`*`/`-`/`×`/`□`/`x`/`o`…，穷举白名单必漏）；
  *   含真实单词字母（x/o 之外）即判噪声丢弃，避免把英文词误读成视图；
- *   `parseCodeSegments(text)`→以「空白/非数字汉字/emoji/成对句读标点」切段，产出两类片段：
- *   1) 完整视图：**前 {@link CODE_LEN} 位承载数字、超出部分须全为未知掩码**（真机队友常在 5 位密码后多打一个 `?`/`？` 占位，
- *      如 `0?????`=首位 0＋五个未知，须收下而非整条丢弃）；
- *   2) 局部数字串（1~4 位）：2 人队本端只见 4 明文 + 1 掩码，**队友往往只报他自己那一位**（截图实证只发一个 `1`），
+ *   `parseCodeSegments(text)`→以「空白/非数字汉字/emoji/成对句读标点」切段，产出三类片段：
+ *   1) 完整视图：**前 {@link CODE_LEN} 位承载数字、超出部分须全为未知掩码**（真机队友常在 5 位密码后
+ *      多打一个 `?`/`？` 占位，如 `0?????`=首位 0＋五个未知，须收下而非整条丢弃）；
+ *   2) 位值对：`1-3`/`1*3`/`1=3`/`1x3`（`位 + 任意非数字字符 + 值`，整段锚定）与紧凑 `13`
+ *      （两位皆数字），表示「第 1 位是 3」。位号 1..5（1 起始），值 0..9；全角/中文数字同归一。
+ *      **完整视图优先**：`1-3-5` 仍按视图解析；位号非法（`0-3`/`63`）回退旧数字串逻辑；
+ *      **仅 5 人队（本端 1 位明文 + 4 掩码）在合并时生效**，小队（本端明文 >1 位）回落旧局部数字串逻辑；
+ *   3) 局部数字串（1~4 位）：2 人队本端只见 4 明文 + 1 掩码，**队友往往只报他自己那一位**（截图实证只发一个 `1`），
  *      称为「局部数字串」，交 {@link alignPartial} 按本端未知位（或该队友此前报过的已知位）对位后使用。
  *      数字可被符号/掩码包裹（`-1`/`=1`/`1?`/`???8`），也可直接手打中文数字（`一`/`九`/`四三五零一`）。
  *   `alignPartial(digits, own)`→局部数字串按顺序填本端未知位（个数不符即弃，宁缺勿猜）；
  *   `mergePeerMsgs(entries, own)`→**跨发送者按消息时间全局合并**：同位置后说覆盖先说，单人报错修正与多人各自修正同一规则；
- *   裸数字优先对位到该队友上一份完整视图的已知位（5 人队每人只认自己那一位），无完整视图时退回本端未知位（2 人队）。
+ *   位值对直接按位落点并记为该发送者最近报过的已知位（后续裸数字修正落到该位）；
+ *   裸数字优先对位到该队友上一份完整视图/位值对的已知位（5 人队每人只认自己那一位），无已知位时退回本端未知位（2 人队）。
  *   `merge([[2,-1,..],[-1,1,..]])`→逐位取已知（本端已知位恒优先）。内部统一用 `-1` 表示未知。
  *   ASCII/全角/中文数字、前后空白、句读标点与符号包裹均由 {@link digitValue}/{@link CODE_SEP_RE} 归一，用户随手输入无需额外约定。
  */
@@ -163,17 +168,36 @@ export function strToView(s) {
 }
 
 /**
- * 把一条聊天文本切成有序片段列表：`{view}`=完整视图、`{digits}`=局部数字串。
+ * 位值对解析（整段锚定）：首尾为业务数字、中间要么为空（紧凑 `13`）要么全为非数字字符（`1-3`/`1*3`/`1--3`），
+ *   且位号在 1..{@link CODE_LEN}（1 起始）内才成立；位号/值非法回 null（调用方回落旧局部数字串逻辑）。
+ * @param {string} seg 非空单段
+ * @returns {{pos:number, val:number}|null} 位号（1 起始）与值
+ */
+function parseAssign(seg) {
+  var n = seg.length;
+  if (n < 2) return null;
+  var pos = digitValue(seg.charAt(0));
+  var val = digitValue(seg.charAt(n - 1));
+  if (pos < 1 || pos > CODE_LEN || val < 0) return null;
+  if (n === 2) return { pos: pos, val: val };
+  for (var i = 1; i < n - 1; i++) if (digitValue(seg.charAt(i)) >= 0) return null;
+  return { pos: pos, val: val };
+}
+
+/**
+ * 把一条聊天文本切成有序片段列表：`{view}`=完整视图、`{assign}`=位值对、`{digits}`=局部数字串。
  *   以 {@link CODE_SEP_RE}（空白/非数字汉字/emoji/成对句读标点）切分，段长按「≥ {@link CODE_LEN} 且前 CODE_LEN 位之外的多余位
- *   全为未知（-1）」收取完整视图（tail 截齐到 5，见下）；不足 5 位但**含数字**的段收为局部数字串（数字可被标点/掩码符号包裹，
+ *   全为未知（-1）」收取完整视图（tail 截齐到 5，见下）；不满足视图时按 {@link parseAssign} 收位值对（完整视图优先，
+ *   `1-3-5` 仍按视图解析）；其余不足 5 位但**含数字**的段收为局部数字串（数字可被标点/掩码符号包裹，
  *   如 `-1`/`=1`/`1?`/`???8`）；其余（含真实单词字母、纯掩码段、超长数字串）一律丢弃。
  *   **为何完整视图要求前 5 位对齐、尾部只容掩码**：每个数字的「位置」只有在完整的 5 格框架里才可对齐——不足 5 位的段无法
- *   定位，只能作为局部数字串交 {@link alignPartial} 按本端未知位对位；真机队友手输常在 5 位后再补一个未知占位
+ *   定位，只能作为位值对或局部数字串交 mergePeerMsgs 按位/按序使用；真机队友手输常在 5 位后再补一个未知占位
  *   （`0?????`＝首位 0＋五个 `?`），若仍要求恰为 5 会把这条唯一已知位也丢掉致汇总缺口退化穷举，故放宽为「多出的尾格必须全是掩码」。
  *   此约束同时防污染：纯数字长串（如 `123456`）尾部非掩码，依旧被拒。`95185`/`9----`/`xxxx5`/`???8?`/`□□□□5`/`0?????` 等价可切；
- *   含真实单词的段自然丢弃；数字 `1`/全角 `１`/中文 `一`/带标点 `9。`/带符号 `-1`/带空白 ` 9 ` 均切出局部数字串。
+ *   含真实单词的段自然丢弃；数字 `1`/全角 `１`/中文 `一`/带标点 `9。`/带符号 `-1`/带空白 ` 9 ` 均切出局部数字串；
+ *   `1-3`/`1*3`/`13`/`１３`/`一-三` 切出位值对（`pos`=1, `val`=3）。
  * @param {string} text 聊天原文
- * @returns {Array<{view?:Array<number>, digits?:number[]}>} 有序片段列表（可能为空）
+ * @returns {Array<{view?:Array<number>, assign?:{pos:number, val:number}, digits?:number[]}>} 有序片段列表（可能为空）
  */
 export function parseCodeSegments(text) {
   var s = String(text == null ? '' : text);
@@ -192,6 +216,11 @@ export function parseCodeSegments(text) {
         out.push({ view: v.slice(0, CODE_LEN) });
         continue;
       }
+    }
+    var assign = parseAssign(seg);
+    if (assign) {
+      out.push({ assign: assign });
+      continue;
     }
     var digits = extractDigits(seg);
     if (digits && digits.length < CODE_LEN) out.push({ digits: digits });
@@ -244,13 +273,28 @@ export function alignPartial(digits, own) {
 }
 
 /**
+ * 是否 5 人队本端视图（仅 1 位明文 + 4 掩码）。只有 5 人队每人只见自己那 1 位明文，
+ *   位值对简写才有意义；小队本端明文 >1 位时回落旧局部数字串逻辑。
+ * @param {Array<number>} own 本端视图
+ * @returns {boolean}
+ */
+function isFiveTeamView(own) {
+  if (!Array.isArray(own) || own.length !== CODE_LEN) return false;
+  var known = 0;
+  for (var i = 0; i < own.length; i++) if (Number(own[i]) >= 0) known++;
+  return known === 1;
+}
+
+/**
  * 队友聊天条目（**跨发送者、按消息时间升序**）→ 一份汇总视图：同位置「后说覆盖先说」。
  *   单人报错后二次修正与多人各自修正同一规则：后到的已知数字覆盖先到的；跨发送者对同一位置冲突时同样以后说为准。
  *   完整视图：按位取已知数字，并记住**该发送者本次的已知位顺序**（knownPos）；
- *   局部数字串：优先对位到该发送者上一份完整视图的已知位——5 人队每人只认自己那一位，裸数字修正才能落到正确位置；
- *   该发送者尚无完整视图（或位序个数不符）时，退回按本端未知位对位（2 人队队友只报一位的截图场景）。
+ *   位值对（`1-3`/`13` 等）：**仅 5 人队**直接按位落点并记为该发送者最近报过的已知位，后续裸数字修正落到该位；
+ *   非 5 人队回落旧局部数字串逻辑（`[pos, val]`）；
+ *   局部数字串：优先对位到该发送者上一份完整视图/位值对的已知位——5 人队每人只认自己那一位，裸数字修正才能落到正确位置；
+ *   该发送者尚无已知位（或位序个数不符）时，退回按本端未知位对位（2 人队队友只报一位的截图场景）。
  *   本端已知位不受队友数字影响（merged 时本端恒优先，这里也不写入）。
- * @param {Array<{uid?:string, segs:Array<{view?:Array<number>, digits?:number[]}>}>} entries 按时间升序的聊天条目
+ * @param {Array<{uid?:string, segs:Array<{view?:Array<number>, assign?:{pos:number, val:number}, digits?:number[]}>}>} entries 按时间升序的聊天条目
  * @param {Array<number>} own 本端视图
  * @returns {Array<number>|null} 汇总视图；无可对齐信息回 null
  */
@@ -261,6 +305,7 @@ export function mergePeerMsgs(entries, own) {
   for (var p = 0; p < len; p++) out.push(-1);
   var knownPos = new Map();
   var hasKnown = false;
+  var allowAssign = isFiveTeamView(own);
   for (var e = 0; e < entries.length; e++) {
     var entry = entries[e];
     if (!entry || !Array.isArray(entry.segs)) continue;
@@ -268,6 +313,21 @@ export function mergePeerMsgs(entries, own) {
     for (var s = 0; s < entry.segs.length; s++) {
       var seg = entry.segs[s];
       if (!seg) continue;
+      var digits = seg.digits;
+      if (seg.assign) {
+        var ap = Number(seg.assign.pos) - 1;
+        var av = Number(seg.assign.val);
+        if (allowAssign) {
+          if (!(ap >= 0 && ap < len) || !(av >= 0 && av <= 9)) continue;
+          knownPos.set(uid, [ap]);
+          if (Number(own[ap]) < 0) {
+            out[ap] = av;
+            hasKnown = true;
+          }
+          continue;
+        }
+        digits = [ap + 1, av];
+      }
       if (Array.isArray(seg.view)) {
         var pos = [];
         for (var k = 0; k < seg.view.length && k < len; k++) {
@@ -282,11 +342,12 @@ export function mergePeerMsgs(entries, own) {
         knownPos.set(uid, pos);
         continue;
       }
+      if (!Array.isArray(digits)) continue;
       var targets = knownPos.get(uid);
-      if (targets && targets.length && targets.length === seg.digits.length) {
+      if (targets && targets.length && targets.length === digits.length) {
         // 该队友此前报过完整视图：裸数字按他自己报过的已知位顺序对位（5 人队每人只认自己那一位）
         for (var t = 0; t < targets.length; t++) {
-          var tv = Number(seg.digits[t]);
+          var tv = Number(digits[t]);
           if (tv < 0 || targets[t] >= len || Number(own[targets[t]]) >= 0) continue;
           out[targets[t]] = tv; // 本端已知位恒优先，不写入
           hasKnown = true;
@@ -294,7 +355,7 @@ export function mergePeerMsgs(entries, own) {
         continue;
       }
       // 无完整视图可参照：退回按本端未知位对位（2 人队队友只报一位的场景）；个数不符即弃
-      var filled = alignPartial(seg.digits, own);
+      var filled = alignPartial(digits, own);
       if (!filled) continue;
       for (var u = 0; u < filled.length && u < len; u++) {
         var fv = Number(filled[u]);

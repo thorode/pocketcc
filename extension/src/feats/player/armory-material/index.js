@@ -40,12 +40,7 @@ import { l10n } from '../../../core/game-api.js';
 
 import { CMD_PRODUCE, CMD_PRODUCE_GET, CMD_COMPOSE } from './constants.js';
 import { armoryNative } from './api.js';
-import {
-  buildMaterialOptions,
-  pickFromSelected,
-  planCompose,
-  resolveSelection,
-} from './model.js';
+import { buildMaterialOptions, pickFromSelected, planCompose, resolveSelection } from './model.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ARMORY-MATERIAL） */
 const log = createLog('ARMORY-MATERIAL');

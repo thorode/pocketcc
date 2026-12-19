@@ -5,8 +5,8 @@
  * QUICK_ATTACK_TARGETS）在场时，屏幕右侧浮出快捷按钮条——
  *   - 布局由 3×3 槽位（touchBarSlots，面板「按钮布局」可拖拽排布）决定：只渲染槽位里有数字的格子，
  *     全空的行/列不占空间（尺寸随内容自适应，所见即所得地变大变小）；
- *   - 单击 = 以对应预设编队发一波（等价按一下数字键）；
- *   - 长按 HOLD_MS（0.4s，按钮底部进度条走完）= 连发三波（先派预设编队、再补两波最小出征；
+ *   - 单击 = 以对应战斗预设发一波（等价按一下数字键）；
+ *   - 长按 HOLD_MS（0.4s，按钮底部进度条走完）= 连发三波（先派战斗预设、再补两波最小出征；
  *     触屏没有 Shift，长按是最自然的「加重」手势）；
  *   - 顶部把手拖动可挪位置，位置按 UID 命名空间落盘（与浮动图标位置同范式，换视口时夹回可见范围）；
  *   - 右下角斜纹手柄拖动可缩放按钮尺寸（聊天/地图浮窗同款 resize 交互），尺寸同样按账号落盘。
@@ -552,7 +552,7 @@ export function createTouchBar(opts) {
         const v = slots[layout.rows[r] * GRID_COLS + layout.cols[c]];
         cells += v
           ? `<button class="qb-btn" type="button" data-n="${v}" ` +
-            `aria-label="预设 ${v}：单击发一波兵，长按三连">${v}<span class="qb-hold"></span></button>`
+            `aria-label="战斗${v}：单击发一波兵，长按三连">${v}<span class="qb-hold"></span></button>`
           : '<span class="qb-hole" aria-hidden="true"></span>';
       }
     }

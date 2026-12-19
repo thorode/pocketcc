@@ -39,9 +39,9 @@
  *   真人未必逐笔照做，故降为 SOFT（只报不 fail），避免以「真人没修满」冒充 HARD 违例；
  *   反向「发了不该发的队列」跨版本恒成立，保留 HARD。
  *
- * 协议字典来源：CMD_/PUSH_ 协议号 B6 起就近收编 feat 的 constants.js（纯常量模块），
+ * 协议字典来源：CMD_/PUSH_ 协议号 B6 起就近收编维修引擎的 core/repair/constants.js（纯常量模块），
  *   此处直接 import 共用同一份（cs-hunt 同款，判据不另起炉灶）；调参（ORDER_TYPE_HEAL/
- *   INTER_SEND_MS/IDLE_TICK_MS）仍留在 index.js（浏览器模块不可 import），从源码文本抽、抽不到即抛。
+ *   INTER_SEND_MS/IDLE_TICK_MS）留在 core/repair/index.js（浏览器模块不可 import），从源码文本抽、抽不到即抛。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,11 +49,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanNDJSON } from '../replay/reader.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const FEAT = path.join(ROOT, 'extension/src/feats/player/quick-repair/index.js');
+const FEAT = path.join(ROOT, 'extension/src/core/repair/index.js');
 const SRC = fs.readFileSync(FEAT, 'utf8');
-// 协议字典：与 feat 共用同一份 constants.js（B6 就近收编，纯常量模块可直 import；cs-hunt 同款）
+// 协议字典：与维修引擎共用同一份 constants.js（纯常量模块可直 import；cs-hunt 同款）
 const C = await import(
-  pathToFileURL(path.join(ROOT, 'extension/src/feats/player/quick-repair/constants.js')).href
+  pathToFileURL(path.join(ROOT, 'extension/src/core/repair/constants.js')).href
 );
 
 /**

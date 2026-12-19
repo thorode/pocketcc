@@ -74,7 +74,7 @@ function farmFamilySummary(families, options) {
 /**
  * 下田规则字段（type:'farmrules'，自动下田）内层 HTML：标题行（含右上＋）+ 若干「队伍行」。
  * **一行 = 一支队伍去匹配资源**，行内固定五段（左→右，单行连排）：
- *   预设编队▾(战斗1~8/采集9~16，定宽下拉、整表互斥) + 资源类型▾多选 + 资源种类▾多选 + 技能勾选 + × 删除（右对齐）。
+ *   战斗/采集预设▾(战斗1~8/采集9~16，定宽下拉、整表互斥) + 资源类型▾多选 + 资源种类▾多选 + 技能勾选 + × 删除（右对齐）。
  * 五段能挤进一行靠**摘要单字缩略语 + 「-」分隔**（金-油-田-雷 / 遗-机-普，见 farmKindSummary / farmFamilySummary）：
  * 展开后的选项列表仍写全名（战斗5、金矿、遗迹(6级)…），摘要只承担“认得出”的职责。
  * 宽度口径：预设与种类下拉按视口比例定宽（clamp）、两个多选等分余宽（宽度不随摘要长短伸缩），整行填满不露空；
@@ -87,7 +87,7 @@ function farmFamilySummary(families, options) {
  * 浮层用 Popover API（`popover` 属性）挂上去——面板/卡片/内容区都有 overflow 裁切，面板自身还带 backdrop-filter
  * （会给 fixed 子元素建 containing block），只有 top layer 能同时躲过这两层裁切；老 Chrome 不支持时自动退回
  * 流内撑开成一行（见本 module mount 的降级分支与 panel-css 的 .pc-frkinds.pc-open 撑开规则）。
- * 预设编队在整表内互斥：其它行已选用的值渲染成 disabled（本行自身仍可选），与 feat 侧 normalizeRules 的
+ * 战斗/采集预设在整表内互斥：其它行已选用的值渲染成 disabled（本行自身仍可选），与 feat 侧 normalizeRules 的
  * 全局唯一口径对齐。雷神没有 6 级田，故**本行勾选的家族全都开不出遗迹**（只剩雷神）时遗迹选项置 disabled。
  * 行存在即生效；preset 改动与行增删整块重绘（disabled 要随之联动），family/kind 勾选只就地刷摘要
  *（两者都不影响其它行，重绘反而会把展开中的浮层关掉）。「技能」位（r.skill）= 派兵前给该编队英雄
@@ -165,7 +165,7 @@ function farmRulesInnerHTML(list, fd) {
         `<div class="pc-frrow" data-idx="${i}">` +
         `<div class="pc-frbox">` +
         `<div class="pc-frline">` +
-        `<select class="pc-frsel" data-part="preset" title="预设编队（战斗1~8 / 采集9~16；整表内不可重复）">${optsHTML(
+        `<select class="pc-frsel" data-part="preset" title="战斗/采集预设（战斗1~8 / 采集9~16；整表内不可重复）">${optsHTML(
           fd.presetOptions,
           preset,
           usedPresets,
@@ -186,7 +186,7 @@ function farmRulesInnerHTML(list, fd) {
           farmKindSummary(kinds),
           i,
         ) +
-        `<label class="pc-frskill" title="派兵前自动装配采集技能：以组1 为模板复制进组2 并按资源族补采集书，派完即卸归还（书在编队间轮转）">` +
+        `<label class="pc-frskill" title="派兵前自动装配采集技能：以组1 为模板复制进组2 并按资源族补采集书，派完即卸归还（书在预设间轮转）">` +
         `<input type="checkbox" class="pc-frskillin" data-part="skill"${skill ? ' checked' : ''}>` +
         `<span class="pc-frskfull">技能</span><span class="pc-frskabbr">技</span></label>` +
         `<button class="pc-frdel" type="button" title="删除这支队伍" aria-label="删除这支队伍">×</button>` +
@@ -317,7 +317,7 @@ export const farmrulesType = {
         bus.emit(EVT.FARM_SKILL_RESTORE);
       },
     },
-    // 预设编队单选：改动要整块重绘同步其它行的 disabled（重绘会把展开中的多选列表收起）
+    // 战斗/采集预设单选：改动要整块重绘同步其它行的 disabled（重绘会把展开中的多选列表收起）
     {
       on: 'change',
       sel: '.pc-frsel',

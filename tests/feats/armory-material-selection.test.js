@@ -27,9 +27,10 @@ test('buildMaterialOptions：按 id 升序、去重、跳过非法行；label �
 
 test('buildMaterialOptions：无 labelOf / 解析空 → 「材料 <id>」兜底', () => {
   assert.deepEqual(buildMaterialOptions([{ id: 7 }]), [{ value: 7, label: '材料 7' }]);
-  assert.deepEqual(buildMaterialOptions([{ id: 8, name: 'k' }], () => ''), [
-    { value: 8, label: '材料 8' },
-  ]);
+  assert.deepEqual(
+    buildMaterialOptions([{ id: 8, name: 'k' }], () => ''),
+    [{ value: 8, label: '材料 8' }],
+  );
   assert.deepEqual(buildMaterialOptions(null), []);
 });
 
@@ -52,13 +53,25 @@ test('resolveSelection：勾了但全部不可生产 → []（不静默放大成
 });
 
 test('pickFromSelected：空集/全非法 → null（无候选可产）', () => {
-  assert.equal(pickFromSelected([], [], () => 0, 10), null);
-  assert.equal(pickFromSelected([0, -1], [], () => 0, 10), null);
-  assert.equal(pickFromSelected(null, [], () => 0, 10), null);
+  assert.equal(
+    pickFromSelected([], [], () => 0, 10),
+    null,
+  );
+  assert.equal(
+    pickFromSelected([0, -1], [], () => 0, 10),
+    null,
+  );
+  assert.equal(
+    pickFromSelected(null, [], () => 0, 10),
+    null,
+  );
 });
 
 test('pickFromSelected：单选恒取该料', () => {
-  assert.equal(pickFromSelected([20], [], () => 999, 10), 20);
+  assert.equal(
+    pickFromSelected([20], [], () => 999, 10),
+    20,
+  );
 });
 
 test('pickFromSelected：多选取持有最少者（自动均衡）', () => {

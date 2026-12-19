@@ -11,26 +11,24 @@ import {
   classifyUnit,
   isThorTier,
   unitClassKey,
-} from '../../extension/src/feats/player/quick-repair/model/classify.js';
+} from '../../extension/src/core/repair/model/classify.js';
 import {
   estimateGold,
   estimateAvaGold,
   speedItemNum,
   parseRepairCost,
   sumCosts,
-} from '../../extension/src/feats/player/quick-repair/model/cost.js';
-import {
   parseQuota,
   freeLeftFor,
   allFreeCovered,
   RAPID_REPAIR_SOURCE,
-} from '../../extension/src/feats/player/quick-repair/model/quota.js';
+} from '../../extension/src/core/repair-math.js';
 import {
   pickAvaMode,
   csbDeadlineSec,
   csbOpen,
   csbClosingSoon,
-} from '../../extension/src/feats/player/quick-repair/model/gates.js';
+} from '../../extension/src/core/repair/model/gates.js';
 
 const army = (type, thorGroup, glorious) => ({
   Data: { type, thor_group: thorGroup, glorious_science_group: glorious },

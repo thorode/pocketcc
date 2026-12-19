@@ -302,7 +302,7 @@ export async function ensureSkin(skinId, opts) {
 /**
  * 本波兵数探针（切换是否真的生效的**主证据**）：满编预设走一遍实时重算，取 armyNum 合计。
  * 纯内存调用官方重算器（battlePreset.recalc 只改写自建副本，不写存档、不发包、不触游戏数据）。
- * @param {number} presetIndex 预设队伍号（1 起，同 attackFlow 的 step.index）
+ * @param {number} presetIndex 战斗预设号（1 起，同 attackFlow 的 step.index）
  * @param {object} [opts] {Battle?:Function, gameData?:object}
  * @returns {number|null} 兵数合计；重算链抛错/不可得返回 null（调用方按「无从判定」降级）
  */

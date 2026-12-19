@@ -5,10 +5,10 @@
  *   顺序可调的防御策略，按序尝试、首个「闸门过且执行成功」即停，否则顺延下一条：
  *     · 策略 1 自动开盾（910）：背包取最短时长盾档、恒 isPurchase:0；可选战力闸门（我战力≥敌则跳过开盾但顺延），
  *       敌战力取不到按「无限高·最悲观」照常开盾；拒因 war_fever_003/kingdom_077 以 910 status=3 为最终裁决。
- *     · 策略 2 绕后攻击：迁城到敌主城 8 单位内最近合法可落点（911），迁城落地确认后以预设部队 902 打敌主城。
+ *     · 策略 2 绕后攻击：迁城到敌主城 8 单位内最近合法可落点（911），迁城落地确认后以战斗预设 902 打敌主城。
  *       不做行军加速——贴近即压缩行军；8 单位内无落点则放弃顺延。
  *     · 策略 3 迁城逃避：以我方主城为锚、背向敌取离敌更远的合法落点（911）迁走；本地 ±20 带内无落点则按 3×3 大扇区轮换到远处重试（离敌最远扇区优先，≤5 轮，借鉴竞品B）；迁成后镜头跟随到新落地点。
- *     · 策略 4 原地反击：不迁城，直接以预设部队 902 从当前主城攻打敌主城（需有空闲队列；不要求全部部队回城，
+ *     · 策略 4 原地反击：不迁城，直接以战斗预设 902 从当前主城攻打敌主城（需有空闲队列；不要求全部部队回城，
  *       但预设必须满编——英雄/机甲/军阵还在途（含返程）时 adjust 会剔成纯兵残阵，宁可不反击也不送死）。
  *
  * 坐标/战力来源（报文实证）：敌主城坐标与战力一次 630 PLAYER_INFO 按 uid 直查（应答顶层 x/y=主城、power/level），
@@ -43,6 +43,7 @@ import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { defense } from '../../../core/defense.js';
 import { worldState } from '../../../core/world/state.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 import {
   CMD_PUSH_ATTACK_ARMIES,
@@ -55,9 +56,6 @@ import {
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=AUTO_DEFENSE） */
 const log = createLog('AUTO_DEFENSE');
-
-/** @type {number} 预设部队号上限（与快捷战斗/奉旨出征 1..8 对齐） */
-const PRESET_MAX = 8;
 
 /** @type {{attackPlayer:number, tm:number, master:number, ava:number, teamLegend:number}} marchType 兜底数值表（同 imperial-decree，跨服漂移换算用） */
 const MARCH_FALLBACK = { attackPlayer: 13, tm: 150, master: 170, ava: 110, teamLegend: 181 };
@@ -378,7 +376,7 @@ function attackFailText(ret) {
  *   （哪怕距到家 1s），英雄/机甲/军阵仍被剔除，live 静默退化成纯兵残阵——反击宁可不发也不送死
  *   （天梯录制实证：残阵 144 兵全灭、敌 371 兵零损）。绕后攻击同闸。
  *   逐 pos 只比「在不在 + 数量」不比 armyId：机甲条目的 armyId 会被游戏按当前 armyType 换算，两条路径可能不同值。
- * @param {number} presetIdx 预设部队号 1..8
+ * @param {number} presetIdx 战斗预设号 1..8
  * @param {object} live adjust().build() 后的 MarchData
  * @returns {string|null} 偏差描述；null=满编可发
  */
@@ -640,7 +638,7 @@ async function strategyRelocate(snap) {
 }
 
 /**
- * 策略 4：原地反击（不迁城，直接以预设部队 902 从当前主城攻打敌主城）。
+ * 策略 4：原地反击（不迁城，直接以战斗预设 902 从当前主城攻打敌主城）。
  * 闸门：有空闲队列 + 敌坐标已知 + 预设非空——**不要求全部部队回城**。
  * 与绕后/迁城逃避的区别：那两条发 911 迁城，在外部队会随城迁移丢回旧址或被服务器拒，故必须清场；
  * 原地反击只发 902 不动城，无此约束。且它是被动挨打(10167)时的应急反打，若死等在外部队全部回城，
@@ -900,9 +898,8 @@ function run(ctx) {
 const STRATEGY_OPTIONS = ALL_SIDS.map(function (id) {
   return { value: id, label: STRATEGY_LABEL[id] };
 });
-/** 绕后攻击 / 原地反击 预设部队下拉（1..8） */
-const PRESET_OPTIONS = [];
-for (var pi = 1; pi <= PRESET_MAX; pi++) PRESET_OPTIONS.push({ value: pi, label: '预设 ' + pi });
+/** 绕后攻击 / 原地反击 战斗预设下拉（1..8） */
+const PRESET_OPTIONS = battlePresetOptions();
 /** sortlist 行标签解析：id → [{id,name}] */
 function strategyResolve(id) {
   var n = Number(id);
@@ -970,9 +967,9 @@ reactor.register({
     {
       key: 'preset',
       type: 'select',
-      label: '攻击部队预设',
+      label: '攻击战斗预设',
       options: PRESET_OPTIONS,
-      hint: '绕后攻击 / 原地反击 使用的预设部队号',
+      hint: '绕后攻击 / 原地反击 使用的战斗预设',
     },
   ],
   // 面板值经 toModuleCfg 透传给 configure（漏传则运行时恒空）

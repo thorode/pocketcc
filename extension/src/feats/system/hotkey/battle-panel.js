@@ -3,7 +3,7 @@
  *
  * 出征编队面板（BattlePanel，动态加载的 ea_prefab/battle/BattlePanelNew，挂在 NBattleMain.ui 下）在场时，
  * 用键盘快捷键点击面板上的原生按钮（等价用户点击，不改写游戏数据）：
- *   [1]-[8]  点击 presetList 的第 1~8 个预设队伍按钮；
+ *   [1]-[8]  点击 presetList 的第 1~8 个战斗预设按钮；
  *   [G]      点击 BattlePanel.button 出征按钮。
  * 面板节点路径（相对场景根，基地城市与大世界同构）：
  *   UICanvas/PopLayer/NBattleMain/ui/BattlePanel[/Bottom/New Layout/presetList/<i>] [/button]
@@ -223,7 +223,7 @@ bind({
   keys: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'KeyG'],
   match: match,
   display: '1-8/G',
-  label: '战斗面板 预设/出征',
+  label: '战斗面板 战斗预设/出征',
   where: '基地/大世界',
   scenes: ['NWorldMap', 'Home'],
   handler: handler,

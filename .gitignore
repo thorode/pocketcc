@@ -30,7 +30,7 @@ nul
 .update-hmac-key
 
 # 逆向素材（游戏包再生品、竞对快照、分析台账）：只作本地分析用，整体不入库
-references/
+/references/
 .tools/
 # 编辑器本地配置（个人偏好，不外推给克隆者）
 .vscode/
@@ -44,3 +44,5 @@ references/
 /.idea/pocketcc.iml
 /.idea/prettier.xml
 /.idea/vcs.xml
+# macOS Finder 元数据文件
+.DS_Store

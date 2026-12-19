@@ -85,7 +85,7 @@
 
 ### 安卓手机端
 
-1. [下载 APK](https://pocketcc.oss-cn-beijing.aliyuncs.com/mobile/android/snapshot/pocketcc-1.0.1-dd6edf61.apk.bin)，把后缀改成 `.apk`（OSS 不允许直接分发 `.apk`，内容就是安装包）；
+1. [下载 APK](https://pocketcc.oss-cn-beijing.aliyuncs.com/mobile/android/snapshot/pocketcc-1.0.1-f718aa9f.apk.bin)，把后缀改成 `.apk`（OSS 不允许直接分发 `.apk`，内容就是安装包）；
 2. 安装时按系统提示允许当前来源「安装未知应用」；
 3. 打开应用登录游戏，主城就绪后右下角出现浮动图标。
 

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>城市技能 · 紧凑排版预览</title>
+<style>
+  :root{
+    --mut:#9fb4cc; --ln:rgba(255,255,255,.14); --ln2:rgba(255,255,255,.06);
+    --acc:#9ecbff; --ok:#4aa3ff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{min-height:100vh;font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif);
+    font-size:13px;line-height:1.55;color:#e8eef7;
+    background:radial-gradient(120% 80% at 20% 0%,#1b2534 0%,#0d1117 60%) fixed;}
+  .wrap{max-width:760px;margin:0 auto;padding:18px 14px 40px}
+
+  /* ── 工具栏 ── */
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:0 0 14px}
+  .grp{display:flex;align-items:center;gap:8px}
+  .glab{font-size:11px;color:var(--mut)}
+  .seg{display:inline-flex;border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.03)}
+  .seg button{appearance:none;border:0;background:transparent;color:#c9d6e6;font:inherit;font-size:12px;
+    padding:6px 11px;cursor:pointer;white-space:nowrap;border-right:1px solid rgba(255,255,255,.10)}
+  .seg button:last-child{border-right:0}
+  .seg button:hover{background:rgba(255,255,255,.07)}
+  .seg button.on{background:rgba(70,140,255,.24);color:#dbeaff;font-weight:600}
+
+  /* ── 舞台：模拟游戏内面板 ── */
+  .stage{display:flex;justify-content:center;padding:22px 0 8px;
+    background:
+      linear-gradient(180deg,rgba(40,60,86,.35),rgba(10,14,20,.2)) padding-box,
+      repeating-linear-gradient(0deg,transparent 0 39px,rgba(255,255,255,.03) 39px 40px);
+    border:1px dashed rgba(255,255,255,.10);border-radius:12px}
+  .panel{width:374px;max-width:calc(100vw - 28px);
+    background:linear-gradient(180deg,rgba(30,39,54,.98),rgba(17,22,31,.98));
+    border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:10px;
+    box-shadow:0 14px 40px rgba(0,0,0,.45)}
+  .phead{font-size:12px;font-weight:600;color:#cfe8ff;margin:0 0 8px;opacity:.9}
+
+  /* 功能卡（真实 .pc-sec 外观） */
+  .card{border:1px solid rgba(255,255,255,.12);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.015)}
+  .chead{display:flex;align-items:center;gap:8px;padding:8px 10px;background:rgba(255,255,255,.04)}
+  .chev{font-size:10px;opacity:.65}
+  .clab{flex:1;min-width:0;font-weight:600}
+  .cbody{padding:4px 12px 10px}
+  .cbody.tight{padding:3px 10px 7px}
+  input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--ok);flex:0 0 auto;cursor:pointer}
+
+  /* ── “当前”形态（还原现网） ── */
+  .cur .fsec{margin:10px 0 2px;padding-top:8px;border-top:1px dashed rgba(255,255,255,.14);
+    font-size:11px;font-weight:600;color:#cfe8ff;letter-spacing:.5px}
+  .cur .fsec:first-child{margin-top:2px;padding-top:0;border-top:0}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0}
+  .row > .rlab{flex:1;min-width:0}
+
+  /* ── 通用控件：UID 胶囊 ── */
+  .chip{flex:0 0 150px;width:150px;height:24px;display:inline-flex;align-items:center;gap:4px;
+    padding:0 7px;border-radius:6px;border:1px solid rgba(255,255,255,.32);background:rgba(255,255,255,.05);
+    color:var(--acc);font:inherit;font-size:12px;text-align:left;white-space:nowrap;overflow:hidden;cursor:pointer}
+  .chip .edit{opacity:.85;font-size:10px;flex:0 0 auto}
+  .chip .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .chip:hover{border-color:rgba(120,180,255,.55);background:rgba(120,180,255,.10)}
+  .chip .inp{flex:1;min-width:0;width:100%;background:transparent;border:0;outline:0;color:#e8eef7;font:inherit;
+    font-variant-numeric:tabular-nums;padding:0}
+
+  /* ── 方案 A：单列紧排 ── */
+  .crow{display:flex;align-items:center;gap:8px;min-height:31px;padding:0 2px}
+  .crow + .crow{box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+  .crow .lab{display:flex;align-items:baseline;gap:6px;flex:1 1 auto;min-width:0}
+  .crow .lab b{font-weight:600;font-size:12.5px;white-space:nowrap}
+  .crow .lab i{font-style:normal;font-size:10.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .crow .chip{flex:1 1 auto;min-width:92px;max-width:150px;width:auto}
+  .crow .grow{flex:1 1 auto;min-width:0}
+  .crow .spacer{flex:1 1 auto;min-width:0}
+
+  /* ── 方案 B：两组紧排（保留送礼/自身语义） ── */
+  .gcap{font-size:10.5px;color:var(--mut);letter-spacing:.4px;padding:6px 2px 1px;
+    border-top:1px dashed rgba(255,255,255,.10);margin-top:2px}
+  .gcap:first-child{border-top:0;margin-top:0;padding-top:2px}
+
+  /* ── 读数 / 说明 ── */
+  .stat{margin:10px 0 0;text-align:center;font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+  .stat b{color:#dbeaff;font-weight:600}
+  .stat .save{color:#8fe3a8}
+  .notes{margin:22px 0 0;display:grid;gap:8px}
+  .notes h3{margin:0;font-size:12px;color:#cfe8ff;letter-spacing:.3px}
+  .notes ul{margin:0;padding-left:18px;color:#b9c8d9;font-size:12px}
+  .notes li{margin:3px 0}
+  .notes code{background:rgba(255,255,255,.07);border-radius:4px;padding:0 4px;font-size:11px}
+  .notes .impl{margin-top:2px;padding:10px 12px;border:1px solid rgba(94,179,232,.28);border-radius:8px;
+    background:rgba(94,179,232,.06);font-size:12px;color:#b9c8d9}
+  .notes .impl b{color:#cfe8ff;font-weight:600}
+  .hint320{display:none;margin:8px 0 0;text-align:center;font-size:10.5px;color:#e3c07a}
+  .hint320.on{display:block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="toolbar">
+    <div class="grp">
+      <span class="glab">方案</span>
+      <div class="seg" id="vseg">
+        <button data-v="cur">当前</button>
+        <button data-v="a" class="on">A · 单列紧排（推荐）</button>
+        <button data-v="b">B · 两组紧排</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="glab">视口</span>
+      <div class="seg" id="wseg">
+        <button data-w="320">320</button>
+        <button data-w="360" class="on">360</button>
+        <button data-w="390">390</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="panel" id="panel">
+      <div class="phead">口袋控制中心 · 玩家设置</div>
+      <div class="card">
+        <div class="chead">
+          <span class="chev">▶</span>
+          <span class="clab">城市技能</span>
+          <input type="checkbox" checked aria-label="启用城市技能">
+        </div>
+        <div id="body"></div>
+      </div>
+    </div>
+  </div>
+  <div class="stat" id="stat"></div>
+  <div class="hint320" id="hint320">320 视口下面板 304px、卡内容约 250px：本方案 UID 胶囊会自动收缩到 92px 保底，不换行、不横向溢出。</div>
+
+  <div class="notes">
+    <h3>为什么现在稀疏</h3>
+    <ul>
+      <li>4 个技能各占一个分组标题：标题自带 <code>10px 上边距 + 8px 内边距 + 虚线分隔</code>，仅标题就吃掉约 140px。</li>
+      <li>每行字段又带 <code>7px 上下外边距</code>，分组与行之间还有标签行（「赠送玩家」「冷却到点自动释放」）独占一行。</li>
+      <li>结果：4 项内容纵向铺满约 264px，实际只有 4 个开关 + 2 个 UID。</li>
+    </ul>
+    <h3>方案 A（推荐）：单列紧排</h3>
+    <ul>
+      <li>去掉分组小标题，技能名直接当行标签：<b>玫花幽香 赠送给 [玩家] [✓]</b>、<b>贪婪之触 冷却到点自动释放 [ ]</b>。</li>
+      <li>行高固定 31px，行间只用 1px 细分隔线；无分组标题、无标签独占行。</li>
+      <li>信息不丢：赠送对象用弱化小字「赠送给」承接，自身技能用弱化小字「冷却到点自动释放」承接。</li>
+    </ul>
+    <h3>方案 B：两组紧排</h3>
+    <ul>
+      <li>保留「赠送给好友 / 自身释放」两段语义，但段标题压成 10.5px 小字，行同样压成 31px。</li>
+      <li>比 A 多约 46px 高度，换来更强的分组心智；适合以后技能变多的情况。</li>
+    </ul>
+    <div class="impl">
+      <b>确认后的落点（改动很小）</b>
+      <ul>
+        <li><code>feats/player/city-skill/index.js</code>：4 个字段去掉 <code>section</code>，<code>label</code> 改为技能名，新增 <code>hint: '赠送给' / '冷却到点自动释放'</code>（A），或保留两个 section 小标题（B）。</li>
+        <li><code>field-types/uid.js</code> / <code>checkbox.js</code>：支持可选的 <code>fd.hint</code> 弱化小字；uid 类型仅城市技能在用，不波及其它面板。</li>
+        <li><code>panel-css.js</code>：新增 <code>.pc-flab / .pc-fhint</code> 与紧凑行样式；UID 胶囊在紧凑行内改弹性宽度（92–150px）。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var panel = document.getElementById('panel');
+  var body = document.getElementById('body');
+  var stat = document.getElementById('stat');
+  var hint320 = document.getElementById('hint320');
+  var hash = (location.hash || '').replace('#', '').split(',');
+  var variant = ['cur', 'a', 'b'].indexOf(hash[0]) >= 0 ? hash[0] : 'a';
+  var vw = [320, 360, 390].indexOf(Number(hash[1])) >= 0 ? Number(hash[1]) : 360;
+  var curBodyH = 0;
+
+  function rowHTML(o){
+    var html = '<div class="crow">';
+    html += '<span class="lab"><b>' + o.name + '</b>' + (o.hint ? '<i>' + o.hint + '</i>' : '') + '</span>';
+    if (o.uid){
+      html += '<button type="button" class="chip" aria-label="编辑赠送对象 UID"><span class="edit">✎</span><span class="nm">' + o.uid + '</span></button>';
+    } else {
+      html += '<span class="spacer"></span>';
+    }
+    html += '<input type="checkbox"' + (o.on ? ' checked' : '') + ' aria-label="' + o.name + ' 开关">';
+    html += '</div>';
+    return html;
+  }
+
+  var SKILLS = [
+    { name: '玫花幽香', hint: '赠送给', uid: '书院 晚风', on: true },
+    { name: '芳心萌动', hint: '赠送给', uid: '书院 晚风', on: true },
+    { name: '贪婪之触', hint: '冷却到点自动释放', on: false },
+    { name: '浴火重生', hint: '冷却到点自动释放', on: false }
+  ];
+
+  function currentHTML(){
+    var out = '<div class="cbody cur">';
+    var secs = ['玫花幽香', '芳心萌动'];
+    secs.forEach(function(name){
+      out += '<div class="fsec">' + name + '</div>' +
+        '<div class="row"><span class="rlab">赠送玩家</span>' +
+        '<button type="button" class="chip" aria-label="编辑赠送对象 UID"><span class="edit">✎</span><span class="nm">书院 晚风</span></button>' +
+        '<input type="checkbox" checked aria-label="' + name + ' 开关"></div>';
+    });
+    ['贪婪之触', '浴火重生'].forEach(function(name){
+      out += '<div class="fsec">' + name + '</div>' +
+        '<label class="row" style="justify-content:space-between"><span class="rlab">冷却到点自动释放</span>' +
+        '<input type="checkbox" aria-label="' + name + ' 开关"></label>';
+    });
+    out += '</div>';
+    return out;
+  }
+
+  function variantAHTML(){
+    var out = '<div class="cbody tight">';
+    out += SKILLS.map(rowHTML).join('');
+    out += '</div>';
+    return out;
+  }
+
+  function variantBHTML(){
+    var out = '<div class="cbody tight">';
+    out += '<div class="gcap">赠送给好友</div>';
+    out += SKILLS.slice(0, 2).map(function(s){
+      return rowHTML({ name: s.name, uid: s.uid, on: s.on });
+    }).join('');
+    out += '<div class="gcap">自身释放 · 冷却到点自动</div>';
+    out += SKILLS.slice(2).map(function(s){
+      return rowHTML({ name: s.name, on: s.on });
+    }).join('');
+    out += '</div>';
+    return out;
+  }
+
+  function render(){
+    if (!curBodyH && variant !== 'cur') {
+      body.innerHTML = currentHTML();
+      curBodyH = body.getBoundingClientRect().height;
+    }
+    body.innerHTML = variant === 'cur' ? currentHTML() : variant === 'a' ? variantAHTML() : variantBHTML();
+    document.querySelectorAll('#vseg button').forEach(function(x){ x.classList.toggle('on', x.dataset.v === variant); });
+    document.querySelectorAll('#wseg button').forEach(function(x){ x.classList.toggle('on', Number(x.dataset.w) === vw); });
+    panel.style.width = (vw - 16) + 'px';
+    hint320.classList.toggle('on', vw === 320);
+    var h = body.getBoundingClientRect().height;
+    if (variant === 'cur') curBodyH = h;
+    var pct = curBodyH ? Math.round((1 - h / curBodyH) * 100) : 0;
+    stat.innerHTML = '卡内容高度 <b>' + Math.round(h) + 'px</b>' +
+      (variant === 'cur' ? '（现状基线）' : '（现状约 ' + Math.round(curBodyH) + 'px，<span class="save">-' + pct + '%</span>）');
+  }
+
+  document.getElementById('vseg').addEventListener('click', function(e){
+    var b = e.target.closest('button'); if (!b) return;
+    variant = b.dataset.v;
+    this.querySelectorAll('button').forEach(function(x){ x.classList.toggle('on', x === b); });
+    render();
+  });
+  document.getElementById('wseg').addEventListener('click', function(e){
+    var b = e.target.closest('button'); if (!b) return;
+    vw = Number(b.dataset.w);
+    this.querySelectorAll('button').forEach(function(x){ x.classList.toggle('on', x === b); });
+    render();
+  });
+
+  // 胶囊点击 → 行内输入态（模拟真实 uid 字段），失焦还原
+  body.addEventListener('click', function(e){
+    var chip = e.target.closest('.chip');
+    if (!chip || chip.querySelector('.inp')) return;
+    var nm = chip.querySelector('.nm');
+    var old = nm.textContent;
+    chip.innerHTML = '<span class="edit">✎</span><input class="inp" inputmode="numeric" value="">';
+    var inp = chip.querySelector('.inp');
+    inp.focus();
+    inp.addEventListener('blur', function(){
+      chip.innerHTML = '<span class="edit">✎</span><span class="nm">' + (inp.value.trim() || old) + '</span>';
+    });
+    inp.addEventListener('keydown', function(ev){ if (ev.key === 'Enter') inp.blur(); });
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

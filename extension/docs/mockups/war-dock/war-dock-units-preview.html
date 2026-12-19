@@ -1,0 +1,172 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>战备坞 · 军阵信息卡（方案A 最终）</title>
+<style>
+  html, body { margin: 0; background: #0b141d; color: #e8eef7; }
+  body { font: 13px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; padding: 18px 16px 60px; }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  .lead { margin: 0 0 4px; color: #8fa8c0; font-size: 12px; }
+  .fixnote { margin: 0 0 14px; color: #ffd166; font-size: 12px; }
+  .toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; flex-wrap: wrap; }
+  .toolbar span { color: #8fa8c0; font-size: 11px; }
+  .toolbar button { font: inherit; font-size: 11px; color: #a9bfd5; background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+  .toolbar button.on { background: rgba(94,179,232,.25); color: #dff0ff; font-weight: 600; }
+  .stage { width: var(--vp, 1280px); max-width: 100%; display: flex; flex-wrap: wrap; gap: 26px; align-items: flex-start; }
+  .col { display: flex; flex-direction: column; gap: 7px; }
+  .col h2 { font-size: 12px; margin: 0; color: #cfe6ff; font-weight: 600; }
+  .col p { margin: 0; font-size: 11px; color: #8fa8c0; max-width: 300px; }
+  @media (max-width: 760px) { .stage { gap: 20px; } }
+  @media (max-width: 420px) { body { padding: 12px 8px 40px; } }
+
+  #wd-units, #wd-units * { box-sizing: border-box; }
+  #wd-units .pop {
+    position: relative; width: 300px; height: 430px; overflow: hidden;
+    display: flex; flex-direction: column; padding: 10px 12px 12px;
+    background: rgba(10, 24, 40, .97); color: #eaf2fb;
+    border: 1px solid rgba(255, 255, 255, .16); border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+  }
+  #wd-units .pop .hd { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex: none; }
+  #wd-units .pop .tt { font-size: 13px; font-weight: 600; margin-bottom: 0; }
+  #wd-units .pill { font-size: 9px; line-height: 1; padding: 3px 6px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; font-weight: 600; }
+  #wd-units .pill.info { color: #9cd2ff; background: rgba(88,176,255,.16); border-color: rgba(88,176,255,.4); }
+  #wd-units .pill.ok { color: #a5e06a; background: rgba(143,209,79,.16); border-color: rgba(143,209,79,.4); }
+  #wd-units .pop .sub { color: #8fa8c0; font-size: 11px; margin-bottom: 8px; flex: none; }
+  #wd-units .pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  #wd-units .pop .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+  #wd-units .pop .stat { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); border-radius: 7px; padding: 6px 8px; min-width: 0; }
+  #wd-units .pop .stat .k { font-size: 10px; color: #8fa8c0; line-height: 1.3; }
+  #wd-units .pop .stat .v { font-size: 14px; font-weight: 700; color: #eaf2fb; line-height: 1.35; font-variant-numeric: tabular-nums; }
+  #wd-units .pop .stat .v.info { color: #79c1ff; }
+  #wd-units .pop .stat .v.warn { color: #ffd166; }
+  #wd-units .pop .rows { display: grid; gap: 2px; margin: 2px 0 4px; }
+  #wd-units .pop .rowline { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 11px; padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,.08); }
+  #wd-units .pop .rowline .rk { color: #8fa8c0; flex: none; }
+  #wd-units .pop .rowline .rv { color: #e0ecf8; text-align: right; }
+  #wd-units .pop .rowline .rv.info { color: #79c1ff; }
+  #wd-units .pop .section { margin-bottom: 8px; }
+  #wd-units .pop .blocktitle { font-size: 10px; color: #7fb8e6; font-weight: 600; letter-spacing: .4px; margin: 0 0 4px; }
+  #wd-units .pop .blocktitle.shead { display: flex; align-items: center; gap: 5px; font-size: 12px; margin-bottom: 10px; }
+  #wd-units .pop .blocktitle.shead .sp { flex: 1; }
+  #wd-units .pop .blocktitle.shead .rnum { color: #a9bfd5; font-weight: 400; font-size: 12px; }
+  #wd-units .pop .blocktitle .r { float: right; color: #8fa8c0; font-weight: 400; }
+  #wd-units .pop .heroes.mini { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  #wd-units .pop .heroes.mini .hero { width: 32px; height: 32px; border-radius: 50%; overflow: hidden;
+    background: #12283f; border: 1px solid rgba(255,255,255,.32); flex: 0 0 auto; }
+  #wd-units .pop .heroes.mini .hero img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%; display: block; }
+
+  /* 军阵图标：生产环境为游戏内 image/fightFormationAdv/item/icon_<id>；预览用同尺寸占位 */
+  #wd-units .pop .fmicon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+    overflow: hidden; background: rgba(88,176,255,.12); border: 1px solid rgba(121,193,255,.3); }
+  #wd-units .pop .fmicon .fglyph { font-size: 11px; line-height: 1; font-weight: 700; color: #9fd0ff; }
+
+  /* 九宫格（方案A）：46px 大图标 + 右下角数量胶囊 */
+  #wd-units .pop .fgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #wd-units .pop .fcell { position: relative; height: 60px; display: grid; place-items: center; min-width: 0;
+    background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.11); border-radius: 8px; }
+  #wd-units .pop .fcell.empty { background: rgba(255,255,255,.02); border-style: dashed;
+    border-color: rgba(255,255,255,.1); color: #66798c; font-size: 9px; }
+  #wd-units .pop .fcell .uico { display: grid; place-items: center; width: 100%; height: 100%; }
+  #wd-units .pop .fcell .uico img { width: 46px; height: 46px; object-fit: contain; display: block;
+    filter: drop-shadow(0 3px 6px rgba(0,0,0,.5)); }
+  #wd-units .pop .fcell .cnum { position: absolute; right: 4px; bottom: 4px; font-size: 10px; font-weight: 600;
+    color: #ffd166; background: rgba(8,18,30,.88); border: 1px solid rgba(255,209,102,.38);
+    border-radius: 999px; padding: 0 5px; line-height: 14px; font-variant-numeric: tabular-nums; }
+
+  #wd-units .pop .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex: none; }
+  #wd-units .pop .acts button { font: inherit; font-size: 12px; border-radius: 7px; padding: 6px 12px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #e8f2ff; white-space: nowrap; }
+  #wd-units .pop .acts .ok { background: linear-gradient(180deg,#ffe08a,#e8a93c); color: #3a2403; border-color: rgba(58,36,3,.4); font-weight: 600; }
+  #wd-units .pop .acts .kbd { display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 4px;
+    border: 1px solid currentColor; font-size: 10px; line-height: 14px; font-weight: 400; opacity: .65; vertical-align: 1px; }
+</style>
+
+<div id="wd-units">
+  <h1>战备坞 · 军阵信息卡（方案A 最终）</h1>
+  <p class="lead">军阵用图标（战鹰/毒蝎/狂鲨）代替文字；单位格只留 46px 图标 + 右下角数量，等级/名称进 title。</p>
+  <p class="fixnote">军阵图标预览为同尺寸占位（生产取游戏内 icon_1/2/3）；行军状态按 marches[0] 显示目的地。</p>
+  <div class="toolbar">
+    <span>视口</span>
+    <button type="button" data-vp="1280" class="on">桌面并排</button>
+    <button type="button" data-vp="360">360</button>
+    <button type="button" data-vp="320">320</button>
+  </div>
+  <div class="stage" id="stage"></div>
+</div>
+
+<script>
+(function () {
+  var UNITS = [
+    { n: '火箭车', t: 'tank', num: 33 },
+    { n: '主战坦克', t: 'tank', num: 33 },
+    { n: '榴弹炮', t: 'tank', num: 33 },
+    { n: '自行高炮', t: 'tank', num: 33 },
+    { n: '武装直升机', t: 'air', num: 33 },
+    { n: '战斗机', t: 'air', num: 33 },
+    { n: '轰炸机', t: 'air', num: 32 },
+    { n: '攻击机', t: 'air', num: 32 },
+    { n: '运输机', t: 'air', num: 32 },
+  ];
+  function img(u, hue) {
+    return '<img src="assets/unit-' + u.t + '.png" alt="" style="filter:hue-rotate(' + hue + 'deg) drop-shadow(0 3px 6px rgba(0,0,0,.5))">';
+  }
+  function grid() {
+    var h = '<div class="fgrid" role="group" aria-label="出征单位九宫格">';
+    for (var i = 0; i < UNITS.length; i++) {
+      var u = UNITS[i], hue = (i * 37) % 90;
+      h += '<div class="fcell" title="' + u.n + ' Lv.101 ×' + u.num + '">' +
+        '<span class="uico">' + img(u, hue) + '</span>' +
+        '<span class="cnum">×' + u.num + '</span></div>';
+    }
+    return h + '</div>';
+  }
+  function fmicon() {
+    return '<span class="fmicon" role="img" aria-label="军阵：狂鲨" title="军阵：狂鲨"><span class="fglyph">鲨</span></span>';
+  }
+  function card(marching) {
+    return '<div class="pop">' +
+      '<div class="hd"><span class="tt">战斗预设 · 战斗1</span>' +
+      (marching ? '<span class="pill info">行军中</span>' : '<span class="pill ok">可派</span>') + '</div>' +
+      '<div class="sub">' + (marching ? '行军 190 / 出征 294 · 战损缺 104' : '兵员已齐 · 英雄齐全，可随时出征') + '</div>' +
+      '<div class="stats">' +
+      '<div class="stat"><div class="k">' + (marching ? '行军' : '可派') + '</div><div class="v info">' +
+      (marching ? '190' : '294') + '</div></div>' +
+      '<div class="stat"><div class="k">' + (marching ? '出征' : '目标') + '</div><div class="v">294</div></div>' +
+      '<div class="stat"><div class="k">缺口</div><div class="v ' + (marching ? 'warn' : '') + '">' +
+      (marching ? '104' : '0') + '</div></div>' +
+      '</div>' +
+      '<div class="rows"><div class="rowline"><span class="rk">行军状态</span><span class="rv info">' +
+      (marching ? '前往 (512, 348)' : '基地') + '</span></div></div>' +
+      '<div class="bd">' +
+      '<div class="section">' +
+      '<div class="blocktitle shead">' + fmicon() + '<span>出征单位</span><span class="sp"></span>' +
+      '<div class="heroes mini"><span class="hero"><img src="assets/hero-1.png" alt=""></span>' +
+      '<span class="hero"><img src="assets/hero-2.png" alt=""></span>' +
+      '<span class="hero"><img src="assets/hero-3.png" alt=""></span></div>' +
+      '<span class="rnum">' + (marching ? '有效 190' : '共 294') + '</span>' +
+      '</div>' +
+      grid() +
+      '</div>' +
+      '</div>' +
+      '<div class="acts">' +
+      (marching ? '<button type="button" class="ok">定位队列<span class="kbd">Y</span></button>' : '') +
+      '<button type="button">关闭</button></div>' +
+      '</div>';
+  }
+
+  var stage = document.getElementById('stage');
+  stage.innerHTML =
+    '<div class="col"><h2>行军中</h2><p>军阵图标 + 出征单位；46px 单位图标、右下角数量胶囊。</p>' + card(true) + '</div>' +
+    '<div class="col"><h2>可派</h2><p>同一小标题口径；无军阵配置时退回「军阵 · 出征单位」文字。</p>' + card(false) + '</div>';
+
+  var btns = document.querySelectorAll('.toolbar button');
+  for (var b = 0; b < btns.length; b++) {
+    btns[b].addEventListener('click', function () {
+      for (var k = 0; k < btns.length; k++) btns[k].classList.remove('on');
+      this.classList.add('on');
+      stage.style.setProperty('--vp', this.getAttribute('data-vp') + 'px');
+    });
+  }
+})();
+</script>

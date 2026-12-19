@@ -167,6 +167,35 @@ function poolSet(raw) {
 }
 
 /**
+ * 630 PLAYER_INFO 应答取玩家战力：报文实证 `data.power` 在顶层（与 `playerInfo` 同级），
+ *   `data.playerInfo` JSON 仅资料字段（昵称/头像等）无 power；顶层缺失时回退 `playerInfo.power` 兼容旧形态。
+ * @param {*} data 630 应答 data（对象或 JSON 串）
+ * @returns {number} 战力（取不到/非法回 0）
+ */
+export function parsePlayerPower(data) {
+  var d = data;
+  if (typeof d === 'string') {
+    try {
+      d = JSON.parse(d);
+    } catch (e) {
+      d = null;
+    }
+  }
+  if (!d || typeof d !== 'object') return 0;
+  var power = Number(d.power) || 0;
+  if (power > 0) return power;
+  var pi = d.playerInfo;
+  if (typeof pi === 'string') {
+    try {
+      pi = JSON.parse(pi);
+    } catch (e) {
+      pi = null;
+    }
+  }
+  return pi && typeof pi === 'object' ? Number(pi.power) || 0 : 0;
+}
+
+/**
  * 从池里挑第一个「能出兵」的战斗预设并组 MarchData（纯本地读预设 + adjust 排除在途，零发包）。
  * 与 auto-hunt / 惧星集结同语义：armyListNew 空多半是该部队全在外；配了英雄但可派英雄为空是回城推送
  *   与英雄释放的竞争窗口——均视为该预设本轮不可用、顺延下一个。
@@ -1330,6 +1359,7 @@ export class TeamEngine {
   /**
    * 预警式防御：630 PLAYER_INFO 按 uid 取敌玩家战力（与队内最强 power 同口径比强）。POWER_CACHE_MS 内同 uid 不重查；
    *   查无/异常缓存 0（敌强门控据此不拦——战力未知则不提前烧技，保守）。永不 reject。
+   *   报文实证战力在应答 data 顶层 `power`（非 playerInfo JSON 内）。
    * @param {string} uidStr 敌玩家 uid（字符串）
    * @returns {Promise<number>} 战力（取不到回 0）
    */
@@ -1340,23 +1370,7 @@ export class TeamEngine {
     var net = this.#env.net();
     if (!net) return 0;
     var ret = await net.sendGuarded(CMD_PLAYER_INFO, { uid: String(uidStr) }, { gate: false });
-    var d = ret && ret.ok ? ret.data : null;
-    if (typeof d === 'string') {
-      try {
-        d = JSON.parse(d);
-      } catch (e) {
-        d = null;
-      }
-    }
-    var pi = d && d.playerInfo;
-    if (typeof pi === 'string') {
-      try {
-        pi = JSON.parse(pi);
-      } catch (e) {
-        pi = null;
-      }
-    }
-    var power = pi ? Number(pi.power) || 0 : 0;
+    var power = parsePlayerPower(ret && ret.ok ? ret.data : null);
     this.#uidPower.set(uidStr, { at: Date.now(), power: power });
     return power;
   }

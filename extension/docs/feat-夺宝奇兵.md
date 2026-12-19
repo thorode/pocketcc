@@ -145,7 +145,7 @@ targetMemberNum : 5                 // 凑够此人数且全员派兵队长才�
 rolePool        : [ {uid, name, prefer:'leader'|'member'|'both'} ]   // 队员池
 needRewardAsMember : false          // 队员默认是否要奖励（false=陪跑，省次数；true 仅在 huntCount>0 生效）
 useBeaconWhenShort : false           // 勾选：次数不足(huntCount<=0)时自动消耗定位信标(itemId 47001001)补次数；适用两处：队长建队前、队员切「要奖励」前。未勾选则照旧跳过并 info 一次
-presetPool : [1]                     // 派兵来源：从游戏预设队伍选取（战斗预设段 1-8，7519 满编出征用）；按序遍历取第一个能出兵者（对齐 auto-hunt/惧星 buildPlanFromPool 语义），面板勾选取自当前预设列表
+presetPool : [1]                     // 派兵来源：从游戏战斗预设选取（战斗预设段 1-8，7519 满编出征用）；按序遍历取第一个能出兵者（对齐 auto-hunt/惧星 buildPlanFromPool 语义），面板勾选取自当前预设列表
 skillPriority   : [skillSpecId...]  // 技能获取/使用优先级（pickSkill 选位 + 主动使用顺序）
 scenePrefer : ['rollDice','pickSkill']  // 队长 DECIDE 策略（用户口述 2026-10-16）：先知探到 rollDice（这把我最大）首选，次选 pickSkill（科技）；都没出 → 选未探测到的候选赌一把
 luckyRewards        : {pickReward:[itemId…], rollDice:[…], codeBox:[…], defPVE:[…]}  // 按场景分组的幸运勾选：某场景可见奖励命中「该场景勾选项」时开「幸运降临」（下一次奖励翻倍，神器除外）；该场景一勾全无=不参与判定
@@ -231,6 +231,8 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 ### 4.1 密码大爆炸（code-box.js，频道 17 汇总 + 穷举兜底）
 
 本端直读 `eventCodeBoxInfo.codeNum[5]`，每位 `0..9` 明文或 `-1` 掩码。满编 5 人队时每位只见到 1 位（余 4 掩码），须频道 17 汇总；小队（2 人）时本端见 4 位、缺 1 位。
+
+**频道 17 队友输入兼容**（`parseCodeSegments`）：除 5 位完整视图（`?3???`）与局部数字串外，支持「位值对」简写——`1-3`、`1*3`、`1=3`、`1x3`（`位 + 任意非数字字符 + 值`，整段锚定）及紧凑 `13`，均表示「第 1 位是 3」；位号 1..5（1 起始），值 0..9，全角/中文数字同归一；多组用空格/逗号/顿号分隔。完整 5 位视图优先（`1-3-5` 仍按视图解析）；位号非法（`0-3`/`63`）回退旧局部数字串逻辑；**仅 5 人队（本端 1 位明文 + 4 掩码）在合并时生效**，小队（本端明文 >1 位）回落旧局部数字串逻辑（`[位号, 值]` 顺序对位）；合并仍遵循本端已知位恒优先、同位置后说覆盖先说。
 
 **流程**：
 

@@ -2,12 +2,12 @@
  * 异能兽培育-日常（reactor 说明书形态，控制模式归 A：core/cycle 电平调和循环）
  *
  * 玩法：把「我的异能兽」派到别的玩家基地里培育，等时无后领取产出；同时自家基地可挂一只主宠，
- * 接受别人申请进来配对、并让盟友帮忙加速。协议族 1569~1599 与三条推送的逐字段核对见
+ * 接受别人申请进来配对、并让盟友帮忙加速。协议族 1569~1599 与四条推送的逐字段核对见
  * extension/docs/异能兽培育.md（实录：三份实录报文 +
  * 游戏反编译 RealEnigmaBeastController / EnigmaBeastBreedSelectPop / VisitPop(Cell) / MainPop / BreedInfo）。
  *
  * 为什么归 A：1570（我的兽池）/ 1583（我家在途与寄养）/ 1585（可拜访全量列表）/ 1582（待我处理的申请）
- * 都是**可重放的全量读通道**——错过一轮，下一轮重读拿到的仍是真相；10130/10132/10133 三条推送只当
+ * 都是**可重放的全量读通道**——错过一轮，下一轮重读拿到的仍是真相；10130/10132/10133/19999 四条推送只当
  * 「有变化，快补扫一轮」的唤醒信号，不参与业务判定。故本 feat 用 createCycle：单飞闸门 + 推触合并 +
  * 绝不停摆，一轮内把五段流水顺序折叠跑完，段内逐条 sleep 限流（不另起 drain，保持与 auto-farm /
  * truck-intercept 同构的单轮形态）。
@@ -17,7 +17,7 @@
  *   ② 领奖：1583 中 breedingStatus=REWARD 的各家 + breedData 里我家到点的 REWARD → 逐条 1584；
  *      breedData.helpBornRewardCnt>0 再补一条 1599；
  *   ③ 主宠：池内无 breeding=2 且 breedData/1583 也不见 info.main → 按主宠物种/品质挑最优发 1579；
- *   ④ 同意/加油/分享：1582 逐条 1581（前置=我家有主宠，同意口径按 cfg.autoAgree 分档）；1585 中培育中且我没帮过的家发 1587；
+ *   ④ 同意/加油/分享：1582 逐条 1581（前置=我家有主宠且处于 WAIT，一个培育位只接一单）；1585 中培育中且我没帮过的家发 1587；
  *      我家正在培育且还能被加 → 发一条 670 聊天链接（联盟频道，t=35）请盟友来加油；
  *   ⑤ 申请/撤单：先按在途账本撤超时单（1580 apply:false），再在名额内挑目标×挑我兽发 1580 apply:true。
  *
@@ -85,6 +85,7 @@ import {
   PUSH_BEAST_CHANGE,
   PUSH_BREEDING_CHANGE,
   PUSH_OTHER_BREEDING,
+  PUSH_RED_POINT_CHANGE,
 } from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=BEAST-BREED） */
@@ -94,6 +95,8 @@ const log = createLog('BEAST-BREED');
 const BREED_WAIT = 0;
 const BREED_BREEDING = 1;
 const BREED_REWARD = 2;
+/** @type {number} PBEnumRedPointKey_ENIGMA_BEAST_APPLY：别人对我家发来的待处理申请红点 key（19999 redPointList） */
+const RED_POINT_KEY_APPLY = 10;
 
 /** 我兽 data.breeding 三值（实录核对：样本 863 只 {0:862,2:1}，那只 =2 正是 1581 应答里的 info.main.id） */
 const OWN_IDLE = 0;
@@ -314,6 +317,23 @@ function snapshotBreedData(d) {
         }
       : null,
   };
+}
+
+/**
+ * 1581 应答回写自家培育信息：同意成功即占住唯一培育位（应答 info.breedingStatus=1），
+ * 后续同拍与下一拍都按非 WAIT 跳过；已有配额计数保持不变，缺失时以 info 建缓存等 10132 刷新计数。
+ * @param {*} inf 培育家信息业务体（ret.data.info）
+ */
+function applyHomeInfo(inf) {
+  if (!inf || typeof inf !== 'object') return;
+  var snap = snapshotBreedData({
+    breedingTodayCnt: breedData ? breedData.breedingTodayCnt : 0,
+    breedingBuyMaxCnt: breedData ? breedData.breedingBuyMaxCnt : 0,
+    breedingTodayHelpCnt: breedData ? breedData.breedingTodayHelpCnt : 0,
+    helpBornRewardCnt: breedData ? breedData.helpBornRewardCnt : 0,
+    info: inf,
+  });
+  if (snap) breedData = snap;
 }
 
 /**
@@ -781,10 +801,23 @@ async function ensureMain(beasts) {
 
 // ─────────────────────────── 段④：同意 / 加油 / 分享 ───────────────────────────
 /**
- * 处理别人对我家的申请（1581）。前置：我家必须有主宠，否则服务器一定拒（游戏 UI 同闸门）。
- * 同意口径由 cfg.autoAgree 一档决定（与 cfg.mode 互斥关系对齐）：
+ * 我家当前是否处于 WAIT（唯一培育位空闲，可接新申请）：只认 10132/1581 回写的 breedData.info。
+ * @returns {boolean|null} true=WAIT；false=培育中/待领；null=缓存缺失或非我家（fail-open，靠服务器拒绝兜底）
+ */
+function homeIsWait() {
+  var inf = breedData && breedData.info;
+  if (!inf) return null;
+  var owner = String(inf.ownerUid || '');
+  if (owner && owner !== String(gameData.strUid() || '')) return null;
+  return (inf.breedingStatus | 0) === BREED_WAIT;
+}
+
+/**
+ * 处理别人对我家的申请（1581）。前置：我家必须有主宠且处于 WAIT（唯一培育位空闲；游戏 UI 同前置），
+ * 否则服务器一定拒。同意口径由 cfg.autoAgree 一档决定（与 cfg.mode 互斥关系对齐）：
  *   list（指定玩家模式）= 只处理名单内申请人的申请，不再套联盟/离线；名单是用户显式意志；
  *   ally / all（随机玩家模式）= 按联盟 tag 比对 / 不看关系。
+ * 一个培育位只能接一单：同意成功即转 BREEDING，立刻回写应答 info 并停止本轮，剩余申请等回到 WAIT 再处理。
  * 被拒（非哨兵）本轮整段收手、下轮再试——不做按 uid 拉黑，同一申请人下一拍仍会重读 1582 再判。
  * @param {object[]} applyList 1582 的 apply
  * @param {boolean} mainSet 我家已有主宠
@@ -794,6 +827,10 @@ async function agreeApplies(applyList, mainSet) {
   if (cfg.autoAgree === 'off' || !applyList.length) return 0;
   if (!mainSet) {
     log.debug('skip agree: my home has no main beast (server would reject).');
+    return 0;
+  }
+  if (homeIsWait() === false) {
+    log.debug('skip agree: my home is busy (status=%d).', breedData.info.breedingStatus | 0);
     return 0;
   }
   var myTag = gameData.myAllianceTag();
@@ -811,8 +848,11 @@ async function agreeApplies(applyList, mainSet) {
     if (!idS) continue;
     var ret = await send(CMD_OTHER_APPLY_OP, { uid: uid, id: bits.int64(idS), agree: true });
     done++;
-    if (ret.code === 0) log.info('agreed a breeding apply. uid=%s;beast=%s', uid, idS);
-    else if (ret.code !== CODE_NOT_SENT) {
+    if (ret.code === 0) {
+      log.info('agreed a breeding apply. uid=%s;beast=%s', uid, idS);
+      if (ret.data && ret.data.info) applyHomeInfo(ret.data.info);
+      break; // 唯一培育位已占用：不拿剩余申请去撞服务器拒绝，等回到 WAIT 再由 10132/19999 唤醒接下一单
+    } else if (ret.code !== CODE_NOT_SENT) {
       log.info(
         'agree rejected, stop this round. uid=%s;code=%d;data=%s',
         uid,
@@ -1279,6 +1319,25 @@ function onWakePush() {
   if (aliveFn()) cycle.kick();
 }
 
+/**
+ * 19999：红点变更推送，只取 key=10（PBEnumRedPointKey_ENIGMA_BEAST_APPLY，别人对我家发来的待处理申请数）>0 当唤醒，
+ * 让「有人申请即抢着生」不再等 ACTIVE/IDLE 定时拍。关掉自动同意时 incoming 申请无需处理，直接忽略。
+ * 信封口径同 10132：ev.data 即业务体 {redPointList:[{key,num}]}。listener 永不 throw。
+ * @param {object} ev net 事件 {cmd,status,data,ord,ts,raw}
+ */
+function onRedPointPush(ev) {
+  if (cfg.autoAgree === 'off') return;
+  var list = ev && ev.data && Array.isArray(ev.data.redPointList) ? ev.data.redPointList : [];
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (p && Number(p.key) === RED_POINT_KEY_APPLY && Number(p.num) > 0) {
+      log.debug('redPoint key=%d num=%s, kick for new apply.', RED_POINT_KEY_APPLY, p.num);
+      if (aliveFn()) cycle.kick();
+      return;
+    }
+  }
+}
+
 const cycle = createCycle({ log: log, alive: aliveFn, run: cycleRun, fallback: IDLE_INTERVAL_MS });
 
 // ─────────────────────────── 生命周期 ───────────────────────────
@@ -1325,7 +1384,7 @@ function configure(partial) {
 }
 
 /**
- * 运行：复位跨轮状态，挂三条推送唤醒，读回当日账本后点火。
+ * 运行：复位跨轮状态，挂四条推送唤醒，读回当日账本后点火。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
@@ -1333,6 +1392,7 @@ function run(ctx) {
   ctx.on.push(PUSH_BEAST_CHANGE, onWakePush);
   ctx.on.push(PUSH_BREEDING_CHANGE, onBreedingPush);
   ctx.on.push(PUSH_OTHER_BREEDING, onWakePush);
+  ctx.on.push(PUSH_RED_POINT_CHANGE, onRedPointPush);
   // 重新激活时补一次 breedData（游戏控制器是 10132 的常驻镜像，比等下一条推送快）；同快照口径持有
   if (!breedData && ctl && ctl.breedData && typeof ctl.breedData === 'object')
     breedData = snapshotBreedData(ctl.breedData);

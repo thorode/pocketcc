@@ -70,7 +70,7 @@
   const wait = heal.filter((q) => Number(q.state) === 0);
   const repairing = heal.filter((q) => Number(q.state) === 1);
 
-  /** `resId|amount,resId|amount` → [{resId,amount}]（与 model/cost.js parseRepairCost 同口径） */
+  /** `resId|amount,resId|amount` → [{resId,amount}]（与 core/repair-math.js parseRepairCost 同口径） */
   const parseCost = (s) => {
     const out = [];
     if (typeof s !== 'string' || !s) return out;

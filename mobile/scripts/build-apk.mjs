@@ -1,12 +1,13 @@
 // 手机 APK 一键出包：① 按通道构建资产（内部驱动 scripts/build.mjs，含扩展重建）；② gradle assemble<variant>；
 // ③ 归档到 mobile/out/android/<channel>/pocketcc.apk；正式通道再出 oss/（apk + apk.json）待手动上传。
 //
-// 用法：node scripts/build-apk.mjs --channel=<dev|snapshot|release> [--variant=debug|release] [--gradle=<path>] [--notes=<更新说明>]
+// 用法：node scripts/build-apk.mjs --channel=<dev|snapshot|release> [--variant=debug|release] [--gradle=<path>] [--notes=<更新说明>] [--offline]
 //   dev      ：不启用远程升级（壳由本地构建，改代码就重装）；日常调试用。
 //   snapshot ：连 snapshot OSS 通道，APK 不带本体，启动时从 OSS 拉取并验签；验证/自用用。
 //   release  ：连 release OSS 通道，同上；**发布前先 npm run publish:release**，否则 first-launch 下载失败。
 // variant：不指定时 dev→debug，snapshot/release→release；release 需先跑 scripts/init-release-key.mjs，
 //          否则自动回退 debug 签名（显式 --variant=release 则报错，避免误发未签名包）。
+// offline：gradle 加 --offline，纯用 GRADLE_USER_HOME 缓存解析依赖（断网出包；新机器首次构建不要用）。
 // 远程通道只靠内置的验签公钥（extension/src/core/update-keys.js）：APK 里不含任何签名密钥。
 // 通道只在这里和 build.mjs 解析一次，gradle 侧不关心通道——资产已写好，同一 applicationId 覆盖安装。
 
@@ -208,7 +209,10 @@ console.log(
 );
 // 参数都是本文件内的字面量，拼成一条命令交给 shell（避免 spawnSync 的 shell+args 弃用告警）
 const gradleTask = variant === 'release' ? 'assembleRelease' : 'assembleDebug';
-const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain`, {
+// --offline：跳过 google()/mavenCentral() 元数据刷新，纯用 GRADLE_USER_HOME 缓存解析依赖（断网出包用；
+// 依赖未缓存过的新机器上会构建失败，去掉该参数联网跑一次即可）。
+const gradleOffline = process.argv.includes('--offline') ? ' --offline' : '';
+const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain${gradleOffline}`, {
   cwd: androidDir,
   stdio: 'inherit',
   env: env,

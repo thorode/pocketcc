@@ -88,8 +88,13 @@ export function buildFieldsHTML(fid, f) {
       if (fd.secCollapsible) {
         // 可折叠子分组（如卡车拦截「拦截判定」）：标题行带箭头可点，其后字段包进 .pc-fsec-body（secCollapsed 默认收起）
         const collapsed = !!fd.secCollapsed;
+        // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状
+        const summary =
+          typeof fd.secSummary === 'function' ? String(fd.secSummary(c, fid) || '') : '';
         out.push(
-          `<button type="button" class="pc-fsec pc-fsectoggle${collapsed ? '' : ' open'}" aria-expanded="${collapsed ? 'false' : 'true'}"><span class="pc-fsecchev">▶</span><span>${fd.section}</span></button>`,
+          `<button type="button" class="pc-fsec pc-fsectoggle${collapsed ? '' : ' open'}" aria-expanded="${collapsed ? 'false' : 'true'}"><span class="pc-fsecchev">▶</span><span>${fd.section}</span>${
+            summary ? `<span class="pc-fsecsum">${escAttr(summary)}</span>` : ''
+          }</button>`,
         );
         out.push(`<div class="pc-fsec-body"${collapsed ? ' hidden' : ''}>`);
         bodyOpen = true;

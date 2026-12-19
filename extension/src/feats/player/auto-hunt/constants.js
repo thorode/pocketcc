@@ -14,5 +14,7 @@ export const CMD_ITEM_USE = 815;
 export const CMD_SEARCH_HAMMER_MAXLEVEL = 1029;
 /** @type {number} push PUSH_USER_ENERGY：体力变化推送（唤醒重判体力闸） */
 export const PUSH_ENERGY = 10021;
+/** @type {number} push PUSH_TILEINFO：瓦片增量推送 {pointInfos[{x,y,pointType,m}]}（自家难民营 tile 的创建/销毁真值来源） */
+export const PUSH_TILEINFO = 10018;
 /** @type {number} push PUSH_FIND_REFUGEECAMP：用求救信开营后服务器回推营地坐标 {x,y}（难民营落点唯一来源，非 906 搜索） */
 export const PUSH_FIND_REFUGEECAMP = 10802;

@@ -38,7 +38,7 @@
     dpr: window.devicePixelRatio,
   };
   try {
-    const host = document.getElementById('pocketcc-mecha-dock-host');
+    const host = document.getElementById('pocketcc-war-dock-host');
     if (host && host.shadowRoot) {
       const d = host.shadowRoot.querySelector('.dock');
       const r = d ? d.getBoundingClientRect() : null;

@@ -27,9 +27,14 @@ function renderUid(val, fd, c, fid) {
   void val;
   const uidV = String(c[fd.key] || '');
   const nmV = String(c[fd.nameKey] || '');
+  // fd.hint 可选：紧凑行（城市技能）——技能名作行标签，弱化小字承接「赠送给」，与 UID 胶囊同排
+  const tight = fd.hint ? ' pc-frow' : '';
+  const lab = fd.hint
+    ? `<span class="pc-flab"><span class="pc-fname">${fd.label}</span><i class="pc-fhint">${escAttr(fd.hint)}</i></span>`
+    : `<span>${fd.label}</span>`;
   return (
     `<div class="pc-uidwrap" data-id="${fid}" data-ukey="${fd.key}" data-nkey="${fd.nameKey}" data-ekey="${fd.enableKey}">` +
-    `<div class="pc-row"><span>${fd.label}</span>` +
+    `<div class="pc-row${tight}">${lab}` +
     `<button type="button" class="pc-udisp" title="点击编辑 UID" aria-label="编辑目标 UID"><span class="pc-uedit">✎</span><span class="pc-uname">${escAttr(nmV || uidV)}</span></button>` +
     `<input type="text" class="pc-uinput" inputmode="numeric" hidden placeholder="${escAttr(fd.placeholder)}">` +
     `<input type="checkbox" class="pc-fchk" data-id="${fid}" data-key="${fd.enableKey}" aria-label="启用 ${escAttr(fd.label)}" ${c[fd.enableKey] ? 'checked' : ''}>` +

@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>war-dock preview check</title>
+<style>body{margin:0;background:#0a0f14;padding:14px;display:grid;gap:14px}</style></head>
+<body>
+<div id="wd-unified-map"></div>
+<div id="wd-unified-config"></div>
+<div id="wd-cards"></div>
+<script>
+function inject(id, html, runScripts){
+  var el=document.getElementById(id);
+  if(!el) return Promise.resolve();
+  el.outerHTML=html;
+  var root=document.getElementById(id);
+  if(!root || !runScripts) return Promise.resolve();
+  root.querySelectorAll('script').forEach(function(s){
+    var ns=document.createElement('script');
+    if(s.src) ns.src=s.src; else ns.textContent=s.textContent;
+    s.parentNode.replaceChild(ns, s);
+  });
+  return Promise.resolve();
+}
+fetch('war-dock-unified-map-preview.html').then(function(r){return r.text();}).then(function(t){return inject('wd-unified-map',t,false);}).then(function(){return fetch('war-dock-unified-config-preview.html');}).then(function(r){return r.text();}).then(function(t){return inject('wd-unified-config',t,false);}).then(function(){return fetch('war-dock-cards-preview.html');}).then(function(r){return r.text();}).then(function(t){return inject('wd-cards',t,true);});
+</script>
+</body></html>

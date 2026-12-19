@@ -1,0 +1,721 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>战备坞设计改版预览</title>
+<style>
+
+:host { all: initial; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+.dock {
+  position: fixed; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  /* width:max-content 必须有：fixed 元素只设 left 时按 shrink-to-fit 布局，可用宽度=视口宽-left，
+     贴右（left 大）会被挤窄多折行、贴左不折行；显式宽度让折行只由 max-width 决定 */
+  width: max-content; max-width: 46vw;
+  font: 12px/1.4 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  cursor: grab; touch-action: none; user-select: none;
+}
+/* 一组一行：行内保持原有 10px 间距并按 max-width 折行；行间 6px 送出分组感 */
+.drow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* 贴边柔性折行：折行宽度由 placeDock 的 inline max-width 驱动（拖得越靠边每行图标越少），
+   不在此处固定居中时 inline 清空回落 46vw */
+.dock.dragging { cursor: grabbing; }
+.dock.dragging .mecha:hover { transform: none; }
+.mecha {
+  position: relative; width: var(--ms, 56px); height: var(--ms, 56px); border: 0; padding: 0;
+  background: transparent; cursor: pointer; transition: transform .12s ease;
+}
+.mecha:focus-visible { outline: 2px solid #ffd166; outline-offset: 2px; border-radius: 50%; }
+.mecha:hover { transform: translateY(-2px); }
+.mecha:active { transform: translateY(0); }
+.ring { position: absolute; inset: 0; transform: rotate(-90deg); pointer-events: none; }
+.ring circle { fill: none; }
+.ring .bg { stroke: rgba(6, 16, 26, .62); stroke-width: 4; }
+.ring .fill { stroke-width: 4; stroke-linecap: round; transition: stroke-dashoffset .45s linear, stroke .2s linear; }
+.disc {
+  position: absolute; inset: calc(var(--ms, 56px) * .107); border-radius: 50%; overflow: hidden;
+  background: radial-gradient(circle at 35% 30%, #2c4c6e, #0e2238 72%);
+  border: 1px solid rgba(255, 255, 255, .14);
+  display: grid; place-items: center; color: rgba(232, 244, 255, .85);
+  font-size: calc(var(--ms, 56px) * .32); font-weight: 600;
+}
+/* 图标统一 contain 内缩留边：立绘/单位图比例各异，满铺会贴边溢进圆环 */
+.disc img { width: 80%; height: 80%; object-fit: contain; display: block; }
+.mecha.damaged .disc { filter: grayscale(.85) brightness(.72); }
+.badge {
+  position: absolute; right: calc(var(--ms, 56px) * -.054); top: calc(var(--ms, 56px) * -.054);
+  width: calc(var(--ms, 56px) * .357); height: calc(var(--ms, 56px) * .357);
+  border-radius: 50%; display: grid; place-items: center;
+  border: 1.5px solid rgba(8, 18, 30, .85); box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+}
+.badge svg { width: calc(var(--ms, 56px) * .214); height: calc(var(--ms, 56px) * .214); }
+.badge:empty { display: none; }
+.badge.march { background: #2f7fd6; color: #eaf5ff; }
+/* 战斗预设多队列扇形角标：分布在图标右上扇区，溢出用文本胶囊 +N */
+.mfan { position: absolute; inset: 0; pointer-events: none; }
+.mfan .badge { pointer-events: auto; cursor: pointer; }
+.mfan .badge.march.fan { right: calc(var(--ms, 56px) * -.054); top: calc(var(--ms, 56px) * -.054); }
+.mfan .badge.march.f1 { right: calc(var(--ms, 56px) * .26); top: calc(var(--ms, 56px) * -.14); }
+.mfan .badge.march.f2 { right: calc(var(--ms, 56px) * -.18); top: calc(var(--ms, 56px) * .2); }
+.mfan .badge.march.more {
+  right: calc(var(--ms, 56px) * -.22); top: calc(var(--ms, 56px) * -.12);
+  width: auto; min-width: calc(var(--ms, 56px) * .357); height: calc(var(--ms, 56px) * .28);
+  padding: 0 calc(var(--ms, 56px) * .06); border-radius: calc(var(--ms, 56px) * .14);
+  font-size: calc(var(--ms, 56px) * .19); font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.mecha.preset .disc { font-size: calc(var(--ms, 56px) * .3); }
+/* 战斗预设编号：橙色圆底徽章 + 深棕数字，叠加在头像/「战」占位中心；
+   暖金底与绿/黄/红进度环、深色头像底形成对比，深棕字在亮橙底上比橙字更醒目 */
+.mecha.preset .pnum {
+  position: absolute; left: 50%; top: auto; bottom: calc(var(--ms, 56px) * .16);
+  transform: translateX(-50%);
+  width: calc(var(--ms, 56px) * .3); height: calc(var(--ms, 56px) * .3);
+  display: grid; place-items: center; border-radius: 50%; pointer-events: none; z-index: 1;
+  font-size: calc(var(--ms, 56px) * .19); font-weight: 800; line-height: 1;
+  color: #3a1a00; font-variant-numeric: tabular-nums;
+  background: radial-gradient(circle at 36% 28%, #ffe08a 0%, #ffb23f 45%, #e88212 100%);
+  border: 1px solid rgba(28, 13, 0, .92);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .55), inset 0 -1px 2px rgba(120, 45, 0, .35),
+    0 1px 3px rgba(0, 0, 0, .65), 0 0 0 1px rgba(255, 180, 60, .28);
+}
+.mecha.preset .pnum.long {
+  width: auto; min-width: calc(var(--ms, 56px) * .3); padding: 0 calc(var(--ms, 56px) * .04);
+  border-radius: calc(var(--ms, 56px) * .15); font-size: calc(var(--ms, 56px) * .15);
+}
+/* 无英雄预设（战字占位）：编号沿用同一枚下置圆章，把「战」字上移避让 */
+.mecha.preset.nohero .disc {
+  align-items: start; padding-top: calc(var(--ms, 56px) * .04);
+}
+/* 战斗预设缺口胶囊角标与右上扇形行军队列角标避让：缺口胶囊挪到右下（只挪缺口胶囊，别把其他文本角标也 stretch 到底部） */
+.mecha.preset.marching > .badge.gap { right: calc(var(--ms, 56px) * -.08); top: auto; bottom: calc(var(--ms, 56px) * -.04); }
+/* 英雄不齐：头像去色压暗 + 环由 ringView 改中性灰（不占角标位；原因见悬停标题，点击提示并开补员计划） */
+.mecha.preset.hero-miss .disc { filter: grayscale(1) brightness(.62); }
+.badge.fix { background: linear-gradient(180deg, #ffe08a, #e8a93c); color: #3a2403; }
+.badge.fix.off { background: linear-gradient(180deg, #8c949c, #5d666e); color: #d9dee3; }
+/* 兵种缺口角标（文本胶囊，如「缺98」）：图标角标是圆点，文本改成自动宽小胶囊 */
+.badge.txt {
+  width: auto; min-width: calc(var(--ms, 56px) * .357); height: calc(var(--ms, 56px) * .31);
+  padding: 0 calc(var(--ms, 56px) * .07); border-radius: calc(var(--ms, 56px) * .16);
+  font-size: calc(var(--ms, 56px) * .2); font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.badge.txt.gap { background: #c8503f; color: #fff; }
+/* 道具类槽文本角标（可/×N/CD/盾/缺/锁/禁）配色与环一致 */
+.badge.txt.ok { background: linear-gradient(180deg, #a5e06a, #6fae3a); color: #17310a; }
+.badge.txt.warn { background: linear-gradient(180deg, #ffd166, #d99a2b); color: #3a2403; }
+.badge.txt.info { background: linear-gradient(180deg, #79c1ff, #2f7fd6); color: #062238; }
+.badge.txt.off { background: linear-gradient(180deg, #8c949c, #5d666e); color: #d9dee3; }
+/* 快捷键角标（左上，配置页缩写口径：C_F/A_1/S_F5；空则不占位） */
+.hkey {
+  position: absolute; left: calc(var(--ms, 56px) * -.08); top: calc(var(--ms, 56px) * -.1);
+  max-width: calc(var(--ms, 56px) * .72); padding: 0 calc(var(--ms, 56px) * .05);
+  border-radius: calc(var(--ms, 56px) * .1); border: 1px solid rgba(8, 18, 30, .85);
+  background: #0c1a26; color: #9ecbff; font-size: calc(var(--ms, 56px) * .18);
+  font-weight: 600; height: calc(var(--ms, 56px) * .27); line-height: calc(var(--ms, 56px) * .27);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+.hkey:empty { display: none; }
+/* 战备坞统一弹层标准：300×430 固定窗（小屏四向放不下改底部抽屉，上限 68vh）。
+   所有槽气泡共用同一骨架：固定头部 + 唯一可滚动正文 .bd + 固定底栏 .acts；
+   状态切换只换正文，外框/标题/底栏位置不动 */
+.pop {
+  position: fixed; z-index: 1; width: 300px; height: 430px; max-height: calc(100vh - 16px);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: rgba(10, 24, 40, .95); color: #eaf2fb;
+  border: 1px solid rgba(255, 255, 255, .16); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .5); padding: 10px 12px 12px;
+}
+.pop[hidden] { display: none; }
+/* 小屏四向都放不下：改底部抽屉，不再跟随图标 */
+.pop.sheet { left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 68vh; }
+.pop .hd, .pop .sub, .pop .cntline, .pop .herowarn, .pop .prog, .pop .progtxt, .pop .acts { flex: none; }
+.pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.pop-arrow {
+  position: fixed; z-index: 0; width: 10px; height: 10px; pointer-events: none;
+  background: rgba(10, 24, 40, .95);
+  border: 1px solid rgba(255, 255, 255, .16); transform: rotate(45deg);
+}
+.pop-arrow[hidden] { display: none; }
+.pop .tt { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+.pop .sub { color: #8fa8c0; font-size: 11px; margin-bottom: 8px; }
+.pop .auto { position: relative; font-size: 12px; color: #d8e7f7; background: rgba(255, 255, 255, .06);
+  border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px; padding: 8px 10px; margin-bottom: 2px; line-height: 1.5; }
+.pop .auto b { color: #ffd166; font-weight: 600; }
+/* 效果描述限高：默认 2 行，超出浮现「…展开」，点击后卡片向上长高再显示全文 */
+.pop .auto .txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pop .auto .more { display: none; position: absolute; right: 4px; bottom: 2px; padding: 0 4px; border: 0;
+  cursor: pointer; font: inherit; font-size: 11px; line-height: 16px; color: #9cd2ff;
+  background: linear-gradient(90deg, rgba(19, 36, 56, 0), rgba(19, 36, 56, .96) 38%); }
+.pop .auto.clamped { padding-right: 30px; }
+.pop .auto.clamped .more { display: block; }
+.pop .auto.expanded { padding-right: 10px; }
+.pop .auto.expanded .txt { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.pop .auto.expanded .more { position: static; display: block; margin: 4px 0 0 auto; padding: 0; background: none; }
+.pop.expanded { height: calc(430px + var(--extra, 0px)); max-height: calc(100vh - 16px); }
+.pop.sheet.expanded { height: calc(430px + var(--extra, 0px)); max-height: calc(100vh - 16px); }
+/* 统计块 / 统一行 / 分节 / 英雄头像 / 参数胶囊 / 状态块 */
+.pop .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.pop .stat { background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .1); border-radius: 7px; padding: 6px 8px; min-width: 0; }
+.pop .stat .k { font-size: 10px; color: #8fa8c0; line-height: 1.3; }
+.pop .stat .v { font-size: 14px; font-weight: 700; color: #eaf2fb; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pop .stat .v.ok { color: #a5e06a; }
+.pop .stat .v.warn { color: #ffd166; }
+.pop .stat .v.bad { color: #ff8f7e; }
+.pop .stat .v.info { color: #79c1ff; }
+.pop .rows { display: grid; gap: 2px; margin: 2px 0 4px; }
+.pop .rowline { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 11px; padding: 4px 0; border-bottom: 1px dashed rgba(255, 255, 255, .08); }
+.pop .rowline:last-child { border-bottom: 0; }
+.pop .rowline .rk { color: #8fa8c0; flex: none; }
+.pop .rowline .rv { color: #e0ecf8; text-align: right; overflow-wrap: anywhere; }
+.pop .rowline .rv.ok { color: #a5e06a; }
+.pop .rowline .rv.warn { color: #ffd166; }
+.pop .rowline .rv.bad { color: #ff8f7e; }
+.pop .rowline .rv.info { color: #79c1ff; }
+.pop .section { margin-bottom: 8px; }
+.pop .section:last-child { margin-bottom: 0; }
+.pop .bd > .section:last-child { margin-bottom: 0; }
+.pop .blocktitle { font-size: 10px; color: #7fb8e6; font-weight: 600; letter-spacing: .4px; margin: 0 0 4px; }
+.pop .blocktitle .r { float: right; color: #8fa8c0; font-weight: 400; }
+.pop .blocktitle.shead { display: flex; align-items: center; gap: 5px; font-size: 12px; margin-bottom: 10px; }
+.pop .blocktitle.shead .sp { flex: 1; }
+.pop .blocktitle.shead .rnum { color: #a9bfd5; font-weight: 400; font-size: 12px; }
+.pop .units { display: grid; gap: 4px; }
+.pop .unit { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .09); border-radius: 7px;
+  padding: 4px 8px; font-size: 11px; color: #dce9f7; }
+.pop .unit .un { min-width: 0; overflow-wrap: anywhere; }
+.pop .unit .uv { color: #9fb9d2; white-space: nowrap; }
+.pop .unit .uv b { color: #eaf2fb; }
+/* 军阵/计划标题行内嵌的迷你英雄头像（32px，缺失置灰打点） */
+.pop .heroes { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.pop .hero { position: relative; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  background: #12283f; border: 1px solid rgba(255, 255, 255, .32); flex: 0 0 auto; }
+.pop .hero img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%; border-radius: 50%; display: block; }
+.pop .hero.miss { background: #3a434c; border-color: rgba(255, 255, 255, .2); }
+.pop .hero.miss img { filter: grayscale(.9) brightness(.6); }
+.pop .hero .hb { position: absolute; right: -4px; top: -4px; background: #c8503f; color: #fff; border-radius: 999px;
+  font-size: 9px; line-height: 1; padding: 1px 4px; border: 1px solid rgba(8, 18, 30, .85); }
+.pop .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0 2px; }
+.pop .chip { font-size: 10px; color: #cfe0f0; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.pop .chip b { color: #ffd166; font-weight: 600; }
+.pop .statebox { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; border-radius: 7px;
+  padding: 8px 9px; margin: 0 0 6px; border: 1px solid; line-height: 1.45; }
+.pop .statebox .si { flex: none; font-size: 13px; line-height: 1.3; }
+.pop .statebox .sb { min-width: 0; }
+.pop .statebox .sb b { display: block; font-weight: 600; color: #eaf2fb; }
+.pop .statebox .sb span { font-size: 11px; opacity: .86; }
+.pop .statebox.ok { color: #d9f5c4; background: rgba(143, 209, 79, .12); border-color: rgba(143, 209, 79, .32); }
+.pop .statebox.warn { color: #ffe9bd; background: rgba(255, 209, 102, .1); border-color: rgba(255, 209, 102, .3); }
+.pop .statebox.muted { color: #c4d4e3; background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .12); }
+/* 主视觉带：兵种/药剂/护盾 92px，机甲 176px，城皮 168px 完整缩放（底衬同图虚化）。
+   媒体区修饰类不得复用坞槽图标类名（.mecha 带 56px 宽/高与 hover 位移，会把媒体带压扁）。 */
+.pop .visual { position: relative; height: 92px; border-radius: 8px; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .13); margin: 0 0 8px; background: #0f1d2b; box-shadow: inset 0 0 26px rgba(0, 0, 0, .35); }
+.pop .visual.dim { filter: saturate(.5) brightness(.74); }
+.pop .visual.mecha-stage { height: 140px; margin-bottom: 6px; }
+.pop .visual.mecha-stage.sm { height: 128px; }
+.pop .visual img.va { position: absolute; display: block; pointer-events: none; user-select: none; }
+.pop .visual .va-fill { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.pop .visual .va-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8, 18, 32, .16), rgba(8, 18, 32, .52)); }
+.pop .visual .va-scrim.dark { background: linear-gradient(180deg, rgba(7, 15, 28, .4), rgba(7, 15, 28, .74)); }
+.pop .visual .va-mecha { left: 50%; top: 52%; height: 116px; width: auto; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, .55)); }
+.pop .visual .va-mecha.sm { height: 104px; }
+.pop .visual .va-troop { left: 57%; top: 50%; height: 90px; width: auto; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 5px 9px rgba(0, 0, 0, .55)); }
+.pop .visual .va-potion { left: 50%; top: 50%; height: 86px; width: auto; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 12px rgba(255, 110, 120, .55)) drop-shadow(0 4px 8px rgba(0, 0, 0, .4)); }
+.pop .visual .va-shield { left: 50%; top: 50%; height: 84px; width: auto; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 12px rgba(121, 193, 255, .6)) drop-shadow(0 4px 8px rgba(0, 0, 0, .4)); }
+.pop .visual .va-ph { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-size: 28px; font-weight: 700; color: rgba(255, 255, 255, .3); }
+.pop .visual.city { height: 168px; margin-bottom: 6px; }
+.pop .visual .va-city-back { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+  filter: blur(16px) saturate(.75) brightness(.4); transform: scale(1.22); }
+.pop .visual .va-city { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block;
+  object-view-box: inset(1% 2% 26% 2%); filter: drop-shadow(0 10px 16px rgba(0, 0, 0, .5)); }
+.pop .visual .va-city-scrim { position: absolute; inset: 0; background: linear-gradient(180deg,
+  rgba(8, 16, 28, .04) 0, rgba(8, 16, 28, 0) 58%, rgba(8, 16, 28, .5) 100%); }
+.pop .visual .va-ph.city { font-size: 40px; }
+/* 机甲 TAB + 芯片组九宫格（左 1-3 · 核心 · 右 4-6，上下中格留空） */
+.pop .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+.pop .tabs .tab { flex: 1 1 0; display: flex; align-items: center; justify-content: center; gap: 5px;
+  font: inherit; font-size: 11px; color: #a9bfd5; background: rgba(255, 255, 255, .05);
+  border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px; padding: 5px 4px; cursor: pointer; white-space: nowrap; }
+.pop .tabs .tab:hover { background: rgba(255, 255, 255, .1); }
+.pop .tabs .tab.on { color: #ffe6b0; border-color: rgba(255, 209, 102, .55); background: rgba(255, 209, 102, .14); font-weight: 600; }
+.pop .tabs .tab .tk { display: inline-block; min-width: 16px; padding: 0 3px; border-radius: 4px;
+  border: 1px solid currentColor; font-size: 9px; line-height: 13px; font-weight: 400; opacity: .7; }
+.pop .visual.mecha-stage.chips { height: 176px; margin-bottom: 6px; padding: 7px; box-sizing: border-box; }
+.pop .chipboard { position: absolute; inset: 7px; display: grid;
+  grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: 6px; }
+.pop .chipcell { position: relative; display: grid; place-items: center; border-radius: 8px;
+  background: rgba(9, 20, 34, .55); border: 1px solid rgba(255, 255, 255, .07); }
+.pop .chipcell.empty { background: rgba(9, 20, 34, .2); border-style: dashed; border-color: rgba(255, 255, 255, .1); }
+.pop .chipcell.core { background: rgba(26, 14, 32, .55); border-color: rgba(255, 209, 102, .32); box-shadow: inset 0 0 18px rgba(255, 110, 220, .15); }
+.pop .chipbtn { display: grid; place-items: center; width: 100%; height: 100%; padding: 0; border: 0;
+  background: transparent; border-radius: 8px; cursor: pointer; font: inherit; }
+.pop .chipbtn:hover { background: rgba(255, 255, 255, .07); }
+.pop .chipbtn .cwrap { position: relative; display: block; width: 42px; height: 42px; }
+.pop .chipbtn.core .cwrap { width: 48px; height: 48px; }
+.pop .chipbtn .cwrap img { width: 100%; height: 100%; display: block; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, .55)); }
+.pop .chipbtn.core .cwrap img { filter: drop-shadow(0 0 10px rgba(255, 110, 220, .6)) drop-shadow(0 3px 8px rgba(0, 0, 0, .55)); }
+.pop .chipbtn .clv { position: absolute; right: -7px; bottom: -4px; font-size: 8px; line-height: 12px; padding: 0 4px;
+  border-radius: 999px; color: #ffd166; background: rgba(8, 18, 30, .94); border: 1px solid rgba(255, 209, 102, .5); font-weight: 600; }
+.pop .chipcell .cempty { font-size: 9px; color: #66798c; }
+/* 芯片属性汇总：固定+随机词条合并，行数不可控 → 限高内部滚动，不挤占九宫格与底栏 */
+.pop .chipattrs { max-height: 84px; overflow: auto; }
+.pop .agrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.pop .attr { display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+  background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 6px; padding: 4px 7px; font-size: 10px; color: #cfe0f0; min-width: 0; }
+.pop .attr .an { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop .attr .av { flex: none; color: #ffd166; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 军阵图标（战鹰/毒蝎/狂鲨）：图标即身份，军阵名只进 title/aria；未配置不出图标 */
+.pop .fmicon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+  overflow: hidden; background: rgba(88, 176, 255, .12); border: 1px solid rgba(121, 193, 255, .3); }
+.pop .fmicon img { width: 100%; height: 100%; display: none; object-fit: contain; }
+.pop .fmicon.hasicon img { display: block; }
+.pop .fmicon.hasicon .uph { display: none; }
+.pop .fmicon .uph { font-size: 11px; line-height: 1; font-weight: 700; color: #9fd0ff; }
+/* 军阵九宫格（方案A）：46px 大图标 + 右下角数量胶囊，等级/名称只进 title */
+.pop .fgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.pop .fcell { position: relative; height: 60px; display: grid; place-items: center; min-width: 0;
+  background: rgba(255, 255, 255, .055); border: 1px solid rgba(255, 255, 255, .11); border-radius: 8px; }
+.pop .fcell.empty { background: rgba(255, 255, 255, .02); border-style: dashed;
+  border-color: rgba(255, 255, 255, .1); color: #66798c; font-size: 9px; }
+.pop .fcell .uico { position: relative; display: grid; place-items: center; width: 100%; height: 100%; }
+.pop .fcell .uico img { width: 46px; height: 46px; display: none; object-fit: contain;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, .5)); }
+.pop .fcell .uico.hasicon img { display: block; }
+.pop .fcell .uico.hasicon .uph { display: none; }
+/* 兵种图标未就绪：格内首字占位（图加载成功后 hasicon 隐藏占位） */
+.pop .fcell .uico .uph { font-size: 18px; line-height: 1; font-weight: 700; color: #9fd0ff; }
+.pop .fcell .uico.tank .uph { color: #ffd166; }
+.pop .fcell .cnum { position: absolute; right: 4px; bottom: 4px; font-size: 10px; font-weight: 600;
+  color: #ffd166; background: rgba(8, 18, 30, .88); border: 1px solid rgba(255, 209, 102, .38);
+  border-radius: 999px; padding: 0 5px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.pop .bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; margin: 2px 0 8px; }
+.pop .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #58b0ff, #79c1ff); }
+.pop .bar.good i { background: linear-gradient(90deg, #6fae3a, #a5e06a); }
+.pop .pill.info { color: #9cd2ff; background: rgba(88, 176, 255, .16); border-color: rgba(88, 176, 255, .4); }
+.pop .pill.off { color: #c3d0dc; background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .18); }
+.pop .opts { display: grid; gap: 6px; }
+/* 补员计划（P4）：计数行 + 执行进度 + 渠道行 + 未采用折叠 + 汇总 */
+.pop .cntline { font-size: 11px; color: #9fb9d2; margin-bottom: 6px; }
+/* 补员计划的英雄闸提示行：琥珀色，与计数行并列（兵员齐但英雄未归队时唯一动作提示） */
+.pop .herowarn {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px;
+  font-size: 11px; color: #3a2403; background: rgba(255, 209, 102, .9);
+  border-radius: 6px; padding: 5px 8px; margin: 0 0 6px; line-height: 1.35;
+}
+.pop .herowarn .hw-txt { flex: 1 1 120px; min-width: 0; }
+/* 执行中进度条：宽度=估算完成比；流动条纹表示仍在推进（等待推送时不显停滞） */
+.pop .prog {
+  height: 6px; border-radius: 3px; overflow: hidden;
+  background: rgba(255, 255, 255, .1); margin-bottom: 4px;
+}
+.pop .prog i {
+  display: block; height: 100%; width: 0; border-radius: 3px;
+  background: repeating-linear-gradient(45deg, #ffd166 0 8px, #e8a93c 8px 16px);
+  background-size: 200% 100%; animation: pc-flow 1.1s linear infinite;
+  transition: width .35s ease;
+}
+.pop .progtxt { font-size: 10px; color: #9fb9d2; margin-bottom: 6px; }
+@keyframes pc-flow { from { background-position: 0 0; } to { background-position: 32px 0; } }
+@media (prefers-reduced-motion: reduce) { .pop .prog i { animation: none; } }
+.pop .prog.done i { animation: none; background: linear-gradient(90deg, #e8a93c, #ffd166); }
+.pop .prog.done.aborted i { background: linear-gradient(90deg, #c76a53, #ffb08f); }
+.pop .chs { display: grid; gap: 4px; }
+.pop .ch {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px 8px;
+  background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 7px; padding: 4px 8px;
+}
+.pop .ch .nm { display: flex; align-items: flex-start; gap: 4px; flex: 1 1 auto; min-width: 0; font-size: 12px; color: #dce9f7; }
+.pop .ch .nm .ic { flex: none; width: 1em; text-align: center; line-height: 1.45; font-size: 11px; color: #9fc0e0; }
+.pop .ch.cur .nm .ic { color: #ffd166; }
+.pop .ch.next .nm .ic { color: #7f95aa; }
+.pop .ch .nm .lb { min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.pop .ch .take { flex: 0 0 auto; margin-left: auto; font-size: 12px; font-weight: 600; color: #ffd166; white-space: nowrap; text-align: right; line-height: 1.45; }
+/* 原因文本放宽到 12em（约 12 个汉字），一整句常见原因单行显示；仍放不下时由 flex-wrap 整块换到次行，不挤压渠道名 */
+.pop .ch .take.done { flex: 0 1 auto; font-weight: 400; color: #9fb9d2; white-space: normal; max-width: 12em; overflow-wrap: anywhere; }
+.pop .ch .subx { flex: 1 1 100%; padding-left: calc(1em + 4px); font-size: 10px; color: #8fa8c0; line-height: 1.4; overflow-wrap: anywhere; }
+.pop .ch .cost { flex: 1 1 100%; font-size: 10px; color: #8fa8c0; }
+.pop .fold { margin-top: 7px; font-size: 11px; color: #9fb3c8; }
+.pop .fold summary { cursor: pointer; color: #7fb8e6; }
+.pop .miss { margin-top: 4px; display: grid; gap: 3px; }
+.pop .miss .m { display: flex; justify-content: space-between; gap: 8px; }
+.pop .miss .m .r { color: #8399ad; text-align: right; }
+.pop .sum { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .12); font-size: 11px; color: #cfe0f0; }
+.pop .sum b { color: #ffd166; }
+.pop .note { margin-top: 5px; font-size: 10px; color: #8399ad; line-height: 1.45; }
+/* 多队列选择列表 */
+.pop .mlist { display: grid; gap: 5px; }
+.pop .mrow {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  background: rgba(255, 255, 255, .06); color: #dce9f7; border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 7px; padding: 7px 9px; font: inherit; text-align: left; cursor: pointer;
+}
+.pop .mrow:hover { background: rgba(255, 255, 255, .12); }
+.pop .mrow .mt { font-size: 12px; }
+.pop .mrow .ms { font-size: 10px; color: #9fb9d2; white-space: nowrap; }
+/* 计划页预留进度槽：.prog/.progtxt 未执行时也占位（空轨道 + 等高文案行），执行中填充后行位置不变 */
+.pop .progtxt { line-height: 14px; min-height: 14px; }
+.pop .notes { display: grid; gap: 3px; margin-top: 4px; font-size: 10px; color: #8399ad; line-height: 1.45; }
+/* 补员报告：渠道去留默认展示，「查看消耗」正文切材料汇总页；正文 flex 列内列表独立滚动 */
+.pop.report .bd { display: flex; flex-direction: column; overflow: hidden; }
+.pop.report .warnline, .pop.report .auto { flex: none; }
+.pop.report .chs { flex: 1 1 auto; min-height: 0; overflow: auto; align-content: start; }
+/* 查看消耗页：只按材料汇总（名称+数量），不列渠道归属；列表起点与渠道页一致 */
+.pop .costview { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.pop .costview .note { flex: none; margin-top: 6px; }
+.pop .ch.costm .nm .ic { width: 14px; }
+.pop .ch.costm .nm .ic img.ci { width: 13px; height: 13px; object-fit: contain; border-radius: 2px; vertical-align: -2px; }
+.pop .ch.costm .take { color: #ffd166; }
+.pop .hd { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.pop .hd .tt { margin-bottom: 0; }
+.pop .pill {
+  font-size: 9px; line-height: 1; padding: 3px 6px; border-radius: 999px;
+  border: 1px solid transparent; white-space: nowrap; font-weight: 600;
+}
+.pop .pill.ok { color: #a5e06a; background: rgba(143, 209, 79, .16); border-color: rgba(143, 209, 79, .4); }
+.pop .pill.warn { color: #ffb08f; background: rgba(200, 80, 63, .2); border-color: rgba(255, 160, 140, .4); }
+.pop .warnline { margin-top: 6px; font-size: 10px; color: #e39a7b; line-height: 1.4; }
+.pop .acts .close { background: rgba(255, 255, 255, .08); color: #e8f2ff; }
+.opt {
+  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+  background: rgba(255, 255, 255, .06); color: #dce9f7;
+  border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px;
+  padding: 7px 9px; font: inherit; text-align: left; cursor: pointer;
+}
+.opt:hover { background: rgba(255, 255, 255, .12); }
+.opt[aria-checked="true"] { border-color: #ffd166; background: rgba(255, 209, 102, .14); }
+.opt:disabled { opacity: .45; cursor: default; }
+.opt .nm { font-size: 12px; }
+.opt .cnt { font-size: 11px; color: #9fc0e0; white-space: nowrap; }
+.acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.acts .link {
+  font: inherit; font-size: 12px; border: 0; background: transparent; color: #7fb8e6;
+  cursor: pointer; padding: 6px 2px; margin-right: auto; white-space: nowrap;
+}
+.acts .link:hover { color: #a9d1f2; }
+.acts button {
+  font: inherit; font-size: 12px; border-radius: 7px; padding: 6px 12px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .08); color: #e8f2ff;
+  white-space: nowrap;
+}
+.acts .ok { background: linear-gradient(180deg, #ffe08a, #e8a93c); color: #3a2403; border-color: rgba(58, 36, 3, .4); font-weight: 600; }
+.acts .ok:disabled { opacity: .45; cursor: default; }
+/* 执行中「中断」：醒目但不求和确认，点即停发新包 */
+.acts .stop { background: rgba(200, 80, 63, .88); color: #fff; border-color: rgba(255, 160, 140, .45); font-weight: 600; }
+.acts .stop:disabled { opacity: .5; cursor: default; }
+/* 按钮内按键提示：主按钮=Y（Enter 也可触发），关闭不提示 Esc；用 currentColor 适配黄/红/灰底 */
+.acts .kbd {
+  display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 4px;
+  border: 1px solid currentColor; font: inherit; font-size: 10px; line-height: 14px;
+  font-weight: 400; opacity: .65; vertical-align: 1px;
+}
+.acts .kbd + .kbd { margin-left: 3px; }
+.toast {
+  position: fixed; z-index: 2; left: 50%; transform: translateX(-50%);
+  background: rgba(10, 24, 40, .92); color: #eaf2fb;
+  border: 1px solid rgba(255, 255, 255, .16); border-radius: 8px;
+  padding: 7px 14px; font-size: 12px; pointer-events: none;
+  opacity: 0; transition: opacity .18s ease;
+}
+.toast.on { opacity: 1; }
+.toast.err { border-color: rgba(255, 143, 77, .7); }
+
+
+html, body { margin: 0; background: #070f18; color: #dfeaf6; font: 13px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+.page { padding: 18px 22px 60px; }
+@media (max-width: 420px) { .page { padding: 10px 10px 40px; } }
+.page h1 { font-size: 18px; margin: 0 0 6px; }
+.page .lead { color: #93a9bf; font-size: 12px; margin: 0 0 16px; }
+.group { margin: 0 0 26px; }
+.group h2 { font-size: 14px; color: #9cd2ff; margin: 0 0 10px; font-weight: 600; }
+.rowcards { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+.cardwrap { width: 300px; }
+.cardwrap .cap { font-size: 11px; color: #8fa8c0; margin-top: 7px; line-height: 1.5; }
+.pop { position: relative !important; left: auto !important; top: auto !important; }
+/* ① 四格统计：第四格只留状态值；四格统一字号、居中 */
+.pop .stats.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pop .stats.four .stat { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 6px 4px; }
+.pop .stats.four .stat .k { font-size: 10px; }
+.pop .stats.four .stat .v { font-size: 13px; white-space: nowrap; }
+/* ② 英雄头像统一：固定 30px 圆 + 统一头顶裁切 */
+.pop .hero { width: 30px; height: 30px; overflow: hidden; }
+.pop .hero img { object-position: 50% 4%; transform: scale(1.14); }
+/* ③ 技能图加高；④ 护盾/阿米复用技能媒体带 */
+.pop .visual.city { height: 204px; }
+.pop .visual.city.item .va-gear { position: absolute; left: 50%; top: 50%; height: 138px; width: auto;
+  transform: translate(-50%, -50%); filter: drop-shadow(0 10px 16px rgba(0, 0, 0, .55)); }
+/* ⑤ 出征视角方案 B 的更大媒体 */
+.pop .visual.mecha-stage.march { height: 176px; }
+.pop .visual .va-mecha.march { height: 160px; }
+/* ⑦ 套装属性 */
+.pop .setlist { display: grid; gap: 4px; }
+.pop .setrow { display: flex; align-items: center; gap: 7px; font-size: 11px; color: #a9bfd5;
+  background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .09); border-radius: 7px; padding: 3px 8px; }
+.pop .setrow.on { color: #e6f2ff; background: rgba(143, 209, 79, .08); border-color: rgba(143, 209, 79, .35); }
+.pop .setrow .slv { flex: none; width: 30px; font-size: 10px; color: #9fb9d2; }
+.pop .setrow .sname { flex: 1; min-width: 0; }
+.pop .setrow .sval { color: #ffd166; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pop .setrow.on .sval { color: #a5e06a; }
+.pop .setrow .sbadge { flex: none; font-size: 9px; color: #8fa8c0; }
+.pop .setrow.on .sbadge { color: #8fd14f; }
+.pop .setrow.lock { opacity: .62; }
+/* ⑥ 芯片详情浮层（点击芯片弹出） */
+.pop.chipdetail { width: 272px; height: auto; }
+.pop .chipintro { display: flex; align-items: center; gap: 10px; background: rgba(255, 255, 255, .05);
+  border: 1px solid rgba(255, 255, 255, .1); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.pop .chipintro img { width: 52px; height: 52px; object-fit: contain; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, .55)); }
+.pop .chipintro .cin { font-size: 13px; font-weight: 700; color: #eaf2fb; }
+.pop .chipintro .cis { font-size: 10px; color: #8fa8c0; margin-top: 2px; }
+.pop .chipdetail .blocktitle { margin-top: 8px; }
+.pop .chiplayer { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center;
+  background: rgba(4, 10, 18, .58); border-radius: 10px; }
+.pop .chiplayer[hidden] { display: none; }
+/* ⑧ 芯片弧形摆放：核心居中，左右各三枚沿弧线错位；方案 B 叠加轻微扇形旋转 */
+.pop .chipboard.arc { position: absolute; inset: 7px; display: block; }
+.pop .chipboard.arc .chipcell { position: absolute; width: 44px; height: 44px; border-radius: 10px;
+  transform: translate(-50%, -50%) rotate(var(--rot, 0deg)); }
+.pop .chipboard.arc .chipcell.core { width: 64px; height: 64px; left: 50%; top: 50%; }
+.pop .chipboard.arc .chipbtn .cwrap { width: 38px; height: 38px; }
+.pop .chipboard.arc .chipbtn.core .cwrap { width: 56px; height: 56px; }
+.pop .chipboard.arc .l1 { left: 28%; top: 18%; }
+.pop .chipboard.arc .l2 { left: 22%; top: 50%; }
+.pop .chipboard.arc .l3 { left: 28%; top: 82%; }
+.pop .chipboard.arc .r1 { left: 72%; top: 18%; }
+.pop .chipboard.arc .r2 { left: 78%; top: 50%; }
+.pop .chipboard.arc .r3 { left: 72%; top: 82%; }
+.pop .chipboard.arc.rot .l1 { --rot: -6deg; }
+.pop .chipboard.arc.rot .l2 { --rot: -2deg; }
+.pop .chipboard.arc.rot .l3 { --rot: 6deg; }
+.pop .chipboard.arc.rot .r1 { --rot: 6deg; }
+.pop .chipboard.arc.rot .r2 { --rot: 2deg; }
+.pop .chipboard.arc.rot .r3 { --rot: -6deg; }
+
+</style>
+<div class="page">
+  <h1>战备坞改版预览（未改代码）</h1>
+  <p class="lead">样式取自线上 dock/view.js 的生产 STYLE；素材为本地预览资源。请确认以下设计口径，芯片弧形给出 A / B 两版。</p>
+
+  <div class="group"><h2>① 战斗预设：行军状态提升为第四个统计格（坐标作为小字副行）</h2>
+    <div class="rowcards">
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">战斗预设 · 战斗4</span><span class="pill info">行军中</span></div>
+  <div class="sub">行军 95 / 出征 95 · 无战损缺口</div>
+  <div class="stats four">
+    <div class="stat"><div class="k">行军</div><div class="v info">95</div></div>
+    <div class="stat"><div class="k">出征</div><div class="v ">95</div></div>
+    <div class="stat"><div class="k">缺口</div><div class="v ok">0</div></div>
+    <div class="stat"><div class="v">驻留</div></div>
+  </div>
+  <div class="bd">
+    <div class="section"><div class="blocktitle shead"><span class="fmicon" role="img" aria-label="战鹰"><span class="uph">阵</span></span><span>出征单位</span><span class="sp"></span><span class="hero"><img src="assets/hero-1.png" alt=""></span><span class="hero"><img src="assets/hero-2.png" alt=""></span><span class="hero"><img src="assets/hero-3.png" alt=""></span><span class="rnum">有效 95</span></div>
+    <div class="fgrid" role="group" aria-label="出征单位九宫格"><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×11</span></div><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×11</span></div><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×11</span></div><div class="fcell"><span class="uico air hasicon"><img src="assets/unit-air.png" alt=""><span class="uph">飞</span></span><span class="cnum">×11</span></div><div class="fcell"><span class="uico air hasicon"><img src="assets/unit-air.png" alt=""><span class="uph">飞</span></span><span class="cnum">×11</span></div><div class="fcell"><span class="uico air hasicon"><img src="assets/unit-air.png" alt=""><span class="uph">飞</span></span><span class="cnum">×10</span></div><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×10</span></div><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×10</span></div><div class="fcell"><span class="uico tank hasicon"><img src="assets/unit-tank.png" alt=""><span class="uph">坦</span></span><span class="cnum">×10</span></div></div></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">定位队列<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">四格：行军 / 出征 / 缺口 / 驻留；去掉「行军状态」标签，四格统一字号并居中。英雄头像统一 30px 圆、统一头顶裁切。</div></div>
+    </div>
+  </div>
+
+  <div class="group"><h2>③④ 技能卡片加高图片；护盾、阿米复用同一媒体带样式</h2>
+    <div class="rowcards">
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">集结战吼</span></div>
+  <div class="sub">可释放 · 今日剩余 1 次</div>
+  <div class="bd">
+    <div class="visual city"><span class="va-ph city">集</span><img class="va-city-back" src="assets/city-jijie.png" alt=""><img class="va-city" src="assets/city-jijie.png" alt=""><div class="va-city-scrim"></div></div>
+    <div class="blocktitle">技能效果</div>
+    <div class="auto"><span class="txt">出征士兵上限增加 <b>10</b></span></div>
+    <div class="chips"><span class="chip">持续时间 <b>30 分钟</b></span><span class="chip">每日次数 <b>1 次</b></span></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">释放<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">技能图片带 168 → 204px，下方留白收进图片。</div></div>
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">秘密武器护盾</span></div>
+  <div class="sub">可释放 · 手动确认</div>
+  <div class="bd">
+    <div class="visual city item"><span class="va-ph city">护</span><img class="va-city-back" src="assets/shield-skill.png" alt=""><img class="va-gear" src="assets/shield-skill.png" alt=""><div class="va-city-scrim"></div></div>
+    <div class="blocktitle">护盾效果</div>
+    <div class="auto"><span class="txt">开启后城市获得护盾，期间避免被侦察与攻击</span></div>
+    <div class="chips"><span class="chip">可用次数 <b>1 / 1</b></span><span class="chip">持续 <b>30 分钟</b></span><span class="chip">冷却 <b>10 分钟</b></span></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">开启护盾<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">护盾：复用技能卡的 204px 媒体带（虚化背景 + 居中大图标）与效果块/胶囊。</div></div>
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">阿米药剂</span></div>
+  <div class="sub">持有 ×3 · 可叠加时长</div>
+  <div class="bd">
+    <div class="visual city item"><span class="va-ph city">阿</span><img class="va-city-back" src="assets/potion-5101101.png" alt=""><img class="va-gear" src="assets/potion-5101101.png" alt=""><div class="va-city-scrim"></div></div>
+    <div class="blocktitle">道具效果</div>
+    <div class="auto"><span class="txt">使用后，部队攻击力提升 <b>10%</b>，持续 30 分钟，可叠加</span></div>
+    <div class="chips"><span class="chip">持有 <b>×3</b></span><span class="chip">单次时长 <b>30 分钟</b></span><span class="chip">状态 <b>未生效</b></span></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">使用<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">阿米药剂：同一媒体带与信息结构，仅效果文案与参数不同。</div></div>
+    </div>
+  </div>
+
+  <div class="group"><h2>⑤ 机甲出征中：方案 A（四格 + 保留战力/部件/芯片）</h2>
+    <div class="rowcards">
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">机甲 · 流光骑士LP-4</span><span class="pill info">出征中</span></div>
+  <div class="sub">行军中 · 驻留 (354, 472)</div>
+  <div class="stats four">
+    <div class="stat"><div class="k">血量</div><div class="v info">100%</div></div>
+    <div class="stat"><div class="k">队列</div><div class="v ">1 支</div></div>
+    <div class="stat"><div class="k">状态</div><div class="v info">驻留</div></div>
+    <div class="stat"><div class="k">坐标</div><div class="v">354,472</div></div>
+  </div>
+  <div class="bd">
+    <div class="tabs" role="tablist" aria-label="机甲视图"><button type="button" class="tab on" role="tab" aria-selected="true"><span class="tk">1</span>机甲</button><button type="button" class="tab" role="tab" aria-selected="false"><span class="tk">2</span>芯片组</button></div>
+    <div class="visual mecha-stage sm" aria-hidden="true"><img class="va va-mecha sm" src="assets/mecha-1002.png" alt=""></div>
+    <div class="bar"><i style="width:100%"></i></div>
+    <div class="rows"><div class="rowline"><span class="rk">战力</span><span class="rv info">2.26M</span></div><div class="rowline"><span class="rk">部件完好</span><span class="rv ">9 / 9</span></div><div class="rowline"><span class="rk">芯片</span><span class="rv ">7 枚 · 套装 4 件</span></div></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">定位队列<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">stats 四格：血量 / 队列 / 状态 / 坐标；下方保持战力 / 部件 / 芯片行。注：截图中「部件 9 / 4」是总槽位口径异常，实现时会修正为 9 / 9。</div></div>
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">机甲 · 流光骑士LP-4</span><span class="pill info">出征中</span></div>
+  <div class="sub">行军中 · 驻留 (354, 472)</div>
+  <div class="stats four">
+    <div class="stat"><div class="k">血量</div><div class="v info">100%</div></div>
+    <div class="stat"><div class="k">队列</div><div class="v ">1 支</div></div>
+    <div class="stat"><div class="k">状态</div><div class="v info">驻留</div></div>
+    <div class="stat"><div class="k">坐标</div><div class="v">354,472</div></div>
+  </div>
+  <div class="bd">
+    <div class="tabs" role="tablist" aria-label="机甲视图"><button type="button" class="tab on" role="tab" aria-selected="true"><span class="tk">1</span>机甲</button><button type="button" class="tab" role="tab" aria-selected="false"><span class="tk">2</span>芯片组</button></div>
+    <div class="visual mecha-stage march" aria-hidden="true"><img class="va va-mecha march" src="assets/mecha-1002.png" alt=""></div>
+    <div class="bar"><i style="width:100%"></i></div>
+    <div class="rows"><div class="rowline"><span class="rk">芯片</span><span class="rv ">7 枚 · 套装 4 件</span></div></div>
+  </div>
+  <div class="acts"><button type="button" class="ok">定位队列<kbd class="kbd">Y</kbd></button><button type="button" class="close">关闭</button></div>
+</div><div class="cap">方案 B：出征视角——四格 + 大图 + 血条 + 定位，不列静态的战力/部件行（只留芯片概括）。</div></div>
+    </div>
+  </div>
+
+  <div class="group"><h2>⑥⑦⑧ 芯片组：弧形摆放（A 纯弧线 / B 扇形弧线）+ 套装属性 + 芯片浮层</h2>
+    <div class="rowcards">
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">机甲 · 流光骑士LP-4</span><span class="pill ok">可战</span></div>
+  <div class="sub">状态正常，可随时出征</div>
+  <div class="bd">
+    <div class="tabs" role="tablist" aria-label="机甲视图"><button type="button" class="tab" role="tab" aria-selected="false"><span class="tk">1</span>机甲</button><button type="button" class="tab on" role="tab" aria-selected="true"><span class="tk">2</span>芯片组</button></div>
+    <div class="visual mecha-stage chips" aria-hidden="true"><div class="chipboard arc" role="group" aria-label="机甲芯片组（弧形摆放）"><div class="chipcell core core"><button type="button" class="chipbtn core" data-chip><span class="cwrap"><img src="assets/chip-qiankun.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l1"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-bishou.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l2"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-chuanjia.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l3"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-modaoshi.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r1"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-poshi.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r2"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-shield.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r3"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-zhandao.png" alt=""><span class="clv">Lv25</span></span></button></div></div></div>
+    
+<div class="section"><div class="blocktitle">套装属性<span class="r">破军 4 件</span></div>
+<div class="setlist">
+<div class="setrow on"><span class="slv">2 件</span><span class="sname">机甲攻击</span><span class="sval">+5%</span><span class="sbadge">已激活</span></div>
+<div class="setrow on"><span class="slv">4 件</span><span class="sname">机甲生命</span><span class="sval">+10%</span><span class="sbadge">已激活</span></div>
+<div class="setrow lock"><span class="slv">6 件</span><span class="sname">机甲防御</span><span class="sval">+15%</span><span class="sbadge">4 / 6</span></div>
+</div></div>
+  </div>
+  <div class="acts"><button type="button" class="close">关闭</button></div>
+  <div class="chiplayer" hidden><div class="pop chipdetail">
+  <div class="hd"><span class="tt">芯片 · 苍穹之刃</span><span class="pill ok">Lv.25</span></div>
+  <div class="sub">4 号位 · 破军套装</div>
+  <div class="bd">
+    <div class="chipintro"><img src="assets/chip-poshi.png" alt=""><div><div class="cin">苍穹之刃</div><div class="cis">橙色 · 最高 Lv.30</div></div></div>
+    <div class="blocktitle">固定词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">机甲攻击</span><span class="rv info">+8%</span></div><div class="rowline"><span class="rk">机甲生命</span><span class="rv info">+6%</span></div></div>
+    <div class="blocktitle">随机词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">暴击伤害</span><span class="rv ">+12%</span></div><div class="rowline"><span class="rk">机甲防御</span><span class="rv ">+1200</span></div></div>
+  </div>
+  <div class="acts"><button type="button" class="close">关闭</button></div></div></div>
+</div><div class="cap">方案 A：核心居中，左右各三枚只做轻微弧线错位（中间比上下各外扩约 18px，不旋转）。下方为「套装属性」激活展示。预览中可点芯片试浮层。</div></div>
+      <div class="cardwrap">
+<div class="pop">
+  <div class="hd"><span class="tt">机甲 · 流光骑士LP-4</span><span class="pill ok">可战</span></div>
+  <div class="sub">状态正常，可随时出征</div>
+  <div class="bd">
+    <div class="tabs" role="tablist" aria-label="机甲视图"><button type="button" class="tab" role="tab" aria-selected="false"><span class="tk">1</span>机甲</button><button type="button" class="tab on" role="tab" aria-selected="true"><span class="tk">2</span>芯片组</button></div>
+    <div class="visual mecha-stage chips" aria-hidden="true"><div class="chipboard arc rot" role="group" aria-label="机甲芯片组（弧形摆放）"><div class="chipcell core core"><button type="button" class="chipbtn core" data-chip><span class="cwrap"><img src="assets/chip-qiankun.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l1"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-bishou.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l2"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-chuanjia.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell l3"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-modaoshi.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r1"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-poshi.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r2"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-shield.png" alt=""><span class="clv">Lv25</span></span></button></div><div class="chipcell r3"><button type="button" class="chipbtn" data-chip><span class="cwrap"><img src="assets/chip-zhandao.png" alt=""><span class="clv">Lv25</span></span></button></div></div></div>
+    
+<div class="section"><div class="blocktitle">套装属性<span class="r">破军 4 件</span></div>
+<div class="setlist">
+<div class="setrow on"><span class="slv">2 件</span><span class="sname">机甲攻击</span><span class="sval">+5%</span><span class="sbadge">已激活</span></div>
+<div class="setrow on"><span class="slv">4 件</span><span class="sname">机甲生命</span><span class="sval">+10%</span><span class="sbadge">已激活</span></div>
+<div class="setrow lock"><span class="slv">6 件</span><span class="sname">机甲防御</span><span class="sval">+15%</span><span class="sbadge">4 / 6</span></div>
+</div></div>
+  </div>
+  <div class="acts"><button type="button" class="close">关闭</button></div>
+  <div class="chiplayer" hidden><div class="pop chipdetail">
+  <div class="hd"><span class="tt">芯片 · 苍穹之刃</span><span class="pill ok">Lv.25</span></div>
+  <div class="sub">4 号位 · 破军套装</div>
+  <div class="bd">
+    <div class="chipintro"><img src="assets/chip-poshi.png" alt=""><div><div class="cin">苍穹之刃</div><div class="cis">橙色 · 最高 Lv.30</div></div></div>
+    <div class="blocktitle">固定词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">机甲攻击</span><span class="rv info">+8%</span></div><div class="rowline"><span class="rk">机甲生命</span><span class="rv info">+6%</span></div></div>
+    <div class="blocktitle">随机词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">暴击伤害</span><span class="rv ">+12%</span></div><div class="rowline"><span class="rk">机甲防御</span><span class="rv ">+1200</span></div></div>
+  </div>
+  <div class="acts"><button type="button" class="close">关闭</button></div></div></div>
+</div><div class="cap">方案 B：同弧线位置，六枚外围芯片沿弧面轻微旋转（上下 ±6°，中间 ±2°），左右镜像。</div></div>
+      <div class="cardwrap">
+<div class="pop chipdetail">
+  <div class="hd"><span class="tt">芯片 · 苍穹之刃</span><span class="pill ok">Lv.25</span></div>
+  <div class="sub">4 号位 · 破军套装</div>
+  <div class="bd">
+    <div class="chipintro"><img src="assets/chip-poshi.png" alt=""><div><div class="cin">苍穹之刃</div><div class="cis">橙色 · 最高 Lv.30</div></div></div>
+    <div class="blocktitle">固定词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">机甲攻击</span><span class="rv info">+8%</span></div><div class="rowline"><span class="rk">机甲生命</span><span class="rv info">+6%</span></div></div>
+    <div class="blocktitle">随机词条</div>
+    <div class="rows"><div class="rowline"><span class="rk">暴击伤害</span><span class="rv ">+12%</span></div><div class="rowline"><span class="rk">机甲防御</span><span class="rv ">+1200</span></div></div>
+  </div>
+  <div class="acts"><button type="button" class="close">关闭</button></div></div><div class="cap">芯片浮层：单枚芯片的固定词条 + 随机词条；点芯片格打开，关闭回九宫格。</div></div>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelectorAll('.chipcell .chipbtn').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var pop = btn.closest('.pop');
+    var layer = pop && pop.querySelector('.chiplayer');
+    if (layer) layer.hidden = false;
+  });
+});
+document.querySelectorAll('.chiplayer').forEach(function (layer) {
+  layer.addEventListener('click', function () { layer.hidden = true; });
+});
+window.addEventListener('load', function () {
+  var rows = [];
+  document.querySelectorAll('.cardwrap').forEach(function (w) {
+    var p = w.querySelector('.pop');
+    if (!p) return;
+    var bd = p.querySelector('.bd');
+    var cap = w.querySelector('.cap');
+    var four = p.querySelector('.stats.four');
+    var cells = null;
+    if (four) {
+      cells = Array.from(four.querySelectorAll('.stat')).map(function (c) {
+        var v = c.querySelector('.v');
+        return { w: c.clientWidth, tw: v ? v.scrollWidth : -1 };
+      });
+    }
+    rows.push({
+      cap: cap ? cap.textContent.slice(0, 12) : '',
+      w: p.offsetWidth,
+      h: p.offsetHeight,
+      bd: bd ? bd.clientHeight : -1,
+      scroll: bd ? bd.scrollHeight : -1,
+      cells: cells,
+    });
+  });
+  var pre = document.createElement('pre');
+  pre.id = 'measure';
+  pre.style.cssText = 'font:11px monospace;color:#9cd2ff;white-space:pre-wrap;padding:0 22px';
+  pre.textContent = JSON.stringify(rows, null, 0);
+  document.body.appendChild(pre);
+});
+</script>
+</html>

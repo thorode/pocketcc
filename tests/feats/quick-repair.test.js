@@ -31,7 +31,7 @@ globalThis.setInterval = (fn, ms, ...rest) => {
   return h;
 };
 
-const mod = await import('../../extension/src/feats/player/quick-repair/index.js');
+const mod = await import('../../extension/src/core/repair/index.js');
 const {
   normalize,
   migrateConfig,
@@ -77,7 +77,6 @@ const {
   parseResourceShort,
   affordableUnits,
   affordablePrefix,
-  pickSpeedItem,
   itemSpeedParam,
   goldPlannedFor,
   planActions,
@@ -283,9 +282,12 @@ test('baseWaitEntries：type===1 && orderId!=="0" && state===0；key=id#orderId#
   const unitOf = (oid) => ({
     arm: oid === 'a' ? 'navy' : 'land',
     tier: oid === 'b' ? 'thor' : 'normal',
+    armyId: oid === 'a' ? 101001 : 0,
   });
   const r = baseWaitEntries(queues, unitOf);
-  assert.deepEqual(r, [{ id: '11', key: '11#a#100', orderId: 'a', arm: 'navy', tier: 'normal' }]);
+  assert.deepEqual(r, [
+    { id: '11', key: '11#a#100', orderId: 'a', armyId: 101001, arm: 'navy', tier: 'normal' },
+  ]);
   // 同槽再次受伤（endTime 变）→ 新令牌
   const again = baseWaitEntries(
     [{ id: '11', orderId: 'a', endTime: 101, type: ORDER_TYPE_HEAL, state: 0 }],
@@ -302,11 +304,15 @@ test('baseRepairEntries：state1 逐队列剩余秒，type 缺失容忍；server
     { id: '3', orderId: '0', state: 1, endTime: 9999, type: ORDER_TYPE_HEAL },
     { id: '4', orderId: 'd', state: 0, endTime: 5000, type: ORDER_TYPE_HEAL },
   ];
-  const unitOf = (oid) => ({ arm: 'land', tier: oid === 'b' ? 'thor' : 'normal' });
+  const unitOf = (oid) => ({
+    arm: 'land',
+    tier: oid === 'b' ? 'thor' : 'normal',
+    armyId: oid === 'a' ? 101002 : 101003,
+  });
   const r = baseRepairEntries(queues, 500, unitOf);
   assert.deepEqual(r, [
-    { id: '1', arm: 'land', tier: 'normal', left: 500 },
-    { id: '2', arm: 'land', tier: 'thor', left: 300 },
+    { id: '1', armyId: 101002, arm: 'land', tier: 'normal', left: 500 },
+    { id: '2', armyId: 101003, arm: 'land', tier: 'thor', left: 300 },
   ]);
   const z = baseRepairEntries(queues, 0, unitOf);
   assert.equal(z[0].left, 0);
@@ -324,16 +330,18 @@ test('csb 条目：st===0 待修 / st>0 在修；army 缺失按雷神兜底；ke
     ],
   };
   const unitOf = (uuid) =>
-    uuid === 'a' ? { arm: 'navy', tier: 'thor' } : { arm: 'air', tier: 'thor' };
+    uuid === 'a'
+      ? { arm: 'navy', tier: 'thor', armyId: 101004 }
+      : { arm: 'air', tier: 'thor', armyId: uuid === 'b' ? 101005 : 101006 };
   const wait = csbWaitEntries(data, unitOf);
   assert.deepEqual(wait, [
-    { id: '10', key: '10#a#0', arm: 'navy', tier: 'thor' },
-    { id: '11', key: '11##0', arm: 'land', tier: 'thor' },
+    { id: '10', key: '10#a#0', armyId: 101004, arm: 'navy', tier: 'thor' },
+    { id: '11', key: '11##0', armyId: 0, arm: 'land', tier: 'thor' },
   ]);
   const repair = csbRepairEntries(data, 1794125551 - 3600, unitOf);
   assert.deepEqual(repair, [
-    { id: '20', arm: 'air', tier: 'thor', left: 3600 },
-    { id: '21', arm: 'air', tier: 'thor', left: 0 },
+    { id: '20', armyId: 101005, arm: 'air', tier: 'thor', left: 3600 },
+    { id: '21', armyId: 101006, arm: 'air', tier: 'thor', left: 0 },
   ]);
   assert.deepEqual(csbWaitEntries(null, unitOf), []);
   assert.deepEqual(csbRepairEntries({ queues: null }, 1, unitOf), []);
@@ -346,18 +354,110 @@ test('avaEntries：6310 list 按 state 拆 wait/repairing，orderId=0 空槽跳�
     { id: 'x1', orderId: 'x1', state: 1, endTime: 1000 },
     { id: 'slot', orderId: '0', state: 0, endTime: 0 },
   ];
-  const unitOf = (oid) => ({ arm: 'land', tier: oid === 't1' ? 'thor' : 'normal' });
+  const unitOf = (oid) => ({
+    arm: 'land',
+    tier: oid === 't1' ? 'thor' : 'normal',
+    armyId: oid === 'a1' ? 101007 : oid === 't1' ? 101008 : 101009,
+  });
   const r = avaEntries(list, 500, unitOf);
   assert.deepEqual(r.wait, [
-    { id: 'a1', orderId: 'a1', arm: 'land', tier: 'normal' },
-    { id: 't1', orderId: 't1', arm: 'land', tier: 'thor' },
+    { id: 'a1', orderId: 'a1', armyId: 101007, arm: 'land', tier: 'normal' },
+    { id: 't1', orderId: 't1', armyId: 101008, arm: 'land', tier: 'thor' },
   ]);
-  assert.deepEqual(r.repairing, [{ id: 'x1', arm: 'land', tier: 'normal', left: 500 }]);
+  assert.deepEqual(r.repairing, [
+    { id: 'x1', armyId: 101009, arm: 'land', tier: 'normal', left: 500 },
+  ]);
   assert.equal(sumLeft(r.repairing), 500);
   assert.equal(sumLeft([{ left: 0 }, { left: -3 }]), 0);
   assert.equal(isThorBand('thor'), true);
   assert.equal(isThorBand('normal'), false);
   assert.deepEqual(avaEntries(null, 0, unitOf), { wait: [], repairing: [] });
+});
+
+test('baseWaitEntries：est 回调按四级预估挂 estSec/estSrc，未知不挂字段', () => {
+  const queues = [
+    { id: '11', orderId: 'a', endTime: 100, type: ORDER_TYPE_HEAL, state: 0 },
+    { id: '22', orderId: 'b', endTime: 200, type: ORDER_TYPE_HEAL, state: 0 },
+    { id: '33', orderId: 'c', endTime: 300, type: ORDER_TYPE_HEAL, state: 0 },
+  ];
+  const unitOf = () => ({ arm: 'land', tier: 'normal', armyId: 101001 });
+  const r = baseWaitEntries(queues, unitOf, (u, q) => {
+    if (q.orderId === 'a') return { sec: 3600.2, src: 'server' };
+    if (q.orderId === 'b') return { sec: 0, src: 'estimate' };
+    return null;
+  });
+  assert.equal(r[0].estSec, 3601);
+  assert.equal(r[0].estSrc, 'server');
+  assert.equal('estSec' in r[1], false);
+  assert.equal('estSec' in r[2], false);
+});
+
+test('hospitalByArmy：按 ARMY 规格聚合，待修预估升序、未知计 waitUnknown，在修剩余升序', () => {
+  const h = mod.hospitalByArmy(
+    [
+      { id: 'w1', armyId: 101001, estSec: 7200 },
+      { id: 'w2', armyId: 101001, estSec: 3600 },
+      { id: 'w3', armyId: 101001 },
+      { id: 'x1', armyId: 0, estSec: 999 },
+    ],
+    [
+      { id: 'r1', armyId: 101001, left: 600 },
+      { id: 'r2', armyId: 101001, left: 60 },
+    ],
+  );
+  assert.deepEqual(h[101001], {
+    wait: 3,
+    waitList: [3600, 7200],
+    waitUnknown: 1,
+    repairing: 2,
+    leftList: [60, 600],
+    leftSec: 660,
+  });
+  // armyId=0（拿不到部队对象）不归任何规格，不猜
+  assert.equal(h[0], undefined);
+});
+
+test('hospitalByArmy：时长已知的待修条目按 repair_cost 汇总材料，时长未知不计', () => {
+  const h = mod.hospitalByArmy(
+    [
+      { id: 't1', armyId: 101008, estSec: 3600, repairCost: '20|400,5|250000' },
+      { id: 't2', armyId: 101008, estSec: 7200, repairCost: '20|400,5|250000' },
+      // 时长未知：开修+加速链选不到它，材料不预估（不猜）
+      { id: 't3', armyId: 101008, repairCost: '20|400,5|250000' },
+      // 同一规格里普通兵无材料条目：只计台数，不计材料
+      { id: 'n1', armyId: 101001, estSec: 600 },
+    ],
+    [],
+  );
+  assert.deepEqual(h[101008], {
+    wait: 3,
+    waitList: [3600, 7200],
+    waitUnknown: 1,
+    repairing: 0,
+    leftList: [],
+    leftSec: 0,
+    material: { 20: 800, 5: 500000 },
+    materialWait: 2,
+  });
+  // 无材料规格保持既有桶形状（不多出 material 字段）
+  assert.equal('material' in h[101001], false);
+  assert.equal(h[101001].waitList.length, 1);
+});
+
+test('baseWaitEntries：unitOf 带 repairCost 才挂字段（普通兵空串保持既有形状）', () => {
+  const queues = [
+    { id: 't1', orderId: 't', endTime: 1, type: ORDER_TYPE_HEAL, state: 0 },
+    { id: 'n1', orderId: 'n', endTime: 2, type: ORDER_TYPE_HEAL, state: 0 },
+  ];
+  const unitOf = (oid) => ({
+    arm: 'land',
+    tier: oid === 't' ? 'thor' : 'normal',
+    armyId: 101008,
+    repairCost: oid === 't' ? '20|400,5|250000' : '',
+  });
+  const r = baseWaitEntries(queues, unitOf);
+  assert.equal(r[0].repairCost, '20|400,5|250000');
+  assert.equal('repairCost' in r[1], false);
 });
 
 // ─────────────────────────── 1785 额度投影 ───────────────────────────
@@ -553,24 +653,6 @@ test('estimateGold：ceil(秒/60×rate) 至少 1；rate<=0 或 leftSec<=0 返回
   assert.equal(estimateGold(100, -3), 0);
 });
 
-test('pickSpeedItem：取持有最多者，并列取 id 小；无持有/非法行跳过，空则 null', () => {
-  const held = [
-    { id: 920002, amount: 10 },
-    { id: 920001, amount: 10 },
-    { id: 920003, amount: 3 },
-    { id: 0, amount: 99 },
-    { id: 920004, amount: 0 },
-    null,
-  ];
-  const r = pickSpeedItem(held);
-  assert.equal(r.itemId, 920001);
-  assert.equal(r.amount, 10);
-  assert.equal(r.usable, 10);
-  assert.equal(pickSpeedItem([{ id: 920005, amount: 0 }]), null);
-  assert.equal(pickSpeedItem([]), null);
-  assert.equal(pickSpeedItem(null), null);
-});
-
 test('itemSpeedParam：本地全量=null、本地单条=id、跨服全量="1|0"/"1,type"、跨服单条="1|"+id', () => {
   assert.equal(itemSpeedParam(false, '555'), '555');
   assert.equal(itemSpeedParam(true, '555'), '1|555');
@@ -599,6 +681,46 @@ test('takeItem：时间池折算受持有量与单次上限双封顶；para1 不
   assert.ok(takeItem(null, 100).err);
   assert.ok(takeItem({ si, left: 0 }, 100).err);
   assert.ok(takeItem({ si: { itemId: 1, secPerUse: 600 }, left: 0 }, 100).err);
+});
+
+test('takeItem：多类型候选按批次选「整批覆盖且溢出最少」；无类型可整批覆盖时退回最大覆盖者部分加速', () => {
+  const mk = () => ({
+    si: { itemId: 510002, secPerUse: 28800, useMax: 10000 },
+    left: 50,
+    items: [
+      { itemId: 510000, amount: 1000, secPerUse: 300, useMax: 10000 },
+      { itemId: 510002, amount: 50, secPerUse: 28800, useMax: 10000 },
+    ],
+  });
+  // 600s：5min×2 刚好覆盖（溢出 0），8h×1 溢出 28200 → 选 5min
+  const short = takeItem(mk(), 600);
+  assert.equal(short.num, 2);
+  assert.equal(short.si.itemId, 510000);
+  assert.equal(short.si.secPerUse, 300);
+  // 27,520s：5min 需 92 枚（持有 1000 够）溢出 80；8h 需 1 枚溢出 1280 → 仍选 5min
+  const mid = takeItem(mk(), 27520);
+  assert.equal(mid.si.itemId, 510000);
+  assert.equal(mid.num, 92);
+  // 30×27,520s：5min 需 2752 枚 > 持有 1000 → 8h×29 可整批覆盖 → 选 510002
+  const p = mk();
+  const long = takeItem(p, 30 * 27520);
+  assert.equal(long.si.itemId, 510002);
+  assert.equal(long.num, 29);
+  assert.equal(p.items[1].amount, 21);
+  // 无任何类型可整批覆盖：退回覆盖量最大者做部分加速（服务器按队列顺序贪心消耗时间池）
+  const partial = takeItem(
+    {
+      si: { itemId: 510002, secPerUse: 28800, useMax: 10000 },
+      left: 1,
+      items: [
+        { itemId: 510000, amount: 2, secPerUse: 300, useMax: 10000 },
+        { itemId: 510002, amount: 1, secPerUse: 28800, useMax: 10000 },
+      ],
+    },
+    100000,
+  );
+  assert.equal(partial.si.itemId, 510002);
+  assert.equal(partial.num, 1);
 });
 
 test('makeBudget：钻石原值、普通医院道具池取 usable、无双道具池取 amount', () => {
@@ -735,6 +857,7 @@ test('planBase speed 钻石（同档一致）：一笔 151 全量，估价扣预
   assert.deepEqual(sp.body, {});
   assert.equal(sp.all, true);
   assert.deepEqual(sp.pendingTokens, ['1', '2']);
+  assert.deepEqual(sp.coverIds, ['1', '2']);
   assert.equal(sp.goldCost, 4); // ceil(120/60×2)
   assert.ok(goldPlannedFor(actions, false));
 });
@@ -797,6 +920,8 @@ test('planBase speed 道具（同档一致）：815 全量 param=null，枚数=c
   assert.deepEqual(sp.body, { itemid: 510002, amount: 3, param: null });
   assert.equal(sp.all, true);
   assert.deepEqual(sp.pendingTokens, ['1', '2']);
+  // 修复台数只算活跃队列：剩余 0 的过期槽不并入
+  assert.deepEqual(sp.coverIds, ['1']);
   assert.equal(budget.h.left, 97);
 });
 
@@ -885,6 +1010,7 @@ test('planCsb speed 钻石：1428 全量 {}；道具：815 param="1|0"（跨服�
   assert.deepEqual(g.body, {});
   assert.equal(g.all, true);
   assert.deepEqual(g.pendingTokens, ['20']);
+  assert.deepEqual(g.coverIds, ['20']);
   assert.equal(g.goldCost, 4);
 
   const snap2 = snapOf({
@@ -898,6 +1024,7 @@ test('planCsb speed 钻石：1428 全量 {}；道具：815 param="1|0"（跨服�
   assert.ok(it);
   assert.equal(it.cmd, CMD_ITEM_USE);
   assert.deepEqual(it.body, { itemid: 510002, amount: 2, param: '1|0' });
+  assert.deepEqual(it.coverIds, ['20']);
 });
 
 // ─────────────────────────── 无双修理厂 ───────────────────────────
@@ -1126,6 +1253,212 @@ test('planActions：钻石预算三场地共享——基地先扣后抢修车间
     false,
   );
   assert.ok(reasons.some((r) => /gold 1 < estimate 4 \(csb\)/.test(r)));
+});
+
+test('planActions(intent)：只按 armyId 开修/加速，绕过维修矩阵与钻石日上限余额', () => {
+  const snap = snapOf({
+    // 维修矩阵全关 + 钻石日上限已耗尽（gold=0）：自动循环不会动，战备坞意图照样只碰目标军种
+    mcfg: normalize({ repairBase: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 } }),
+    gold: 0,
+    goldRaw: 100,
+    baseWait: [
+      { id: 't1', key: 't1#a#1', orderId: 'a', armyId: 905103, arm: 'land', tier: 'thor' },
+      { id: 'b1', key: 'b1#b#1', orderId: 'b', armyId: 101001, arm: 'land', tier: 'normal' },
+    ],
+    baseRepair: [
+      { id: 'q1', armyId: 905103, arm: 'land', tier: 'thor', left: 60 },
+      { id: 'q2', armyId: 101001, arm: 'land', tier: 'normal', left: 60 },
+      { id: 'q3', armyId: 905103, arm: 'land', tier: 'thor', left: 30 },
+    ],
+  });
+  // speedMax=1：只加速目标军种剩余最短的一条，与计划展示的 take 对齐
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'gold', speedMax: 1 });
+  const heal = actions.find((a) => a.kind === KIND.HEAL_BASE);
+  assert.deepEqual(heal.body, { ids: ['t1'] });
+  const sp = actions.find((a) => a.kind === KIND.SPEED_GOLD_BASE);
+  assert.ok(sp);
+  // 全量 151 会连带其它军种，按军种执行只能逐队列点名 124
+  assert.equal(sp.cmd, CMD_ORDER_QUEUE_SPEED_UP);
+  assert.deepEqual(sp.body, { id: 'q3', useGold: 1 });
+  assert.equal(sp.goldCost, 1);
+  assert.equal(sp.all, undefined);
+  assert.equal(actions.filter((a) => a.kind === KIND.SPEED_GOLD_BASE).length, 1);
+});
+
+test('planActions(intent)：healMax 多场地共享——基地先修满，抢修车间不再修', () => {
+  const snap = snapOf({
+    mcfg: normalize({}),
+    baseWait: [
+      { id: 'b1', key: 'b1#a#1', orderId: 'a', armyId: 905103, arm: 'land', tier: 'thor' },
+      { id: 'b2', key: 'b2#b#1', orderId: 'b', armyId: 905103, arm: 'land', tier: 'thor' },
+    ],
+    csbWait: [{ id: 'c1', key: 'c1#c#0', armyId: 905103, arm: 'land', tier: 'thor' }],
+  });
+  const { actions, reasons } = planActions(snap, { armyId: 905103, speed: null, healMax: 2 });
+  assert.deepEqual(actions.find((a) => a.kind === KIND.HEAL_BASE).body, { ids: ['b1', 'b2'] });
+  assert.equal(
+    actions.some((a) => a.kind === KIND.HEAL_CSB),
+    false,
+  );
+  assert.ok(reasons.some((r) => /csb: heal budget exhausted/.test(r)));
+});
+
+test('planActions(intent)：抢修车间全量加速遇到其它军种在修队列 → 跳过，绝不连带', () => {
+  const snap = snapOf({
+    mcfg: normalize({}),
+    goldRaw: 1000,
+    csbWait: [
+      { id: 'c1', key: 'c1#a#0', armyId: 905103, arm: 'land', tier: 'thor' },
+      { id: 'c2', key: 'c2#b#0', armyId: 101001, arm: 'land', tier: 'thor' },
+    ],
+    csbRepair: [
+      { id: 'r1', armyId: 905103, arm: 'land', tier: 'thor', left: 60 },
+      { id: 'r2', armyId: 101001, arm: 'land', tier: 'thor', left: 60 },
+    ],
+  });
+  const { actions, reasons } = planActions(snap, { armyId: 905103, speed: 'gold' });
+  const heal = actions.find((a) => a.kind === KIND.HEAL_CSB);
+  assert.deepEqual(heal.body, { ids: ['c1'] });
+  assert.equal(
+    actions.some((a) => a.kind === KIND.SPEED_GOLD_CSB),
+    false,
+  );
+  assert.ok(reasons.some((r) => /would touch other armies/.test(r)));
+});
+
+test('planActions(intent)：基地场地独占且全覆盖 → 151 整场一笔（不再逐队列 124）', () => {
+  const snap = snapOf({
+    goldRaw: 1000,
+    baseRepair: [
+      { id: 'q1', armyId: 905103, arm: 'land', tier: 'thor', left: 60 },
+      { id: 'q2', armyId: 905103, arm: 'land', tier: 'thor', left: 30 },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'gold' });
+  const sp = actions.find((a) => a.kind === KIND.SPEED_GOLD_BASE);
+  assert.equal(sp.cmd, CMD_ORDER_QUEUE_ING_DONE);
+  assert.deepEqual(sp.body, {});
+  assert.equal(sp.all, true);
+  assert.deepEqual(sp.pendingTokens, ['q1', 'q2']);
+  assert.equal(sp.goldCost, 3); // ceil(90/60×2)
+  assert.equal(actions.filter((a) => a.kind === KIND.SPEED_GOLD_BASE).length, 1);
+});
+
+test('planActions(intent)：基地场地独占且全覆盖 → 815 整场 param=null 一笔', () => {
+  const snap = snapOf({
+    speedItem: SI8H,
+    baseRepair: [
+      { id: 'q1', armyId: 905103, arm: 'land', tier: 'thor', left: 72000 },
+      { id: 'q2', armyId: 905103, arm: 'land', tier: 'thor', left: 3600 },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'item' });
+  const sp = actions.find((a) => a.kind === KIND.SPEED_ITEM_BASE);
+  assert.deepEqual(sp.body, { itemid: 510002, amount: 3, param: null });
+  assert.equal(sp.all, true);
+  assert.deepEqual(sp.pendingTokens, ['q1', 'q2']);
+  assert.equal(actions.filter((a) => a.kind === KIND.SPEED_ITEM_BASE).length, 1);
+});
+
+test('planActions(intent)：基地整场但 speedMax 需裁剪 → 逐队列 124（不超裁）', () => {
+  const snap = snapOf({
+    goldRaw: 1000,
+    baseRepair: [
+      { id: 'q1', armyId: 905103, arm: 'land', tier: 'thor', left: 60 },
+      { id: 'q2', armyId: 905103, arm: 'land', tier: 'thor', left: 30 },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'gold', speedMax: 1 });
+  const sp = actions.find((a) => a.kind === KIND.SPEED_GOLD_BASE);
+  assert.equal(sp.cmd, CMD_ORDER_QUEUE_SPEED_UP);
+  assert.deepEqual(sp.body, { id: 'q2', useGold: 1 });
+  assert.equal(sp.all, undefined);
+});
+
+test('planActions(intent)：抢修车间独占且全覆盖 → 815 跨服整场 param="1|0" 一笔', () => {
+  const snap = snapOf({
+    speedItem: SI8H,
+    csbRepair: [
+      { id: 'r1', armyId: 905103, arm: 'land', tier: 'thor', left: 7200 },
+      { id: 'r2', armyId: 905103, arm: 'land', tier: 'thor', left: 3600 },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'item' });
+  const sp = actions.find((a) => a.kind === KIND.SPEED_ITEM_CSB);
+  assert.deepEqual(sp.body, { itemid: 510002, amount: 1, param: '1|0' });
+  assert.equal(sp.all, true);
+  assert.deepEqual(sp.pendingTokens, ['r1', 'r2']);
+  assert.equal(actions.filter((a) => a.kind === KIND.SPEED_ITEM_CSB).length, 1);
+});
+
+test('planActions(intent)：抢修车间其它军种仍活 → 道具逐队列 815 param="1|队列id"', () => {
+  const snap = snapOf({
+    speedItem: SI8H,
+    csbRepair: [
+      { id: 'r1', armyId: 905103, arm: 'land', tier: 'thor', left: 7200 },
+      { id: 'r2', armyId: 101001, arm: 'land', tier: 'thor', left: 7200 },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'item' });
+  const rows = actions.filter((a) => a.kind === KIND.SPEED_ITEM_CSB);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].body, { itemid: 510002, amount: 1, param: '1|r1' });
+  assert.equal(rows[0].all, undefined);
+});
+
+test('planActions(intent)：无双按军种 6311 开修 + 6312 钻石加速（ids 子集）', () => {
+  const snap = snapOf({
+    mcfg: normalize({}),
+    goldRaw: 1000,
+    avaMode: 'ava',
+    avaReadOk: true,
+    avaWait: [
+      { id: 'a1', orderId: 'a1', armyId: 905103, arm: 'land', tier: 'thor' },
+      { id: 'a2', orderId: 'a2', armyId: 101001, arm: 'land', tier: 'thor' },
+    ],
+    avaRepair: [{ id: 'x1', armyId: 905103, arm: 'land', tier: 'thor', left: 60 }],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: 'gold' });
+  const heal = actions.find((a) => a.cmd === CMD_AVA_CURE);
+  assert.deepEqual(heal.body, { ids: ['a1'] });
+  const sp = actions.find((a) => a.cmd === AVA_MODE_CMDS.ava.speed && a.body.useGold === 1);
+  assert.deepEqual(sp.body, { ids: ['x1'], useGold: 1 });
+});
+
+test('planActions(intent)：开修按四级预估短→长取，healMax 之外的慢队列不开', () => {
+  const snap = snapOf({
+    baseWait: [
+      {
+        id: 's1',
+        key: 's1#a#1',
+        orderId: 'a',
+        armyId: 905103,
+        arm: 'land',
+        tier: 'thor',
+        estSec: 7200,
+      },
+      {
+        id: 's2',
+        key: 's2#b#1',
+        orderId: 'b',
+        armyId: 905103,
+        arm: 'land',
+        tier: 'thor',
+        estSec: 1200,
+      },
+      {
+        id: 's3',
+        key: 's3#c#1',
+        orderId: 'c',
+        armyId: 905103,
+        arm: 'land',
+        tier: 'thor',
+        estSec: 3600,
+      },
+    ],
+  });
+  const { actions } = planActions(snap, { armyId: 905103, speed: null, healMax: 2 });
+  assert.deepEqual(actions.find((a) => a.kind === KIND.HEAL_BASE).body, { ids: ['s2', 's3'] });
 });
 
 test('planActions：无快照活态时各场地记 reason，不误发', () => {

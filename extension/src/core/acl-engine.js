@@ -25,6 +25,7 @@ export const SYM = {
     tableName: 'TableName', // 配置表名枚举（成员名→游戏表名字符串，如 BOSS="boss"）
     dataCenter: 'DataCenter',
     tableUtils: 'TableUtils',
+    localUtils: 'LocalUtils', // 资源/本地化工具：getResourceIcon(ResourceType) 给出资源图标 bundle 路径（含钻石 Gold=10）
     long64Bit: 'Long64Bit',
     chatCommon: 'chatCommon',
     platformCore: 'PlatformCore',
@@ -50,6 +51,7 @@ export const SYM = {
     homeMap: 'HomeMap', // 大本营地图组件类（default=cc 组件类；core/home-snap.js 钩 default.prototype.onSceneEnded 克隆离场景快照，world 空投选点回退用）
     homeMapUtils: 'HomeMapUtils', // 大本营地图工具（default.getMapPosByPosId：posId→主城小格坐标 {x,y}），空投落点换算用
     homeMapCommon: 'HomeMapCommon', // 大本营地图常量（WidthCount/HeightCount 主城网格尺寸），空投落点扫描边界用
+    nHomeMapTmx: 'NHomeMapTmx', // 大本营静态地形表（default.getTileValue(x,y,page)，-1=地图数据未加载；训练落点地形合法性）
     commonTools: 'CommonTools', // 通用工具（subpack2）：checkShieldEnable(false) 权威「能否开盾」闸（狂热/危险区/跨服一次覆盖，抑制 UI）
     worldMapCtrl: 'WorldMapController', // 旧图主控：静态 model.checkIsPlainTile(x,y,true) 为迁城落点合法性只读判定（cc 组件类无 getInstance，故取 .model）
     nWorldMapUtils: 'NWorldMapUtils', // 新图迁城工具（subpack2、模块级）：checkCanMove(x,y) 落点合法性权威判定（当前游戏默认走新图；符号缺失软失败）
@@ -57,7 +59,7 @@ export const SYM = {
     nWorldMapData: 'NWorldMapData', // 新图世界数据单例（subpack2）：instance.placeFlags 为 cell 级占用 Map，settle 就绪门按邻域命中计数（符号缺失软失败）
     gameTools: 'GameTools', // 游戏工具：isKVK() 读 eightServerType 形态位（整季为真，不是「此刻在哪张图」），迁城落点「仅本服图拦别盟领地」分区闸门（符号缺失保守当本服）
     mechaTowerCtrl: 'MechaTowerController', // 重装母舰（Mecha 塔）控制器门面：具名导出 MechaTowerController 类，静态 getInstance() 由 subpack2 Real 接管后实例才有 isOpenFunc（一键领取子玩法闸只读查询）
-    mechaCtrl: 'MechaController', // 机甲控制器门面（Script 核心包）：具名导出 MechaController 类（无 .default），静态 getInstance() 由 subpack2 Real 接管后才返回实例；模块顶层还导出 MechaState/MechaResType 枚举（机甲坞只读面）
+    mechaCtrl: 'MechaController', // 机甲控制器门面（Script 核心包）：具名导出 MechaController 类（无 .default），静态 getInstance() 由 subpack2 Real 接管后才返回实例；模块顶层还导出 MechaState/MechaResType 枚举（战备坞只读面）
     enigmaBeastCtrl: 'EnigmaBeastController', // 异能兽控制器门面：default=类（静态 getInstance() 由 subpack Real 接管后才有实例），模块顶层还导出 BeastOpenType/BeastServerStatus 枚举（培育开启闸只读查询）
     mailData: 'MailData', // 邮件数据层（CommonJS 直挂 exports）：MailShowGroupType 展示分组枚举 + mailManager（NMailModel 实例，由 SubpackMain 载入时 `m.mailManager=new I.default` 挂上，故晚于核心就绪）
     msgBox: 'MsgBox', // fws 系统确认框（CommonJS 直挂 exports）：isMsgBoxShowing()=模态栈非空（不入 UIManager.DataPool，DOM HUD 让位判据单独算）
@@ -264,7 +266,7 @@ export const SYM = {
    * 原生 UI 开闭事件名（值即 EventId 常量值本身，实证 EventId：e.OpenUIEvent="OpenUIEvent"、
    * e.CloseUIEvent="CloseUIEvent"；UIManagerImpl 里 dealOpenUI 首开路径在加载预制体前 emit
    * OpenUIEvent（载荷面板名 name）、LastCloseUI 拆除后 emit CloseUIEvent（此时 DataPool[name] 已清）。
-   * 用途：DOM 层 HUD（机甲坞）在原生浮层打开时主动让位——canvas 内面板压不住 z-index 固定层。
+   * 用途：DOM 层 HUD（战备坞）在原生浮层打开时主动让位——canvas 内面板压不住 z-index 固定层。
    */
   uiEvents: {
     open: 'OpenUIEvent',

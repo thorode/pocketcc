@@ -45,7 +45,7 @@
  *   - 2373 连续被拒 `REWARD_FAIL_MAX` 次即睡到窗末：这是「自己的车」，没有可拉黑的目标，只能靠次数闸止住空发
  *     （记账按列车 uuid，换车归零，否则上一车的失败会永久抵住后面的每一车）。
  *   - 2367 被拒按 `header.d` 的**原始多语言 key** 分三档（`rejectText()` 给的是 key 原文不是译文，按文案子串匹配会恒不命中）：
- *     1) `common_159995` 在本 cmd 语境 = **编队/参数类确定性拒绝**（实证：三连发同 key、逐字节相同，面板把预设队伍换一支即通过）。
+ *     1) `common_159995` 在本 cmd 语境 = **编队/参数类确定性拒绝**（实证：三连发同 key、逐字节相同，面板把战斗预设换一支即通过）。
  *        同窗重试无意义 → 按列车 uuid 记账，连续达 BOARD_FAIL_MAX 即停发本窗；只短歇**不睡窗末**，用户改面板预设后重启即生效。
  *     2) `world_130516`（行军队列已满）与 CODE_NOT_SENT（在途去重/投递抖动）= **分钟级自愈的可重试态** → 短歇重试；
  *        睡到窗末等于用一个瞬态排队问题烧掉整个 18h 上车窗。
@@ -97,6 +97,7 @@ import { Battle } from '../../../core/battle.js';
 import { bits, gameData, gameConf } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 import {
   CMD_OPEN,
@@ -139,11 +140,11 @@ const SNAP_TTL_MS = 60 * 1000;
 const HIT_GAP_MS = 5000;
 /** @type {number} 2373 连续被拒上限：达阈即睡到窗末（自己的车无可拉黑对象，只能靠次数闸止住空发） */
 const REWARD_FAIL_MAX = 3;
-/** @type {number} 2367 同一列车 param 类（确定性编队配置）连续被拒上限：达阈停发本窗，换车/重启用归零 */
+/** @type {number} 2367 同一列车 param 类（确定性预设配置）连续被拒上限：达阈停发本窗，换车/重启用归零 */
 const BOARD_FAIL_MAX = 3;
 /**
  * @type {string} 2367「编队/参数类」拒绝 key（header.d 原文；同一 key 在别的 cmd 语境语义不同，此处只按 2367 的实证处置）
- * 实证 dashcam 20261111：三连发逐字节相同皆吃它，换一支预设队伍即通过 → 判为配置/编队超库存的确定性拒绝。
+ * 实证 dashcam 20261111：三连发逐字节相同皆吃它，换一支战斗预设即通过 → 判为配置/编队超库存的确定性拒绝。
  */
 const ERR_BOARD_PARAM = 'common_159995';
 /** @type {string} 「行军队列已满」全局通用拒绝 key（实证真人手动 2367 也吃它；队列分钟级回收 → 可重试） */
@@ -208,7 +209,7 @@ var hitsDay = '';
 var rewardFails = 0;
 /** @type {string} rewardFails 所属列车（bits.int64Key） */
 var rewardFailKey = '';
-/** @type {number} 2367 ERR_BOARD_PARAM 类（确定性编队配置）连续被拒次数，同窗重试无意义；按列车 uuid 记账 */
+/** @type {number} 2367 ERR_BOARD_PARAM 类（确定性预设配置）连续被拒次数，同窗重试无意义；按列车 uuid 记账 */
 var boardParamFails = 0;
 /** @type {string} boardParamFails 所属列车（bits.int64Key） */
 var boardParamKey = '';
@@ -583,7 +584,7 @@ function sleepToDailyReset() {
 
 // ── 编队（2367 上车与 2370 掠夺共用）───────────────────────────────────
 /**
- * 从预设队伍造列车 troop（实证报文形态：armyPosList 每项**只有** {pos,armyId,armyNum} 三键，
+ * 从战斗预设造列车 troop（实证报文形态：armyPosList 每项**只有** {pos,armyId,armyNum} 三键，
  *   比卡车 6476 少 heroCap/skinId；补位走 extraArmyPos 单对象 {pos:0,armyId,armyNum}）。
  * 组装口径对齐游戏侧 RealNBattleModel.startWarTruckFight（2367/2370 两处共用同一段代码）。
  * 只问「有没有兵可派」，不问「是不是满编」：残阵与降级满编都照发（理由见文件头闸门判据）。
@@ -1394,9 +1395,7 @@ async function recordSample(c, det, res, troop) {
 
 // ── 面板 ──────────────────────────────────────────────────────────────
 /** @type {object[]} 战斗预设下拉项（1~8） */
-var presetOptions = [1, 2, 3, 4, 5, 6, 7, 8].map(function (i) {
-  return { value: i, label: '预设部队 ' + i };
-});
+var presetOptions = battlePresetOptions();
 
 /**
  * 「秒距今」换算成人话（供状态行展示窗口倒计时）。
@@ -1537,7 +1536,7 @@ function buildFields() {
       key: 'boardPreset',
       type: 'select',
       section: '自动上车',
-      label: '上车预设',
+      label: '上车战斗预设',
       options: presetOptions,
       hint: '上车兵在整个行驶段挂在车上，被掠夺时也用它守',
     },
@@ -1557,7 +1556,7 @@ function buildFields() {
       key: 'lootPreset',
       type: 'select',
       section: '自动拦截',
-      label: '拦截预设',
+      label: '拦截战斗预设',
       options: presetOptions,
       showIf: function (c) {
         return !!c.lootEnabled;

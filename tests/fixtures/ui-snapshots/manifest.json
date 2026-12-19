@@ -29,6 +29,8 @@
     "card-containers.html",
     "card-lists.html",
     "card-sections.html",
+    "dockslots.html",
+    "dockslots-kinds.html",
     "feat-alliance-boss-ranges.html",
     "upd-banner-ready.html",
     "upd-banner-revoked.html",

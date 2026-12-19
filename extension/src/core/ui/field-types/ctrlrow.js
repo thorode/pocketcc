@@ -1,5 +1,5 @@
 /**
- * 一行多控件字段类型 module（type:'ctrlrow'，如惧星集结「等级▾ | 方式▾ | 预设队伍▾ | 今日已打」）。
+ * 一行多控件字段类型 module（type:'ctrlrow'，如惧星集结「等级▾ | 方式▾ | 战斗预设▾ | 今日已打」）。
  *
  * T5（架构审查候选 1 · Option A 全量收编）：render 迁自 fields.js renderCtrlRow，
  * 子下拉 change 迁自 wire.js wireControls 的 select.pc-fsel 委托（该通用 handler T5 整段退役）。

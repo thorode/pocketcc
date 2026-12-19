@@ -1,0 +1,236 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>战备坞 · 机甲卡补空白（预览）</title>
+<style>
+  html, body { margin: 0; background: #0b141d; color: #e8eef7; }
+  body { font: 13px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; padding: 18px 16px 60px; }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  .lead { margin: 0 0 4px; color: #8fa8c0; font-size: 12px; }
+  .fixnote { margin: 0 0 14px; color: #ffd166; font-size: 12px; }
+  .toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; flex-wrap: wrap; }
+  .toolbar span { color: #8fa8c0; font-size: 11px; }
+  .toolbar button { font: inherit; font-size: 11px; color: #a9bfd5; background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+  .toolbar button.on { background: rgba(94,179,232,.25); color: #dff0ff; font-weight: 600; }
+  .stage { width: var(--vp, 1280px); max-width: 100%; display: flex; flex-wrap: wrap; gap: 26px; align-items: flex-start; }
+  .col { display: flex; flex-direction: column; gap: 7px; }
+  .col h2 { font-size: 12px; margin: 0; color: #cfe6ff; font-weight: 600; }
+  .col p { margin: 0; font-size: 11px; color: #8fa8c0; max-width: 300px; }
+  @media (max-width: 760px) { .stage { gap: 20px; } }
+  @media (max-width: 420px) { body { padding: 12px 8px 40px; } }
+
+  #wd-mecha, #wd-mecha * { box-sizing: border-box; }
+  #wd-mecha .pop {
+    position: relative; width: 300px; height: 430px; overflow: hidden;
+    display: flex; flex-direction: column; padding: 10px 12px 12px;
+    background: rgba(10, 24, 40, .97); color: #eaf2fb;
+    border: 1px solid rgba(255, 255, 255, .16); border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+  }
+  #wd-mecha .pop .hd { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex: none; }
+  #wd-mecha .pop .tt { font-size: 13px; font-weight: 600; margin-bottom: 0; }
+  #wd-mecha .pill { font-size: 9px; line-height: 1; padding: 3px 6px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; font-weight: 600; }
+  #wd-mecha .pill.ok { color: #a5e06a; background: rgba(143,209,79,.16); border-color: rgba(143,209,79,.4); }
+  #wd-mecha .pill.warn { color: #ffb08f; background: rgba(200,80,63,.2); border-color: rgba(255,160,140,.4); }
+  #wd-mecha .pop .sub { color: #8fa8c0; font-size: 11px; margin-bottom: 8px; flex: none; }
+  #wd-mecha .pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; }
+
+  /* TAB */
+  #wd-mecha .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+  #wd-mecha .tabs .tab { flex: 1 1 0; display: flex; align-items: center; justify-content: center; gap: 5px;
+    font: inherit; font-size: 11px; color: #a9bfd5; background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.12); border-radius: 7px; padding: 5px 4px; cursor: pointer; white-space: nowrap; }
+  #wd-mecha .tabs .tab.on { color: #ffe6b0; border-color: rgba(255,209,102,.55); background: rgba(255,209,102,.14); font-weight: 600; }
+  #wd-mecha .tabs .tab .tk { display: inline-block; min-width: 16px; padding: 0 3px; border-radius: 4px;
+    border: 1px solid currentColor; font-size: 9px; line-height: 13px; font-weight: 400; opacity: .7; }
+
+  /* 主视觉：机甲 176→140（图片 150→116）；芯片组保持 176 */
+  #wd-mecha .visual { position: relative; border-radius: 8px; overflow: hidden;
+    border: 1px solid rgba(255,255,255,.13); margin: 0 0 6px; background: #0f1d2b; box-shadow: inset 0 0 26px rgba(0,0,0,.35); }
+  #wd-mecha .visual.mecha-stage { height: 140px; }
+  #wd-mecha .visual.mecha-stage.sm { height: 128px; }
+  #wd-mecha .visual img.va { position: absolute; display: block; pointer-events: none; user-select: none; }
+  #wd-mecha .visual .va-mecha { left: 50%; top: 50%; height: 116px; width: auto; transform: translate(-50%, -50%);
+    filter: drop-shadow(0 6px 10px rgba(0,0,0,.55)); }
+  #wd-mecha .visual .va-mecha.sm { height: 104px; }
+
+  /* 统计块 + 行（与生产 .pop 同款） */
+  #wd-mecha .pop .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+  #wd-mecha .pop .stat { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); border-radius: 7px; padding: 6px 8px; min-width: 0; }
+  #wd-mecha .pop .stat .k { font-size: 10px; color: #8fa8c0; line-height: 1.3; }
+  #wd-mecha .pop .stat .v { font-size: 14px; font-weight: 700; color: #eaf2fb; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #wd-mecha .pop .stat .v.info { color: #79c1ff; }
+  #wd-mecha .pop .stat .v.ok { color: #a5e06a; }
+  #wd-mecha .pop .rows { display: grid; gap: 2px; margin: 2px 0 4px; }
+  #wd-mecha .pop .rowline { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 11px; padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,.08); }
+  #wd-mecha .pop .rowline:last-child { border-bottom: 0; }
+  #wd-mecha .pop .rowline .rk { color: #8fa8c0; flex: none; }
+  #wd-mecha .pop .rowline .rv { color: #e0ecf8; text-align: right; }
+  #wd-mecha .pop .rowline .rv.ok { color: #a5e06a; }
+  #wd-mecha .pop .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.1); overflow: hidden; margin: 2px 0 8px; }
+  #wd-mecha .pop .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #58b0ff, #79c1ff); }
+
+  /* 芯片组九宫格（生产同款） */
+  #wd-mecha .visual.mecha-stage.chips { height: 176px; padding: 7px; }
+  #wd-mecha .chipboard { position: absolute; inset: 7px; display: grid;
+    grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: 6px; }
+  #wd-mecha .chipcell { position: relative; display: grid; place-items: center; border-radius: 8px;
+    background: rgba(9, 20, 34, .55); border: 1px solid rgba(255, 255, 255, .07); }
+  #wd-mecha .chipcell.empty { background: rgba(9, 20, 34, .2); border-style: dashed; border-color: rgba(255, 255, 255, .1); }
+  #wd-mecha .chipcell.core { background: rgba(26, 14, 32, .55); border-color: rgba(255, 209, 102, .32); box-shadow: inset 0 0 18px rgba(255, 110, 220, .15); }
+  #wd-mecha .chipbtn { display: grid; place-items: center; width: 100%; height: 100%; }
+  #wd-mecha .chipbtn .cwrap { position: relative; display: block; width: 42px; height: 42px; }
+  #wd-mecha .chipbtn.core .cwrap { width: 48px; height: 48px; }
+  #wd-mecha .chipbtn .cwrap img { width: 100%; height: 100%; display: block; filter: drop-shadow(0 3px 8px rgba(0,0,0,.55)); }
+  #wd-mecha .chipbtn.core .cwrap img { filter: drop-shadow(0 0 10px rgba(255,110,220,.6)) drop-shadow(0 3px 8px rgba(0,0,0,.55)); }
+  #wd-mecha .chipbtn .clv { position: absolute; right: -7px; bottom: -4px; font-size: 8px; line-height: 12px; padding: 0 4px;
+    border-radius: 999px; color: #ffd166; background: rgba(8,18,30,.94); border: 1px solid rgba(255,209,102,.5); font-weight: 600; }
+
+  /* 芯片属性汇总：2 列紧凑行，名称取 EFFECTBUFF.string，数值按 value_type 归一 */
+  #wd-mecha .blocktitle { font-size: 10px; color: #7fb8e6; font-weight: 600; letter-spacing: .4px; margin: 0 0 4px; }
+  #wd-mecha .blocktitle .r { float: right; color: #8fa8c0; font-weight: 400; }
+  #wd-mecha .chipattrs { max-height: 84px; overflow: auto; }
+  #wd-mecha .agrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  #wd-mecha .attr { display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+    background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); border-radius: 6px;
+    padding: 4px 7px; font-size: 10px; color: #cfe0f0; min-width: 0; }
+  #wd-mecha .attr .an { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #wd-mecha .attr .av { flex: none; color: #ffd166; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  #wd-mecha .pop .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex: none; }
+  #wd-mecha .pop .acts button { font: inherit; font-size: 12px; border-radius: 7px; padding: 6px 12px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #e8f2ff; white-space: nowrap; }
+</style>
+
+<div id="wd-mecha">
+  <h1>机甲卡 · 补空白（预览）</h1>
+  <p class="lead">卡片高度不变：机甲图 176→140，下方补「等级 / 战力 / 兵种」与「部件 / 芯片 / 状态」；芯片组下方补「芯片属性汇总」。</p>
+  <p class="fixnote">预览数值为示例：战力 = 部件 + 等级表 + 芯片升级加成（游戏 getMyMechaList 同款）；汇总属性按 MechaChipBuffPandectPanel 口径（buffId 去重求和，value_type&gt;1 归一为 %）。</p>
+  <div class="toolbar">
+    <span>视口</span>
+    <button type="button" data-vp="1280" class="on">桌面并排</button>
+    <button type="button" data-vp="360">360</button>
+    <button type="button" data-vp="320">320</button>
+  </div>
+  <div class="stage" id="stage"></div>
+</div>
+
+<script>
+(function () {
+  var CHIPS = [
+    { img: 'assets/chip-zhandao.png', lv: 25, pos: 1 },
+    { img: 'assets/chip-bishou.png', lv: 25, pos: 2 },
+    { img: 'assets/chip-chuanjia.png', lv: 25, pos: 4 },
+    { img: 'assets/chip-qiankun.png', lv: 0, pos: 0, core: true },
+    { img: 'assets/chip-modaoshi.png', lv: 25, pos: 5 },
+    { img: 'assets/chip-poshi.png', lv: 25, pos: 3 },
+    { img: 'assets/chip-shield.png', lv: 25, pos: 6 },
+  ];
+  function chipIdx(pos) {
+    if (pos === 0) return 4;
+    if (pos >= 1 && pos <= 3) return (pos - 1) * 3;
+    return (pos - 4) * 3 + 2;
+  }
+  function chipBoard() {
+    var grid = [null, null, null, null, null, null, null, null, null];
+    CHIPS.forEach(function (c) { grid[chipIdx(c.pos)] = c; });
+    var h = '';
+    for (var i = 0; i < 9; i++) {
+      var c = grid[i];
+      if (!c) { h += '<div class="chipcell empty"></div>'; continue; }
+      h += '<div class="chipcell' + (c.core ? ' core' : '') + '"><span class="chipbtn' + (c.core ? ' core' : '') + '">' +
+        '<span class="cwrap"><img src="' + c.img + '" alt="">' +
+        '<span class="clv">Lv' + c.lv + '</span></span></span></div>';
+    }
+    return '<div class="chipboard">' + h + '</div>';
+  }
+  function tabs(on) {
+    return '<div class="tabs">' +
+      '<button type="button" class="tab' + (on === 'mecha' ? ' on' : '') + '"><span class="tk">1</span>机甲</button>' +
+      '<button type="button" class="tab' + (on === 'chips' ? ' on' : '') + '"><span class="tk">2</span>芯片组</button>' +
+      '</div>';
+  }
+  function head() {
+    return '<div class="hd"><span class="tt">机甲 · 破浪突袭者BW-3</span><span class="pill ok">可战</span></div>' +
+      '<div class="sub">状态正常，可随时出征</div>';
+  }
+  function act() { return '<div class="acts"><button type="button">关闭</button></div>'; }
+
+  function mechaCard() {
+    return '<div class="pop">' + head() +
+      '<div class="bd">' +
+      tabs('mecha') +
+      '<div class="visual mecha-stage"><img class="va va-mecha" src="assets/mecha-1002.png" alt=""></div>' +
+      '<div class="stats">' +
+      '<div class="stat"><div class="k">等级</div><div class="v">Lv.101</div></div>' +
+      '<div class="stat"><div class="k">战力</div><div class="v info">1.48M</div></div>' +
+      '<div class="stat"><div class="k">兵种</div><div class="v">陆军</div></div>' +
+      '</div>' +
+      '<div class="rows">' +
+      '<div class="rowline"><span class="rk">部件完好</span><span class="rv">7 / 7</span></div>' +
+      '<div class="rowline"><span class="rk">芯片</span><span class="rv">7 枚 · 套装 2 件</span></div>' +
+      '<div class="rowline"><span class="rk">状态</span><span class="rv ok">可战</span></div>' +
+      '</div>' +
+      '</div>' + act() + '</div>';
+  }
+
+  function marchCard() {
+    return '<div class="pop">' +
+      '<div class="hd"><span class="tt">机甲 · 破浪突袭者BW-3</span><span class="pill warn">出征中</span></div>' +
+      '<div class="sub">行军中 · 前往 (512, 348)</div>' +
+      '<div class="bd">' +
+      tabs('mecha') +
+      '<div class="stats">' +
+      '<div class="stat"><div class="k">血量</div><div class="v info">82%</div></div>' +
+      '<div class="stat"><div class="k">队列</div><div class="v">1 支</div></div>' +
+      '<div class="stat"><div class="k">状态</div><div class="v info">前往</div></div>' +
+      '</div>' +
+      '<div class="visual mecha-stage sm"><img class="va va-mecha sm" src="assets/mecha-1002.png" alt=""></div>' +
+      '<div class="bar"><i style="width:82%"></i></div>' +
+      '<div class="rows">' +
+      '<div class="rowline"><span class="rk">战力</span><span class="rv">1.48M</span></div>' +
+      '<div class="rowline"><span class="rk">部件完好</span><span class="rv">7 / 7</span></div>' +
+      '<div class="rowline"><span class="rk">芯片</span><span class="rv">7 枚 · 套装 2 件</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="acts"><button type="button">关闭</button></div></div>';
+  }
+
+  function chipCard() {    var attrs = [
+      ['机甲攻击', '+9.0%'], ['机甲防御', '+7.0%'], ['机甲生命', '+12.0%'],
+      ['暴击伤害', '+8.0%'], ['全军攻击', '+3.0%'], ['全军生命', '+4.5%'],
+    ];
+    return '<div class="pop">' + head() +
+      '<div class="bd">' +
+      tabs('chips') +
+      '<div class="visual mecha-stage chips">' + chipBoard() + '</div>' +
+      '<div class="blocktitle">芯片属性汇总<span class="r">7 枚 · 6 项</span></div>' +
+      '<div class="chipattrs"><div class="agrid">' + attrs.map(function (a) {
+        return '<div class="attr"><span class="an">' + a[0] + '</span><span class="av">' + a[1] + '</span></div>';
+      }).join('') + '</div></div>' +
+      '</div>' + act() + '</div>';
+  }
+
+  var stage = document.getElementById('stage');
+  stage.innerHTML =
+    '<div class="col"><h2>机甲</h2><p>图片区压缩 36px，统计块补等级/战力/兵种，行补部件/芯片/状态。</p>' + mechaCard() + '</div>' +
+    '<div class="col"><h2>芯片组</h2><p>九宫格不动，下方按游戏口径汇总固定+随机词条。</p>' + chipCard() + '</div>' +
+    '<div class="col"><h2>出征中</h2><p>媒体区同样压缩，血量条下补部件/芯片两行，不再留白。</p>' + marchCard() + '</div>';
+
+  var btns = document.querySelectorAll('.toolbar button');
+  function pick(btn) {
+    for (var k = 0; k < btns.length; k++) btns[k].classList.remove('on');
+    btn.classList.add('on');
+    stage.style.setProperty('--vp', btn.getAttribute('data-vp') + 'px');
+  }
+  for (var b = 0; b < btns.length; b++) {
+    btns[b].addEventListener('click', function () { pick(this); });
+  }
+  var m = /[?&]vp=(320|360|1280)\b/.exec(location.search);
+  if (m) {
+    for (var q = 0; q < btns.length; q++) {
+      if (btns[q].getAttribute('data-vp') === m[1]) { pick(btns[q]); break; }
+    }
+  }
+})();
+</script>

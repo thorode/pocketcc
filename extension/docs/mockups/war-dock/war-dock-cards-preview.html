@@ -1,0 +1,1585 @@
+<meta charset="utf-8">
+<div id="wd-cards">
+<style>
+#wd-cards{
+  font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-size:13px;line-height:1.45;color:#e8eef7;
+  --mut:#8fa8c0;--ln:rgba(255,255,255,.16);--ok:#a5e06a;--warn:#ffd166;--bad:#ffb08f;--info:#79c1ff;--acc:#7fb8e6;
+}
+#wd-cards *{box-sizing:border-box}
+#wd-cards [hidden]{display:none!important}
+#wd-cards .wrap{background:#0b141d;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:16px}
+#wd-cards .head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:12px}
+#wd-cards .head h2{margin:0 0 4px;font-size:16px;font-weight:600;color:#eaf2fb}
+#wd-cards .lead{margin:0;font-size:12px;color:var(--mut)}
+#wd-cards .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#wd-cards .ctllabel{font-size:10px;color:var(--mut);margin-right:2px}
+#wd-cards .seg{display:flex;border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.04)}
+#wd-cards .seg button{border:0;background:transparent;color:#a9bfd5;font:inherit;font-size:11px;padding:5px 9px;cursor:pointer;white-space:nowrap}
+#wd-cards .seg button.on{background:rgba(94,179,232,.25);color:#dff0ff;font-weight:600}
+#wd-cards .layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+@media (max-width:980px){#wd-cards .layout{grid-template-columns:1fr}}
+#wd-cards .stagewrap{min-width:0;display:flex;flex-direction:column;gap:10px}
+#wd-cards .stage{position:relative;width:100%;max-width:760px;height:600px;margin:0 auto;border-radius:14px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.16);background:
+  radial-gradient(320px 200px at 22% 28%,rgba(52,96,78,.55),transparent 70%),
+  radial-gradient(300px 190px at 76% 36%,rgba(62,84,110,.45),transparent 70%),
+  linear-gradient(160deg,#12212b,#0b141c);
+  box-shadow:0 12px 30px rgba(0,0,0,.3)}
+#wd-cards .stage.svp-360{width:360px;max-width:100%;height:660px}
+#wd-cards .stage.svp-320{width:320px;max-width:100%;height:620px}
+#wd-cards .maplabel{position:absolute;left:10px;top:9px;font-size:10px;color:#cfe8ff;
+  background:rgba(10,18,26,.6);border:1px solid var(--ln);border-radius:20px;padding:1px 8px}
+#wd-cards .stagehint{position:absolute;left:50%;top:9px;transform:translateX(-50%);max-width:calc(100% - 110px);
+  font-size:10px;color:#b9cbdc;background:rgba(10,18,26,.66);border:1px solid rgba(255,255,255,.12);
+  border-radius:10px;padding:3px 9px;text-align:center;line-height:1.4}
+#wd-cards .dockwrap{position:absolute;left:0;right:0;bottom:10px;display:flex;flex-direction:column;align-items:center;gap:5px;padding:0 8px}
+#wd-cards .dock{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:9px;padding:8px 11px;border-radius:14px;
+  background:rgba(9,15,22,.78);border:1px solid rgba(255,255,255,.15);backdrop-filter:blur(6px);max-width:calc(100% - 12px)}
+#wd-cards .dockcap{font-size:9px;color:#94aabd;background:rgba(8,14,20,.55);border-radius:20px;padding:1px 8px;white-space:nowrap}
+#wd-cards .slot{position:relative;width:46px;height:46px;border-radius:50%;padding:2px;border:0;cursor:pointer;flex:0 0 auto;
+  background:conic-gradient(var(--c,var(--ok)) calc(var(--p,100)*1%),rgba(255,255,255,.14) 0)}
+#wd-cards .slot.active{outline:2px solid #ffd166;outline-offset:2px}
+#wd-cards .slot .disc{width:100%;height:100%;border-radius:50%;background:radial-gradient(circle at 35% 30%,#2c4c6e,#0e2238 72%);
+  display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:600;color:#dfe9f5;border:1px solid rgba(255,255,255,.12)}
+#wd-cards .slot .badge{position:absolute;right:-5px;top:-5px;font-size:9px;font-weight:600;line-height:1.55;color:#fff;
+  background:#c8503f;border-radius:20px;padding:0 4px;border:1px solid rgba(8,18,30,.85);white-space:nowrap}
+#wd-cards .slot .badge.ok{background:linear-gradient(180deg,#a5e06a,#6fae3a);color:#17310a}
+#wd-cards .slot .badge.warn{background:linear-gradient(180deg,#ffd166,#d99a2b);color:#3a2403}
+#wd-cards .slot .badge.info{background:linear-gradient(180deg,#79c1ff,#2f7fd6);color:#062238}
+#wd-cards .slot .badge.off{background:linear-gradient(180deg,#8c949c,#5d666e);color:#d9dee3}
+#wd-cards .stage.svp-360 .dock,#wd-cards .stage.svp-320 .dock{gap:6px;padding:6px 8px}
+#wd-cards .stage.svp-360 .slot,#wd-cards .stage.svp-320 .slot{width:38px;height:38px}
+#wd-cards .stage.svp-360 .slot .disc,#wd-cards .stage.svp-320 .slot .disc{font-size:13px}
+
+/* 统一弹层骨架：与生产 dock/view.js 同源，这里用 absolute 模拟视口内定位 */
+#wd-cards .pop{
+  position:absolute;z-index:1;left:0;top:0;width:300px;height:430px;max-height:calc(100% - 16px);
+  display:flex;flex-direction:column;overflow:hidden;
+  background:rgba(10,24,40,.96);color:#eaf2fb;
+  border:1px solid rgba(255,255,255,.16);border-radius:10px;
+  box-shadow:0 12px 32px rgba(0,0,0,.5);padding:10px 12px 12px;
+}
+#wd-cards .pop.sheet{left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto;height:430px;max-height:68%}
+#wd-cards .pop .hd,#wd-cards .pop .sub,#wd-cards .pop .cntline,#wd-cards .pop .herowarn,
+#wd-cards .pop .prog,#wd-cards .pop .progtxt,#wd-cards .pop .stats,#wd-cards .pop .acts{flex:none}
+#wd-cards .pop .bd{flex:1 1 auto;min-height:0;overflow:auto}
+#wd-cards .pop .tt{font-size:13px;font-weight:600;margin-bottom:2px;overflow-wrap:anywhere}
+#wd-cards .pop .hd{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+#wd-cards .pop .hd .tt{margin-bottom:0}
+#wd-cards .pop .sub{color:#8fa8c0;font-size:11px;margin-bottom:8px}
+#wd-cards .pill{font-size:9px;line-height:1;padding:3px 6px;border-radius:999px;border:1px solid transparent;white-space:nowrap;font-weight:600}
+#wd-cards .pill.ok{color:#a5e06a;background:rgba(143,209,79,.16);border-color:rgba(143,209,79,.4)}
+#wd-cards .pill.warn{color:#ffb08f;background:rgba(200,80,63,.2);border-color:rgba(255,160,140,.4)}
+#wd-cards .pill.info{color:#9cd2ff;background:rgba(88,176,255,.16);border-color:rgba(88,176,255,.4)}
+#wd-cards .pill.off{color:#c3d0dc;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)}
+#wd-cards .pop .auto{position:relative;font-size:12px;color:#d8e7f7;background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:8px 10px;margin-bottom:2px;line-height:1.5}
+#wd-cards .pop .auto b{color:#ffd166;font-weight:600}
+/* 效果描述限高：默认 2 行，超出浮现「…展开」，点击后卡片向上长高再显示全文 */
+#wd-cards .pop .auto .txt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#wd-cards .pop .auto .more{display:none;position:absolute;right:4px;bottom:2px;padding:0 4px;border:0;cursor:pointer;
+  font:inherit;font-size:11px;line-height:16px;color:#9cd2ff;
+  background:linear-gradient(90deg,rgba(19,36,56,0),rgba(19,36,56,.96) 38%)}
+#wd-cards .pop .auto.clamped{padding-right:30px}
+#wd-cards .pop .auto.clamped .more{display:block}
+#wd-cards .pop .auto.expanded{padding-right:10px}
+#wd-cards .pop .auto.expanded .txt{display:block;-webkit-line-clamp:unset;overflow:visible}
+#wd-cards .pop .auto.expanded .more{position:static;display:block;margin:4px 0 0 auto;padding:0;background:none}
+/* 展开态：在固定 430 基础上叠加被展开文本的高度，卡片真实向上长高（不超视口） */
+#wd-cards .pop.expanded{height:calc(430px + var(--extra,0px));max-height:calc(100% - 16px)}
+#wd-cards .pop.sheet.expanded{height:calc(430px + var(--extra,0px));max-height:calc(100% - 16px)}
+#wd-cards .pop .opts{display:grid;gap:6px}
+#wd-cards .pop .cntline{font-size:11px;color:#9fb9d2;margin-bottom:6px}
+#wd-cards .pop .herowarn{display:flex;flex-wrap:wrap;align-items:center;gap:5px 7px;font-size:11px;color:#3a2403;background:rgba(255,209,102,.9);
+  border-radius:6px;padding:5px 8px;margin:0 0 6px;line-height:1.35}
+#wd-cards .pop .herowarn .hw-txt{flex:1 1 120px;min-width:0}
+#wd-cards .pop .prog{height:6px;border-radius:3px;overflow:hidden;background:rgba(255,255,255,.1);margin-bottom:4px}
+#wd-cards .pop .prog i{display:block;height:100%;width:0;border-radius:3px;background:repeating-linear-gradient(45deg,#ffd166 0 8px,#e8a93c 8px 16px);
+  background-size:200% 100%;animation:wd-cards-flow 1.1s linear infinite;transition:width .35s ease}
+@keyframes wd-cards-flow{from{background-position:0 0}to{background-position:32px 0}}
+#wd-cards .pop .prog.done i{animation:none;background:linear-gradient(90deg,#e8a93c,#ffd166)}
+#wd-cards .pop .prog.done.aborted i{background:linear-gradient(90deg,#c76a53,#ffb08f)}
+#wd-cards .pop .progtxt{font-size:10px;color:#9fb9d2;margin-bottom:6px;line-height:14px;min-height:14px}
+#wd-cards .pop .chs{display:grid;gap:4px}
+#wd-cards .pop .ch{display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 8px;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:7px;padding:4px 8px}
+#wd-cards .pop .ch .nm{display:flex;align-items:flex-start;gap:4px;flex:1 1 auto;min-width:0;font-size:12px;color:#dce9f7}
+#wd-cards .pop .ch .nm .ic{flex:none;width:1em;text-align:center;line-height:1.45;font-size:11px;color:#9fc0e0}
+#wd-cards .pop .ch.cur .nm .ic{color:#ffd166}
+#wd-cards .pop .ch.next .nm .ic{color:#7f95aa}
+#wd-cards .pop .ch .nm .lb{min-width:0;line-height:1.45;overflow-wrap:anywhere}
+#wd-cards .pop .ch .take{flex:0 0 auto;margin-left:auto;font-size:12px;font-weight:600;color:#ffd166;white-space:nowrap;text-align:right;line-height:1.45}
+#wd-cards .pop .ch .take.done{flex:0 1 auto;font-weight:400;color:#9fb9d2;white-space:normal;max-width:12em;overflow-wrap:anywhere}
+#wd-cards .pop .ch .subx{flex:1 1 100%;padding-left:calc(1em + 4px);font-size:10px;color:#8fa8c0;line-height:1.4;overflow-wrap:anywhere}
+#wd-cards .pop .mlist{display:grid;gap:5px}
+#wd-cards .pop .mrow{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  background:rgba(255,255,255,.06);color:#dce9f7;border:1px solid rgba(255,255,255,.12);
+  border-radius:7px;padding:7px 9px;font:inherit;text-align:left;cursor:pointer}
+#wd-cards .pop .mrow:hover{background:rgba(255,255,255,.12)}
+#wd-cards .pop .mrow .mt{font-size:12px}
+#wd-cards .pop .mrow .ms{font-size:10px;color:#9fb9d2;white-space:nowrap}
+#wd-cards .opt{display:flex;justify-content:space-between;gap:8px;align-items:center;
+  background:rgba(255,255,255,.06);color:#dce9f7;border:1px solid rgba(255,255,255,.12);border-radius:7px;
+  padding:7px 9px;font:inherit;text-align:left;cursor:pointer}
+#wd-cards .opt:hover{background:rgba(255,255,255,.12)}
+#wd-cards .opt[aria-checked="true"]{border-color:#ffd166;background:rgba(255,209,102,.14)}
+#wd-cards .opt:disabled{opacity:.45;cursor:default}
+#wd-cards .opt .nm{font-size:12px}
+#wd-cards .opt .cnt{font-size:11px;color:#9fc0e0;white-space:nowrap}
+#wd-cards .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+#wd-cards .acts .link{font:inherit;font-size:12px;border:0;background:transparent;color:#7fb8e6;cursor:pointer;padding:6px 2px;margin-right:auto;white-space:nowrap}
+#wd-cards .acts .link:hover{color:#a9d1f2}
+#wd-cards .acts button{font:inherit;font-size:12px;border-radius:7px;padding:6px 12px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#e8f2ff;white-space:nowrap}
+#wd-cards .acts .ok{background:linear-gradient(180deg,#ffe08a,#e8a93c);color:#3a2403;border-color:rgba(58,36,3,.4);font-weight:600}
+#wd-cards .acts .ok:disabled{opacity:.45;cursor:default}
+#wd-cards .acts .stop{background:rgba(200,80,63,.88);color:#fff;border-color:rgba(255,160,140,.45);font-weight:600}
+#wd-cards .acts .close{background:rgba(255,255,255,.08);color:#e8f2ff}
+#wd-cards .acts .kbd{display:inline-block;margin-left:5px;padding:0 4px;border-radius:4px;
+  border:1px solid currentColor;font:inherit;font-size:10px;line-height:14px;font-weight:400;opacity:.65;vertical-align:1px}
+
+/* 新卡片展示块 */
+#wd-cards .pop .blocktitle{font-size:10px;color:#7fb8e6;font-weight:600;letter-spacing:.4px;margin:0 0 4px}
+#wd-cards .pop .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:8px}
+#wd-cards .pop .stat{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:7px;padding:6px 8px;min-width:0}
+#wd-cards .pop .stat .k{font-size:10px;color:#8fa8c0;line-height:1.3}
+#wd-cards .pop .stat .v{font-size:14px;font-weight:700;color:#eaf2fb;line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#wd-cards .pop .stat .v.ok{color:var(--ok)}
+#wd-cards .pop .stat .v.warn{color:var(--warn)}
+#wd-cards .pop .stat .v.bad{color:var(--bad)}
+#wd-cards .pop .stat .v.info{color:var(--info)}
+#wd-cards .pop .chips{display:flex;flex-wrap:wrap;gap:6px;margin:7px 0 2px}
+#wd-cards .pop .chip{font-size:10px;color:#cfe0f0;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+  border-radius:999px;padding:2px 8px;white-space:nowrap}
+#wd-cards .pop .chip b{color:#ffd166;font-weight:600}
+#wd-cards .pop .statebox{display:flex;align-items:flex-start;gap:8px;font-size:12px;border-radius:7px;
+  padding:8px 9px;margin:0 0 6px;border:1px solid;line-height:1.45}
+#wd-cards .pop .statebox .si{flex:none;font-size:13px;line-height:1.3}
+#wd-cards .pop .statebox .sb{min-width:0}
+#wd-cards .pop .statebox .sb b{display:block;font-weight:600;color:#eaf2fb}
+#wd-cards .pop .statebox .sb span{font-size:11px;opacity:.86}
+#wd-cards .pop .statebox.ok{color:#d9f5c4;background:rgba(143,209,79,.12);border-color:rgba(143,209,79,.32)}
+#wd-cards .pop .statebox.warn{color:#ffe9bd;background:rgba(255,209,102,.1);border-color:rgba(255,209,102,.3)}
+#wd-cards .pop .statebox.muted{color:#c4d4e3;background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.12)}
+#wd-cards .pop .rows{display:grid;gap:2px;margin:2px 0 4px}
+#wd-cards .pop .rowline{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:11px;
+  padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.08)}
+#wd-cards .pop .rowline:last-child{border-bottom:0}
+#wd-cards .pop .rowline .rk{color:#8fa8c0;flex:none}
+#wd-cards .pop .rowline .rv{color:#e0ecf8;text-align:right;overflow-wrap:anywhere}
+#wd-cards .pop .rowline .rv.ok{color:var(--ok)}
+#wd-cards .pop .rowline .rv.warn{color:var(--warn)}
+#wd-cards .pop .rowline .rv.bad{color:var(--bad)}
+#wd-cards .pop .rowline .rv.info{color:var(--info)}
+#wd-cards .pop .section{margin-bottom:8px}
+#wd-cards .pop .bd>.section:last-child{margin-bottom:0}
+#wd-cards .pop .section:last-child{margin-bottom:0}
+#wd-cards .pop .units{display:grid;gap:4px}
+#wd-cards .pop .unit{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);border-radius:7px;
+  padding:4px 8px;font-size:11px;color:#dce9f7}
+#wd-cards .pop .unit .un{min-width:0;overflow-wrap:anywhere}
+#wd-cards .pop .unit .uv{color:#9fb9d2;white-space:nowrap}
+#wd-cards .pop .unit .uv b{color:#eaf2fb}
+#wd-cards .pop .heroes{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#wd-cards .pop .hero{position:relative;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  background:#12283f;border:1px solid rgba(255,255,255,.32);box-shadow:0 2px 6px rgba(0,0,0,.25);flex:0 0 auto}
+#wd-cards .pop .hero img{width:100%;height:100%;object-fit:cover;object-position:50% 14%;border-radius:50%;display:block}
+#wd-cards .pop .hero.miss{background:#3a434c;border-color:rgba(255,255,255,.2)}
+#wd-cards .pop .hero.miss img{filter:grayscale(.9) brightness(.6)}
+#wd-cards .pop .hero .hb{position:absolute;right:-4px;top:-4px;background:#c8503f;color:#fff;border-radius:999px;
+  font-size:8px;line-height:1;padding:2px 4px;border:1px solid rgba(8,18,30,.85)}
+#wd-cards .pop .hero-cap{font-size:10px;color:#8fa8c0;margin-left:2px}
+#wd-cards .pop .heroes.mini{gap:4px;flex-wrap:nowrap}
+#wd-cards .pop .heroes.mini .hero{width:32px;height:32px;box-shadow:none}
+#wd-cards .pop .heroes.mini .hero .hb{right:-4px;top:-4px;font-size:9px;padding:1px 4px}
+#wd-cards .pop .blocktitle .r{float:right;color:#8fa8c0;font-weight:400}
+#wd-cards .pop .blocktitle.shead{display:flex;align-items:center;gap:5px;font-size:12px;margin-bottom:10px}
+#wd-cards .pop .blocktitle.shead .sp{flex:1}
+#wd-cards .pop .blocktitle.shead .rnum{color:#a9bfd5;font-weight:400;font-size:12px}
+#wd-cards .pop .blocktitle.shead .heroes.mini{flex:none}
+
+/* 主视觉带：套用游戏线上包真实素材（docs/mockups/war-dock/assets），生产按对应资源路径加载、缺图回落占位 */
+#wd-cards .pop .visual{position:relative;height:92px;border-radius:8px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.13);margin:0 0 8px;background:#0f1d2b;box-shadow:inset 0 0 26px rgba(0,0,0,.35)}
+#wd-cards .pop .visual svg{width:100%;height:100%;display:block}
+#wd-cards .pop .visual.dim{filter:saturate(.5) brightness(.74)}
+#wd-cards .pop .visual.mecha{height:176px;margin-bottom:6px}
+#wd-cards .pop .visual img.va{position:absolute;display:block;pointer-events:none;user-select:none}
+#wd-cards .pop .visual .va-fill{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+#wd-cards .pop .visual .va-scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,18,32,.16),rgba(8,18,32,.52))}
+#wd-cards .pop .visual .va-scrim.dark{background:linear-gradient(180deg,rgba(7,15,28,.4),rgba(7,15,28,.74))}
+#wd-cards .pop .visual .va-troop{left:57%;top:50%;height:90px;width:auto;transform:translate(-50%,-50%);
+  filter:drop-shadow(0 5px 9px rgba(0,0,0,.55))}
+#wd-cards .pop .visual .va-mecha{left:50%;top:52%;height:150px;width:auto;transform:translate(-50%,-50%);
+  filter:drop-shadow(0 6px 10px rgba(0,0,0,.55))}
+/* 芯片组九宫格：左列 1/2/3、核心居中、右列 4/5/6，上下中格留空 */
+#wd-cards .pop .visual.mecha.chips{height:176px;margin-bottom:6px;padding:7px;box-sizing:border-box}
+#wd-cards .pop .visual.chips::after{content:'';position:absolute;left:50%;top:50%;width:150px;height:110px;
+  transform:translate(-50%,-50%);pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(255,120,220,.16),rgba(255,120,220,0) 62%)}
+#wd-cards .pop .chipboard{position:absolute;inset:7px;display:grid;
+  grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:6px}
+#wd-cards .pop .chipcell{position:relative;display:grid;place-items:center;border-radius:8px;
+  background:rgba(9,20,34,.55);border:1px solid rgba(255,255,255,.07)}
+#wd-cards .pop .chipcell.empty{background:rgba(9,20,34,.2);border-style:dashed;border-color:rgba(255,255,255,.1)}
+#wd-cards .pop .chipcell.core{background:rgba(26,14,32,.55);border-color:rgba(255,209,102,.32);
+  box-shadow:inset 0 0 18px rgba(255,110,220,.15)}
+#wd-cards .pop .chipbtn{display:grid;place-items:center;width:100%;height:100%;padding:0;border:0;
+  background:transparent;border-radius:8px;cursor:pointer;font:inherit}
+#wd-cards .pop .chipbtn:hover{background:rgba(255,255,255,.07)}
+#wd-cards .pop .chipbtn .cwrap{position:relative;display:block;width:42px;height:42px}
+#wd-cards .pop .chipbtn.core .cwrap{width:48px;height:48px}
+#wd-cards .pop .chipbtn .cwrap img{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 8px rgba(0,0,0,.55))}
+#wd-cards .pop .chipbtn.core .cwrap img{filter:drop-shadow(0 0 10px rgba(255,110,220,.6)) drop-shadow(0 3px 8px rgba(0,0,0,.55))}
+#wd-cards .pop .chipbtn .clv{position:absolute;right:-7px;bottom:-4px;font-size:8px;line-height:12px;padding:0 4px;
+  border-radius:999px;color:#ffd166;background:rgba(8,18,30,.94);border:1px solid rgba(255,209,102,.5);font-weight:600}
+/* 城皮主视觉：加高窗口 + 完整缩放（contain），底衬同图虚化，皮肤整身可见、不被裁切放大 */
+#wd-cards .pop .visual.city{height:168px;margin-bottom:6px}
+#wd-cards .pop .visual .va-city-back{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;
+  filter:blur(16px) saturate(.75) brightness(.4);transform:scale(1.22)}
+#wd-cards .pop .visual .va-city{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;
+  object-view-box:inset(1% 2% 26% 2%);
+  filter:drop-shadow(0 10px 16px rgba(0,0,0,.5))}
+#wd-cards .pop .visual .va-city-scrim{position:absolute;inset:0;background:linear-gradient(180deg,
+  rgba(8,16,28,.04) 0,rgba(8,16,28,0) 58%,rgba(8,16,28,.5) 100%)}
+#wd-cards .pop .visual .va-potion{left:50%;top:50%;height:86px;width:auto;transform:translate(-50%,-50%);
+  filter:drop-shadow(0 0 12px rgba(255,110,120,.55)) drop-shadow(0 4px 8px rgba(0,0,0,.4))}
+#wd-cards .pop .visual .va-ring{left:50%;top:50%;height:124px;width:auto;transform:translate(-50%,-50%);opacity:.5}
+#wd-cards .pop .visual .va-shield-skill{left:50%;top:50%;height:84px;width:auto;transform:translate(-50%,-50%);
+  filter:drop-shadow(0 0 12px rgba(121,193,255,.6)) drop-shadow(0 4px 8px rgba(0,0,0,.4))}
+#wd-cards .pop .visual .va-dome{left:50%;bottom:-28px;height:148px;width:auto;transform:translateX(-50%);opacity:.78;
+  filter:brightness(1.25) saturate(1.25) drop-shadow(0 0 10px rgba(121,193,255,.35))}
+#wd-cards .pop .visual .va-shield-item{left:50%;top:47%;height:74px;width:auto;transform:translate(-50%,-50%);
+  filter:drop-shadow(0 0 10px rgba(121,193,255,.5)) drop-shadow(0 4px 8px rgba(0,0,0,.45))}
+#wd-cards .tabs{display:flex;gap:6px;margin-bottom:6px}
+#wd-cards .tabs .tab{flex:1 1 0;display:flex;align-items:center;justify-content:center;gap:5px;
+  font:inherit;font-size:11px;color:#a9bfd5;background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:5px 4px;cursor:pointer;white-space:nowrap}
+#wd-cards .tabs .tab:hover{background:rgba(255,255,255,.1)}
+#wd-cards .tabs .tab.on{color:#ffe6b0;border-color:rgba(255,209,102,.55);background:rgba(255,209,102,.14);font-weight:600}
+#wd-cards .tabs .tab .tk{display:inline-block;min-width:16px;padding:0 3px;border-radius:4px;
+  border:1px solid currentColor;font-size:9px;line-height:13px;font-weight:400;opacity:.7}
+
+/* 军阵九宫格 */
+#wd-cards .pop .fgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+#wd-cards .pop .fcell{height:46px;display:flex;align-items:center;justify-content:center;gap:5px;padding:3px 5px;min-width:0;
+  background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.11);border-radius:7px}
+#wd-cards .pop .fcell.empty{align-items:center;justify-content:center;background:rgba(255,255,255,.02);
+  border-style:dashed;border-color:rgba(255,255,255,.1);color:#66798c;font-size:9px}
+#wd-cards .pop .fcell .cico{flex:none;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;
+  background:rgba(88,176,255,.14);border:1px solid rgba(121,193,255,.28);color:#9fd0ff}
+#wd-cards .pop .fcell .cico.tank{background:rgba(255,209,102,.13);border-color:rgba(255,209,102,.3);color:#ffd166}
+#wd-cards .pop .fcell .cico .uico{width:20px;height:20px;display:block;object-fit:contain}
+#wd-cards .pop .fcell .cmeta{min-width:0;display:flex;flex-direction:column;justify-content:center}
+#wd-cards .pop .fcell .clv,#wd-cards .pop .fcell .cnum{font-size:9px;line-height:12px;white-space:nowrap}
+#wd-cards .pop .fcell .clv{color:#b6c9db}
+#wd-cards .pop .fcell .cnum{color:#ffd166;font-weight:600}
+#wd-cards .pop .fcell .csub b{color:#ffd166;font-weight:600}
+#wd-cards .pop .bar{height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden;margin:2px 0 8px}
+#wd-cards .pop .bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#58b0ff,#79c1ff)}
+#wd-cards .pop .bar.good i{background:linear-gradient(90deg,#6fae3a,#a5e06a)}
+
+/* 场景/状态切换面板 */
+#wd-cards .states{max-width:760px;width:100%;margin:0 auto;background:rgba(255,255,255,.03);
+  border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:10px}
+#wd-cards .sgroup{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:7px}
+#wd-cards .sgroup:last-child{margin-bottom:0}
+#wd-cards .sglabel{flex:none;width:72px;font-size:11px;color:var(--mut)}
+#wd-cards .sbtn{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#cfe0f0;
+  font:inherit;font-size:11px;border-radius:999px;padding:3px 9px;cursor:pointer;white-space:nowrap}
+#wd-cards .sbtn:hover{background:rgba(255,255,255,.1)}
+#wd-cards .sbtn.on{border-color:#ffd166;background:rgba(255,209,102,.16);color:#ffe6b0;font-weight:600}
+#wd-cards .notes-panel{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:12px}
+#wd-cards .notes-panel h3{margin:0 0 8px;font-size:13px;font-weight:600;color:#eaf2fb}
+#wd-cards .notes-panel ul{margin:0 0 12px;padding-left:16px;font-size:11px;color:#c4d4e3;line-height:1.65}
+#wd-cards .notes-panel li{margin-bottom:5px}
+#wd-cards .notes-panel li b{color:#ffd166;font-weight:600}
+#wd-cards .notes-panel .ask{border-top:1px solid rgba(255,255,255,.12);padding-top:10px}
+#wd-cards .notes-panel .ask h4{margin:0 0 6px;font-size:12px;font-weight:600;color:#9cd2ff}
+#wd-cards .notes-panel .ask ol{margin:0;padding-left:16px;font-size:11px;color:#c4d4e3;line-height:1.65}
+#wd-cards .toast{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);z-index:2;
+  font-size:11px;color:#dff5e6;background:rgba(10,24,40,.94);border:1px solid rgba(143,209,79,.4);
+  border-radius:20px;padding:4px 12px;white-space:nowrap;pointer-events:none}
+</style>
+
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h2>战备坞 · 槽位卡片展示设计</h2>
+      <p class="lead">交互预览（非实现代码）：点击下方坞槽或状态标签查看各类卡片；卡片内按钮可点击体验状态切换。</p>
+    </div>
+    <div class="controls">
+      <span class="ctllabel">视口</span>
+      <div class="seg" data-ctl="vp">
+        <button type="button" data-vp="desktop" class="on">桌面</button>
+        <button type="button" data-vp="360">360</button>
+        <button type="button" data-vp="320">320</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div class="stagewrap">
+      <div class="stage" id="stage">
+        <div class="maplabel">大地图</div>
+        <div class="stagehint" id="stagehint">点击下方坞槽或状态标签预览卡片</div>
+        <div class="pop" id="pop" hidden></div>
+        <div class="toast" id="toast" hidden></div>
+        <div class="dockwrap">
+          <div class="dock" id="dock" aria-label="战备坞"></div>
+          <div class="dockcap">战备坞槽位（示意）</div>
+        </div>
+      </div>
+      <div class="states" id="states"></div>
+    </div>
+
+    <aside class="notes-panel">
+      <h3>设计要点</h3>
+      <ul>
+        <li><b>统一骨架</b>：所有卡片统一为「固定头部 + 可滚动正文 <code>.bd</code> + 底栏 <code>.acts</code>」。补齐补员/预设无渠道分支缺失的 <code>.bd</code>，关闭按钮始终贴底。</li>
+        <li><b>高度</b>：所有卡片严格统一 300×430（小屏 68vh 封顶），切卡片 / 切 TAB 高度都不变；内容不足时正文留白，不再按内容自适应。</li>
+        <li><b>去空进度槽</b>：计划未执行时不再预留空进度条，仅执行中/报告显示。</li>
+        <li><b>主视觉带（真实游戏素材）</b>：兵种/药剂/护盾卡片正文顶部约 92px 主视觉带；<b>城皮技能卡为 168px 加高窗</b>，皮肤整身完整显示（<code>object-fit:contain</code>、不裁切放大），底衬同图虚化填充；冷却/未拥有态压暗。预览图已套用游戏当前线上包 <code>resources</code> 真实素材（截图见 <code>docs/mockups/war-dock/assets/</code>）：兵种 <code>newArmy/air/feiji_home_lv23</code>、城皮 <code>castle_face_1809000 / 1778000</code>、药剂 <code>item_5101101</code>、护盾 <code>secret_skill_baohuzhao</code> / <code>protective_cover_icon</code>+<code>world_unit/protect</code>、机甲 <code>mecha_1002_icon_big</code>+机库 <code>mechaBg_1</code>、芯片 <code>mecha_chip_poshi/chuanjia/bishou/qiankun/shield/zhandao/modaoshi</code>、英雄 <code>hero_icon338/001/002</code>、单位 <code>KongJun_005</code> / <code>army_tanke_lv14</code>。生产按对应资源路径加载，缺图时回落占位/首字。</li>
+        <li><b>机甲 TAB</b>：状态卡顶部 <code>[1] 机甲</code> / <code>[2] 芯片组</code> TAB，媒体区两个 TAB <b>严格同高 176px</b>（切页不跳高）；机甲大图走现有 <code>image/mecha/&lt;model&gt;_icon_big</code>。芯片组页改为干净的 <b>九宫格</b>（媒体区同为 176px）：左列 1/2/3、中央乾坤核心、右列 4/5/6，上下中格留空，7 枚真实芯片图标与 <code>Lv</code> 角标；片上不放属性文字，名称/属性 hover 或点击查看，不再保留下方属性表格。关闭按钮始终贴底。维修确认卡（4 种维修手段）保持紧凑，不放大图 TAB。</li>
+        <li><b>战斗预设卡</b>：英雄头像行（缺失标感叹号）+ 军阵出征单位九宫格（格内只放单位图标与 <code>Lv.· ×数量</code>，不显示兵种名，空位虚线弱化）替换原文字构成列表；补员计划卡保留缺口/渠道焦点，英雄不齐横幅前加迷你头像示意。</li>
+        <li><b>行军状态（统一行）</b>：所有预设卡在统计块下方统一带一行「行军状态」——空闲显示「基地」，行军中显示目的地坐标（前往/驻留/返回），保证行军中卡与空闲卡视觉高度不跳变；多队列选择气泡在当前匹配规则下不可达（同一编队英雄不可能同时在两支行军中，预设与行军一对一归属），已从预览移除。</li>
+        <li><b>城皮技能统一</b>：效果优先 <code>city_skill_desc</code>；无该字段时按游戏 <code>SkinSkillDetailNode</code> 口径回落 <code>STATUS→EFFECTBUFF</code>「增益名 + 数值」（集结战吼显示「出征士兵上限增加 500」，数值为示例）；统一下方参数胶囊（持续时间/每日次数/冷却时间），卡片内不再放说明折叠。</li>
+        <li><b>描述限高</b>：技能/道具/护盾效果正文默认最多 2 行，超出显示「…展开」；点击后卡片向上长高显示全文（「收起」回到固定 430），未超出不显示按钮。</li>
+        <li><b>非补员也有卡片</b>：机甲非损坏、预设兵员已齐时点击不再只 toast，改为状态/编队信息卡；机甲出征中卡内提供「定位队列」。</li>
+        <li><b>道具/护盾/药剂</b>：统一「主视觉带 + 效果 + 参数块（持有/时长/状态/冷却）+ 手动确认提示」，消除单行内容的大片留白。</li>
+      </ul>
+      <div class="ask">
+        <h4>待确认</h4>
+        <ol>
+                    <li>主视觉带方案（位置/约 96px 高度/冷却压暗）是否认可？</li>
+          <li>机甲 TAB 只加在状态卡、维修确认卡保持紧凑——是否 OK？芯片组页按 1/2/3 左列、4/5/6 右列、核心居中的九宫格（上下中格留空、无属性文字）是否认可？属性数值与等级为示例，生产按已装配芯片数据实时计算、名称走配置翻译；芯片图标对应 <code>image/mecha/mecha_chip_*</code>（破石/穿甲/匕首/乾坤/护盾/战刀/魔法石）。</li>
+          <li>真实素材构图：城皮图按横向裁切铺满主视觉带、机甲用机库背景 + 图标大图、护盾用能量罩底图 + 道具图标——色调与裁切是否认可？</li>
+          <li>预设九宫格：仅兵员已齐/行军中信息卡铺九宫格，补员计划卡保持缺口+渠道（无说明折叠）——是否 OK？</li>
+          <li>预设行军中：点击打开信息卡并在卡内「定位队列」（预览方案），还是保持现状直接定位？</li>
+        </ol>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(function () {
+  var root = document.getElementById('wd-cards');
+  if (!root) return;
+  var stage = root.querySelector('#stage');
+  var pop = root.querySelector('#pop');
+  var dock = root.querySelector('#dock');
+  var states = root.querySelector('#states');
+  var stageHint = root.querySelector('#stagehint');
+  var toastEl = root.querySelector('#toast');
+
+  var vp = 'desktop';
+  var currentId = null;
+  var currentByGroup = {};
+  var mechaManual = false;
+  var mechaSelected = 'castle';
+  var mechaTab = 'mecha';
+  var reportCost = false;
+  var toastTimer = 0;
+
+  var CLOSE = '<button type="button" class="close">关闭</button>';
+  var KBD = '<kbd class="kbd">Y</kbd>';
+
+  function stat(k, v, tone) {
+    return (
+      '<div class="stat"><div class="k">' +
+      k +
+      '</div><div class="v' +
+      (tone ? ' ' + tone : '') +
+      '">' +
+      v +
+      '</div></div>'
+    );
+  }
+  function stats(inner) {
+    return '<div class="stats">' + inner + '</div>';
+  }
+  function chips(list) {
+    return (
+      '<div class="chips">' +
+      list
+        .map(function (c) {
+          return '<span class="chip">' + c + '</span>';
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+  function row(k, v, tone) {
+    return (
+      '<div class="rowline"><span class="rk">' +
+      k +
+      '</span><span class="rv' +
+      (tone ? ' ' + tone : '') +
+      '">' +
+      v +
+      '</span></div>'
+    );
+  }
+  function statebox(tone, icon, title, desc) {
+    return (
+      '<div class="statebox ' +
+      tone +
+      '"><span class="si" aria-hidden="true">' +
+      icon +
+      '</span><div class="sb"><b>' +
+      title +
+      '</b>' +
+      (desc ? '<span>' + desc + '</span>' : '') +
+      '</div></div>'
+    );
+  }
+  function routeRows(labels) {
+    return (
+      '<div class="chs">' +
+      labels
+        .map(function (l, i) {
+          return (
+            '<div class="ch"><span class="nm"><span class="ic">' +
+            (i + 1) +
+            '</span><span class="lb">' +
+            l +
+            '</span></span></div>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+  function acts(html) {
+    return '<div class="acts">' + html + '</div>';
+  }
+
+  /* ---------- 主视觉带（真实游戏素材，取自当前线上包 resources；生产按对应资源路径加载、缺图回落） ---------- */
+  function visual(art, extra, cls) {
+    return (
+      '<div class="visual' +
+      (cls ? ' ' + cls : '') +
+      (extra ? ' ' + extra : '') +
+      '" aria-hidden="true">' +
+      art +
+      '</div>'
+    );
+  }
+
+  function artTroop() {
+    return (
+      '<svg viewBox="0 0 276 92" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+      '<defs>' +
+      '<linearGradient id="vTroopSky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#13293e"/><stop offset=".55" stop-color="#2b3350"/><stop offset="1" stop-color="#5c3a28"/></linearGradient>' +
+      '<radialGradient id="vTroopSun" cx=".78" cy=".22" r=".6"><stop offset="0" stop-color="#ffd166" stop-opacity=".55"/><stop offset="1" stop-color="#ffd166" stop-opacity="0"/></radialGradient>' +
+      '</defs>' +
+      '<rect width="276" height="92" fill="url(#vTroopSky)"/>' +
+      '<rect width="276" height="92" fill="url(#vTroopSun)"/>' +
+      '<g stroke="#ffd166" stroke-opacity=".22" stroke-width="1"><path d="M0 76L276 44"/><path d="M0 86L276 62"/><path d="M170 0L276 28"/></g>' +
+      '<g fill="none" stroke="#ffd166" stroke-opacity=".16"><path d="M0 66L210 38"/><path d="M0 82L236 58"/></g>' +
+      '<circle cx="240" cy="22" r="2" fill="#ffe6b0" fill-opacity=".8"/>' +
+      '<circle cx="222" cy="58" r="1.4" fill="#ffe6b0" fill-opacity=".55"/>' +
+      '</svg>' +
+      '<img class="va va-troop" src="assets/troop-air.png" alt="">'
+    );
+  }
+
+  var MECHA_CHIPS = [
+    { img: 'poshi', nm: '破石芯片', lv: 9, attr: '攻击 +8%' },
+    { img: 'chuanjia', nm: '穿甲芯片', lv: 9, attr: '攻击 +16%' },
+    { img: 'bishou', nm: '匕首芯片', lv: 8, attr: '暴击 +6%' },
+    { img: 'shield', nm: '护盾芯片', lv: 9, attr: '防御 +10%' },
+    { img: 'zhandao', nm: '战刀芯片', lv: 8, attr: '生命 +9,000' },
+    { img: 'modaoshi', nm: '魔法石芯片', lv: 7, attr: '防御 +6%' },
+    { img: 'qiankun', nm: '乾坤核心', lv: 9, attr: '全属性 +5%', core: true },
+  ];
+
+  /** 九宫格：左列 1/2/3、核心居中、右列 4/5/6，上下中格留空 */
+  var CHIP_GRID = [0, -1, 3, 1, 6, 4, 2, -1, 5];
+
+  function chipHtml(c, slot) {
+    var name = (slot ? slot + ' 号位 · ' : '核心 · ') + c.nm + ' Lv.' + c.lv + ' · ' + c.attr;
+    return (
+      '<button type="button" class="chipbtn' +
+      (c.core ? ' core' : '') +
+      '" data-act="toast" data-msg="' +
+      name +
+      '（预览）" title="' +
+      name +
+      '">' +
+      '<span class="cwrap"><img src="assets/chip-' +
+      c.img +
+      '.png" alt="' +
+      c.nm +
+      '"><span class="clv">Lv' +
+      c.lv +
+      '</span></span></button>'
+    );
+  }
+
+  function artMecha(tab) {
+    if (tab === 'chips') {
+      var cells = '';
+      for (var i = 0; i < 9; i++) {
+        var k = CHIP_GRID[i];
+        if (k < 0) {
+          cells += '<div class="chipcell empty"></div>';
+        } else {
+          var c = MECHA_CHIPS[k];
+          cells +=
+            '<div class="chipcell' +
+            (c.core ? ' core' : '') +
+            '">' +
+            chipHtml(c, k < 6 ? k + 1 : 0) +
+            '</div>';
+        }
+      }
+      return (
+        '<img class="va-fill" src="assets/mecha-hangar.png" alt="">' +
+        '<div class="va-scrim dark"></div>' +
+        '<div class="chipboard" role="group" aria-label="机甲芯片组（九宫格：左 1-3 · 核心 · 右 4-6）">' +
+        cells +
+        '</div>'
+      );
+    }
+    return (
+      '<img class="va-fill" src="assets/mecha-hangar.png" alt="">' +
+      '<div class="va-scrim"></div>' +
+      '<img class="va va-mecha" src="assets/mecha-1002.png" alt="">'
+    );
+  }
+
+  function artCity(kind) {
+    var src = 'assets/city-' + (kind === 'jijie' ? 'jijie' : 'xinghuan') + '.png';
+    return (
+      '<img class="va-city-back" src="' + src + '" alt="">' +
+      '<img class="va-city" src="' + src + '" alt="">' +
+      '<div class="va-city-scrim"></div>'
+    );
+  }
+
+  function artPotion() {
+    return (
+      '<svg viewBox="0 0 276 92" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+      '<defs>' +
+      '<linearGradient id="vPotBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#14283a"/><stop offset=".55" stop-color="#1b2b45"/><stop offset="1" stop-color="#2d1c40"/></linearGradient>' +
+      '<radialGradient id="vPotGlow" cx=".5" cy=".5" r=".55"><stop offset="0" stop-color="#ff6b7a" stop-opacity=".34"/><stop offset="1" stop-color="#ff6b7a" stop-opacity="0"/></radialGradient>' +
+      '</defs>' +
+      '<rect width="276" height="92" fill="url(#vPotBg)"/>' +
+      '<circle cx="138" cy="46" r="58" fill="url(#vPotGlow)"/>' +
+      '<g fill="#ff9aa5" fill-opacity=".4"><circle cx="86" cy="34" r="2.2"/><circle cx="196" cy="28" r="1.6"/><circle cx="206" cy="62" r="2"/><circle cx="72" cy="62" r="1.4"/></g>' +
+      '</svg>' +
+      '<img class="va va-potion" src="assets/potion-5101101.png" alt="">'
+    );
+  }
+
+  function artShield(kind) {
+    if (kind === 'item') {
+      return (
+        '<svg viewBox="0 0 276 92" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+        '<defs>' +
+        '<linearGradient id="vShItemBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#132740"/><stop offset=".55" stop-color="#243352"/><stop offset="1" stop-color="#3b2c28"/></linearGradient>' +
+        '<radialGradient id="vShItemGlow" cx=".5" cy=".5" r=".55"><stop offset="0" stop-color="#79c1ff" stop-opacity=".32"/><stop offset="1" stop-color="#79c1ff" stop-opacity="0"/></radialGradient>' +
+        '</defs>' +
+        '<rect width="276" height="92" fill="url(#vShItemBg)"/>' +
+        '<circle cx="138" cy="46" r="58" fill="url(#vShItemGlow)"/>' +
+        '<g stroke="#79c1ff" stroke-opacity=".14"><path d="M0 80H276M0 88H276"/></g>' +
+        '</svg>' +
+        '<img class="va va-dome" src="assets/shield-dome.png" alt="">' +
+        '<img class="va va-shield-item" src="assets/shield-item.png" alt="">'
+      );
+    }
+    return (
+      '<svg viewBox="0 0 276 92" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+      '<defs>' +
+      '<linearGradient id="vShSkillBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#102338"/><stop offset=".55" stop-color="#193548"/><stop offset="1" stop-color="#0c1826"/></linearGradient>' +
+      '<radialGradient id="vShGlow" cx=".5" cy=".5" r=".55"><stop offset="0" stop-color="#79c1ff" stop-opacity=".36"/><stop offset="1" stop-color="#79c1ff" stop-opacity="0"/></radialGradient>' +
+      '</defs>' +
+      '<rect width="276" height="92" fill="url(#vShSkillBg)"/>' +
+      '<circle cx="138" cy="46" r="58" fill="url(#vShGlow)"/>' +
+      '<g stroke="#79c1ff" stroke-opacity=".16"><path d="M0 76H276M0 84H276"/></g>' +
+      '</svg>' +
+      '<img class="va va-ring" src="assets/shield-ring.png" alt="">' +
+      '<img class="va va-shield-skill" src="assets/shield-skill.png" alt="">'
+    );
+  }
+
+  function heroAvatarHtml(index, miss) {
+    var cls = 'hero' + (miss ? ' miss' : '');
+    var src = 'assets/hero-' + ((index % 3) + 1) + '.png';
+    return (
+      '<span class="' +
+      cls +
+      '" title="' +
+      (miss ? '英雄不在可派名单' : '英雄已就位') +
+      '">' +
+      '<img src="' +
+      src +
+      '" alt="">' +
+      (miss ? '<span class="hb">!</span>' : '') +
+      '</span>'
+    );
+  }
+
+  function heroesHtml(opt) {
+    var o = opt || {};
+    var n = Number(o.n) || 3;
+    var miss = Number(o.missing) || 0;
+    var mini = !!o.mini;
+    var out = '<div class="heroes' + (mini ? ' mini' : '') + '">';
+    for (var i = 0; i < n; i++) out += heroAvatarHtml(i, i >= n - miss);
+    if (!mini) {
+      var cap = o.cap != null ? o.cap : (n - miss) + ' / ' + (o.total || n) + ' 齐全';
+      out += '<span class="hero-cap">' + cap + '</span>';
+    }
+    return out + '</div>';
+  }
+
+  function unitIcon(kind) {
+    var src = kind === 'tank' ? 'assets/unit-tank.png' : 'assets/unit-air.png';
+    return '<img class="uico" src="' + src + '" alt="">';
+  }
+
+  function fgridHtml(cells) {
+    var html = '';
+    for (var i = 0; i < 9; i++) {
+      var c = cells && cells[i];
+      if (!c) {
+        html += '<div class="fcell empty"><span>空</span></div>';
+        continue;
+      }
+      html +=
+        '<div class="fcell" title="' +
+        c.name +
+        ' Lv.' +
+        c.level +
+        ' ×' +
+        c.num +
+        '">' +
+        '<span class="cico ' +
+        c.kind +
+        '">' +
+        unitIcon(c.kind) +
+        '</span>' +
+        '<div class="cmeta"><span class="clv">Lv.' +
+        c.level +
+        '</span><span class="cnum">×' +
+        c.num +
+        '</span></div>' +
+        '</div>';
+    }
+    return '<div class="fgrid" role="group" aria-label="出征单位九宫格">' + html + '</div>';
+  }
+
+  function mechaMedia() {
+    var chip = mechaTab === 'chips';
+    return (
+      '<div class="tabs" role="tablist" aria-label="机甲视图">' +
+      '<button type="button" class="tab' +
+      (!chip ? ' on' : '') +
+      '" role="tab" aria-selected="' +
+      (!chip ? 'true' : 'false') +
+      '" data-act="mecha-tab" data-tab="mecha"><span class="tk">1</span>机甲</button>' +
+      '<button type="button" class="tab' +
+      (chip ? ' on' : '') +
+      '" role="tab" aria-selected="' +
+      (chip ? 'true' : 'false') +
+      '" data-act="mecha-tab" data-tab="chips"><span class="tk">2</span>芯片组</button>' +
+      '</div>' +
+      visual(artMecha(chip ? 'chips' : 'mecha'), 'mecha' + (chip ? ' chips' : ''))
+    );
+  }
+
+  var TROOP_STATS_DONE = stats(
+    stat('可战', '154', 'ok') + stat('目标', '154') + stat('缺口', '0', 'ok'),
+  );
+  var TROOP_STATS_GAP = stats(
+    stat('可战', '120', 'warn') + stat('目标', '154') + stat('缺口', '34', 'bad'),
+  );
+
+  var SCENARIOS = {
+    'mecha-ready': {
+      group: 'mecha',
+      tip: '机甲·可战：芯片组页为干净的九宫格（7 枚真实芯片），不再保留下方表格。',
+      render: function () {
+        var chip = mechaTab === 'chips';
+        return (
+          '<div class="hd"><span class="tt">机甲 · 泰坦</span><span class="pill ok">可战</span></div>' +
+          '<div class="sub">状态正常，可随时出征</div>' +
+          '<div class="bd">' +
+          mechaMedia() +
+          '<div class="rows">' + row('等级', 'Lv.30') + row('状态', '可战', 'ok') + '</div>' +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'mecha-march': {
+      group: 'mecha',
+      tip: '机甲·出征中：TAB 切到芯片组可看九宫格；血量条保留在媒体带下方。',
+      render: function () {
+        var chip = mechaTab === 'chips';
+        return (
+          '<div class="hd"><span class="tt">机甲 · 泰坦</span><span class="pill info">出征中</span></div>' +
+          '<div class="sub">行军中 · 前往 (320, 410)</div>' +
+          stats(stat('血量', '87%', 'info') + stat('队列', '1 支') + stat('状态', '前往', 'info')) +
+          '<div class="bd">' +
+          mechaMedia() +
+          '<div class="bar"><i style="width:87%"></i></div>' +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="定位队列（预览演示）">定位队列' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'mecha-cannot': {
+      group: 'mecha',
+      tip: '机甲·不可战：芯片组页同为九宫格；损坏态开启维修确认卡时不放大图。',
+      render: function () {
+        var chip = mechaTab === 'chips';
+        return (
+          '<div class="hd"><span class="tt">机甲 · 泰坦</span><span class="pill warn">不可战</span></div>' +
+          '<div class="sub">当前不可战</div>' +
+          '<div class="bd">' +
+          mechaMedia() +
+          statebox('muted', '!', '当前无法出征', 'Lv.30 · 部件不全或其他原因导致不可战；状态恢复前不参与预设出征/补位。') +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'mecha-damaged': {
+      group: 'mecha',
+      tip: '机甲·损坏：维修确认卡保持紧凑（不放大图 TAB），优先保证四种维修手段可见；固定/自适应高度可切换对比。',
+      render: function () {
+        var body;
+        var linkText;
+        if (mechaManual) {
+          var opts = [
+            { key: 'skill', nm: '修理技能', cnt: '剩余 0 次', disabled: true },
+            { key: 'castle', nm: '城防技能', cnt: '可用', disabled: false },
+            { key: 'grail', nm: '圣杯修复', cnt: '剩余 2 次', disabled: false },
+            { key: 'item', nm: '维修道具', cnt: '持有 3', disabled: false },
+          ];
+          body =
+            '<div class="opts" role="radiogroup" aria-label="维修手段">' +
+            opts
+              .map(function (o) {
+                return (
+                  '<button type="button" class="opt" role="radio" data-act="opt" data-key="' +
+                  o.key +
+                  '" aria-checked="' +
+                  (mechaSelected === o.key ? 'true' : 'false') +
+                  '"' +
+                  (o.disabled ? ' disabled' : '') +
+                  '><span class="nm">' +
+                  o.nm +
+                  '</span><span class="cnt">' +
+                  o.cnt +
+                  '</span></button>'
+                );
+              })
+              .join('') +
+            '</div>';
+          linkText = '收起列表';
+        } else {
+          body =
+            '<div class="auto">将使用：<b>城防技能</b> · 可用</div>';
+          linkText = '手动选择';
+        }
+        return (
+          '<div class="hd"><span class="tt">维修「泰坦」</span></div>' +
+          '<div class="sub">剩余 08:42 · ' +
+          (mechaManual ? '手动选择，不自动换手段' : '自动择优，被拒自动换下一种') +
+          '</div>' +
+          '<div class="bd">' +
+          body +
+          '</div>' +
+          '<div class="acts">' +
+          '<button type="button" class="link" data-act="mecha-manual">' +
+          linkText +
+          '</button>' +
+          '<button type="button" class="ok" data-act="toast" data-msg="确认维修（预览演示）">确认维修' +
+          KBD +
+          '</button>' +
+          '<button type="button" class="close">取消</button>' +
+          '</div>'
+        );
+      },
+    },
+
+    'troop-plan': {
+      group: 'troop',
+      tip: '部队·补员计划：头部「可战/目标/缺口」统计块 + 正文顶部兵种主视觉带（真实兵种图）+ 渠道清单；不再预留空进度槽。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · G-10k金弓轰炸机</span></div>' +
+          '<div class="sub">按渠道顺序逐个执行 · 执行时自动接力</div>' +
+          TROOP_STATS_GAP +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          '<div class="blocktitle">补员渠道（按顺序接力）</div>' +
+          routeRows(['重伤治疗', '维修 · 免费额度', '背包/兵卡']) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="scenario" data-target="troop-pending">执行补员' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'troop-done': {
+      group: 'troop',
+      tip: '部队·已满足（对应反馈截图）：兵种主视觉带填充版面，去掉空进度槽；底栏贴底、自适应收紧。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · G-10k金弓轰炸机</span></div>' +
+          '<div class="sub">已满足保有量目标</div>' +
+          TROOP_STATS_DONE +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          statebox('ok', '✓', '保有量已达标，无需补员', '不发送任何补员请求；可到战备坞配置页调整保有量目标。') +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'troop-noroute': {
+      group: 'troop',
+      tip: '部队·有缺口但无可用渠道：主视觉带 + 原因与下一步指引，底栏仅关闭（仍贴底）。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · G-10k金弓轰炸机</span></div>' +
+          '<div class="sub">当前无可启用补员渠道</div>' +
+          TROOP_STATS_GAP +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          statebox('warn', '!', '没有启用中的补员渠道', '到战备坞配置页启用至少一个渠道后，再重新打开计划。') +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'troop-notarget': {
+      group: 'troop',
+      tip: '部队·未设目标：主视觉带 + 目标缺失状态块与指引，不再只有一行副标题。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · G-10k金弓轰炸机</span></div>' +
+          '<div class="sub">未设保有量目标，先在坞槽配置里设置目标</div>' +
+          stats(stat('可战', '120', 'warn') + stat('目标', '未设', 'info') + stat('缺口', '—')) +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          statebox('muted', '－', '尚未设置保有量目标', '设置目标后才能计算缺口并生成补员计划。') +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'troop-pending': {
+      group: 'troop',
+      tip: '部队·执行中：进度条仅执行中出现；正文主视觉带 + 渠道状态行；底栏「中断 + 关闭」。',
+      render: function () {
+        var ch =
+          '<div class="ch"><span class="nm"><span class="ic" aria-hidden="true">✓</span><span class="lb">重伤治疗</span></span>' +
+          '<span class="take">+12</span><span class="subx">已治疗 12</span></div>' +
+          '<div class="ch cur"><span class="nm"><span class="ic" aria-hidden="true">▶</span><span class="lb">维修 · 免费额度</span></span>' +
+          '<span class="take">已补 +3</span></div>' +
+          '<div class="ch next"><span class="nm"><span class="ic" aria-hidden="true">○</span><span class="lb">背包/兵卡</span></span></div>';
+        return (
+          '<div class="hd"><span class="tt">补员计划 · G-10k金弓轰炸机</span></div>' +
+          '<div class="sub">按渠道顺序逐个执行，可随时中断</div>' +
+          TROOP_STATS_GAP +
+          '<div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="44"><i style="width:44%"></i></div>' +
+          '<div class="progtxt">执行中 · 第 1 轮 · 15/34 · 44%</div>' +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          '<div class="chs">' +
+          ch +
+          '</div></div>' +
+          acts(
+            '<button type="button" class="stop" data-act="scenario" data-target="troop-report">中断' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'troop-report': {
+      group: 'troop',
+      tip: '部队·报告：完成/中断后原地展示；「查看消耗」只切换 .bd 内容，主视觉与标题/进度/底栏位置不变。',
+      render: function () {
+        var body;
+        if (reportCost) {
+          body =
+            '<div class="costview">' +
+            '<div class="chs">' +
+            '<div class="ch costm"><span class="nm"><span class="ic" aria-hidden="true">◆</span><span class="lb">金币</span></span><span class="take">×12,000</span></div>' +
+            '<div class="ch costm"><span class="nm"><span class="ic" aria-hidden="true">◆</span><span class="lb">石油</span></span><span class="take">×800</span></div>' +
+            '<div class="ch costm"><span class="nm"><span class="ic" aria-hidden="true">◆</span><span class="lb">兵卡</span></span><span class="take">×22</span></div>' +
+            '</div>' +
+            '</div>';
+        } else {
+          body =
+            '<div class="chs">' +
+            '<div class="ch"><span class="nm"><span class="ic" aria-hidden="true">✓</span><span class="lb">重伤治疗</span></span>' +
+            '<span class="take">+12</span><span class="subx">已治疗 12</span></div>' +
+            '<div class="ch"><span class="nm"><span class="ic" aria-hidden="true">✓</span><span class="lb">维修 · 免费额度</span></span>' +
+            '<span class="take done">今日免费额度已用完</span></div>' +
+            '<div class="ch"><span class="nm"><span class="ic" aria-hidden="true">✓</span><span class="lb">背包/兵卡</span></span>' +
+            '<span class="take">+22</span><span class="subx">兵卡 22</span></div>' +
+            '</div>';
+        }
+        return (
+          '<div class="hd"><span class="tt">补员报告 · G-10k金弓轰炸机</span><span class="pill ok">已执行</span></div>' +
+          '<div class="sub">按渠道顺序执行完成 · 已核对到兵种计数变化</div>' +
+          TROOP_STATS_DONE +
+          '<div class="prog done" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i style="width:100%"></i></div>' +
+          '<div class="progtxt">已补 +34 兵 · 覆盖 34 / 缺口 34 · 100%</div>' +
+          '<div class="bd">' +
+          visual(artTroop()) +
+          body +
+          '</div>' +
+          acts(
+            '<button type="button" class="link" data-act="report-toggle" aria-expanded="' +
+              (reportCost ? 'true' : 'false') +
+              '">' +
+              (reportCost ? '收起消耗' : '查看消耗') +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+
+    'preset-plan': {
+      group: 'preset',
+      tip: '预设·补员计划：缺口统计块 + 带小头像的英雄不齐横幅 + 缺口兵种 + 跨兵种去重渠道。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · 战斗3</span></div>' +
+          '<div class="sub">按渠道顺序逐个执行 · 执行时自动接力</div>' +
+          stats(stat('可派', '150', 'warn') + stat('目标', '190') + stat('缺口', '40', 'bad')) +
+          '<div class="rows">' + row('行军状态', '基地') + '</div>' +
+          '<div class="herowarn">' +
+          heroesHtml({ n: 3, missing: 1, mini: true }) +
+          '<span class="hw-txt">英雄不齐 · 1 名不在可派名单（出征前需全部归队）</span></div>' +
+          '<div class="bd">' +
+          '<div class="section"><div class="blocktitle">缺口兵种</div><div class="units">' +
+          '<div class="unit"><span class="un">金弓轰炸机 Lv.10</span><span class="uv">缺 <b>30</b> / 目标 150</span></div>' +
+          '<div class="unit"><span class="un">金弓轰炸机 Lv.9</span><span class="uv">缺 <b>10</b> / 目标 40</span></div>' +
+          '</div></div>' +
+          '<div class="section"><div class="blocktitle">补员渠道（按顺序接力）</div>' +
+          routeRows(['重伤治疗', '训练 · 雷神特训', '背包/兵卡']) +
+          '</div>' +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="执行补员（预览演示）">执行补员' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'preset-ready': {
+      group: 'preset',
+      tip: '预设·兵员已齐（反馈问题 3）：点击弹编队信息卡——英雄头像行 + 军阵九宫格（仅图标与等级/数量）+ 统一「行军状态」行（空闲=基地）。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">战斗预设 · 战斗3</span><span class="pill ok">可派</span></div>' +
+          '<div class="sub">兵员已齐 · 英雄齐全，可随时出征</div>' +
+          stats(stat('可派', '100', 'ok') + stat('目标', '100') + stat('缺口', '0', 'ok')) +
+          '<div class="rows">' + row('行军状态', '基地') + '</div>' +
+          '<div class="bd">' +
+          '<div class="section"><div class="blocktitle">编队英雄</div>' +
+          heroesHtml({ n: 3, missing: 0 }) +
+          '</div>' +
+          '<div class="section"><div class="blocktitle">军阵 · 出征单位<span class="r">九宫格 · 共 100</span></div>' +
+          fgridHtml([
+            { kind: 'air', name: '金弓轰炸机', level: 10, num: 30 },
+            { kind: 'air', name: '金弓轰炸机', level: 10, num: 30 },
+            { kind: 'air', name: '金弓轰炸机', level: 9, num: 20 },
+            { kind: 'tank', name: '重型坦克', level: 9, num: 20 },
+          ]) +
+          '</div>' +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'preset-march': {
+      group: 'preset',
+      tip: '预设·行军中：统计块 + 行军状态（目的地坐标）+ 军阵九宫格（标题行带英雄小头像，格内为战损口径有效数）；主按钮「定位队列」。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">战斗预设 · 战斗3</span><span class="pill info">行军中</span></div>' +
+          '<div class="sub">行军 92 / 出征 100 · 战损缺 8</div>' +
+          stats(stat('行军', '92', 'info') + stat('出征', '100') + stat('缺口', '8', 'warn')) +
+          '<div class="rows">' + row('行军状态', '前往 (512, 388)', 'info') + '</div>' +
+          '<div class="bd">' +
+          '<div class="section"><div class="blocktitle shead"><span>军阵 · 出征单位</span><span class="sp"></span>' +
+          heroesHtml({ n: 3, missing: 0, mini: true }) +
+          '<span class="rnum">有效 92</span></div>' +
+          fgridHtml([
+            { kind: 'air', name: '金弓轰炸机', level: 10, num: 28 },
+            { kind: 'air', name: '金弓轰炸机', level: 10, num: 28 },
+            { kind: 'air', name: '金弓轰炸机', level: 10, num: 20 },
+            { kind: 'air', name: '金弓轰炸机', level: 9, num: 16 },
+          ]) +
+          '</div>' +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="定位队列（预览演示）">定位队列' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'preset-multi': null,
+
+    'city-xinghuan': {
+      group: 'cityskill',
+      tip: '城皮技能·星环力场（有 city_skill_desc）：主视觉带 + 效果 + 参数胶囊（持续/次数），统一结构、无说明折叠。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">星环力场</span></div>' +
+          '<div class="sub">可释放 · 今日剩余 1 次 · 手动确认</div>' +
+          '<div class="bd">' +
+          visual(artCity('xinghuan'), '', 'city') +
+          '<div class="blocktitle">技能效果</div>' +
+          '<div class="auto">释放技能后，在自身城市周围形成星环力场。在星环力场外的盟友城市，迁城到星环力场内时，不消耗迁城道具。</div>' +
+          chips(['持续时间 <b>5 分钟</b>', '每日次数 <b>1 次</b>']) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="释放技能（预览演示）">释放' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'city-jijie': {
+      group: 'cityskill',
+      tip: '城皮技能·集结战吼（无 city_skill_desc）：主视觉带 + 按游戏 SkinSkillDetailNode 口径回落 STATUS→EFFECTBUFF「增益名 + 数值」，效果不再只显示「城市主动技能」。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">集结战吼</span></div>' +
+          '<div class="sub">可释放 · 今日剩余 1 次 · 手动确认</div>' +
+          '<div class="bd">' +
+          visual(artCity('jijie'), '', 'city') +
+          '<div class="blocktitle">技能效果</div>' +
+          '<div class="auto"><b>出征士兵上限增加</b> 500</div>' +
+          chips(['持续时间 <b>30 分钟</b>', '每日次数 <b>1 次</b>']) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="释放技能（预览演示）">释放' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'city-cool': {
+      group: 'cityskill',
+      tip: '城皮技能·冷却/次数用尽：主视觉压暗保留完整效果与参数，副标题给出原因与恢复时间；无主按钮时仅关闭且贴底。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">星环力场</span></div>' +
+          '<div class="sub">今日次数已用完 · 次日 0 点恢复 · 07:12:30</div>' +
+          '<div class="bd">' +
+          visual(artCity('xinghuan'), 'dim', 'city') +
+          '<div class="blocktitle">技能效果</div>' +
+          '<div class="auto">释放技能后，在自身城市周围形成星环力场。在星环力场外的盟友城市，迁城到星环力场内时，不消耗迁城道具。</div>' +
+          chips(['持续时间 <b>5 分钟</b>', '每日次数 <b>1 次</b>']) +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'city-expired': {
+      group: 'cityskill',
+      tip: '城皮技能·未拥有：说明获取途径，卡片保持紧凑。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">星环力场</span></div>' +
+          '<div class="sub">未拥有 · 获得城皮后此槽自动点亮</div>' +
+          '<div class="bd">' +
+          visual(artCity('xinghuan'), 'dim', 'city') +
+          '<div class="blocktitle">技能效果</div>' +
+          '<div class="auto">释放技能后，在自身城市周围形成星环力场。在星环力场外的盟友城市，迁城到星环力场内时，不消耗迁城道具。</div>' +
+          chips(['持续时间 <b>5 分钟</b>', '每日次数 <b>1 次</b>']) +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+
+    'potion-active': {
+      group: 'potion',
+      tip: '阿米药剂·生效中：主视觉带 + 效果 + 参数块（持有/时长/剩余），主按钮「续时」。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">狂热涂纹</span></div>' +
+          '<div class="sub">生效中 · 剩余 21:15 · 手动续时</div>' +
+          '<div class="bd">' +
+          visual(artPotion()) +
+          '<div class="blocktitle">道具效果</div>' +
+          '<div class="auto">全军攻击 <b>+20%</b>，持续 30 分钟</div>' +
+          stats(stat('持有', '×2') + stat('单次时长', '30 分钟') + stat('生效剩余', '21:15', 'info')) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="续时（预览演示）">续时' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+    'potion-idle': {
+      group: 'potion',
+      tip: '阿米药剂·未使用：相同结构（主视觉带 + 效果 + 持有/时长/状态）；无库存时给出获取提示。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">狂热涂纹</span></div>' +
+          '<div class="sub">持有 ×2 · 可叠加时长 · 手动确认</div>' +
+          '<div class="bd">' +
+          visual(artPotion()) +
+          '<div class="blocktitle">道具效果</div>' +
+          '<div class="auto">全军攻击 <b>+20%</b>，持续 30 分钟</div>' +
+          stats(stat('持有', '×2') + stat('单次时长', '30 分钟') + stat('状态', '未生效')) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="使用（预览演示）">使用' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+
+    'shield-skill-cd': {
+      group: 'shield',
+      tip: '秘密武器护盾·冷却（对应反馈截图）：压暗主视觉带 + 效果 + 参数块（次数/持续/冷却状态）替代大片留白；不可用时仅关闭。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">秘密武器护盾</span></div>' +
+          '<div class="sub">冷却 08:30</div>' +
+          '<div class="bd">' +
+          visual(artShield('skill'), 'dim') +
+          '<div class="blocktitle">护盾效果</div>' +
+          '<div class="auto">能量罩：为城市开启护盾保护，持续 <b>60 分钟</b></div>' +
+          stats(stat('可用次数', '0 / 1', 'warn') + stat('持续', '60 分钟') + stat('状态', '冷却中', 'warn')) +
+          '</div>' +
+          acts(CLOSE)
+        );
+      },
+    },
+    'shield-item': {
+      group: 'shield',
+      tip: '和平护盾·可开启：主视觉带 + 持有量/单次时长/未开启状态，主按钮「开启护盾」。',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">和平护盾</span></div>' +
+          '<div class="sub">未开启 · 持有 ×2 · 手动确认</div>' +
+          '<div class="bd">' +
+          visual(artShield('item')) +
+          '<div class="blocktitle">护盾效果</div>' +
+          '<div class="auto">和平护盾：生效期间免战保护，时长 <b>12 小时</b></div>' +
+          stats(stat('持有', '×2') + stat('单次时长', '12 小时') + stat('状态', '未开启')) +
+          '</div>' +
+          acts(
+            '<button type="button" class="ok" data-act="toast" data-msg="开启护盾（预览演示）">开启护盾' +
+              KBD +
+              '</button>' +
+              CLOSE,
+          )
+        );
+      },
+    },
+  };
+
+  var GROUPS = [
+    {
+      type: 'mecha',
+      label: '机甲',
+      ch: '机',
+      ring: { c: '#8fd14f', p: 100 },
+      badge: '',
+      scenarios: ['mecha-ready', 'mecha-march', 'mecha-cannot', 'mecha-damaged'],
+    },
+    {
+      type: 'troop',
+      label: '部队',
+      ch: '兵',
+      ring: { c: '#ff6b5e', p: 78 },
+      badge: { text: '缺34', cls: 'off' },
+      scenarios: [
+        'troop-plan',
+        'troop-pending',
+        'troop-report',
+        'troop-done',
+        'troop-noroute',
+        'troop-notarget',
+      ],
+    },
+    {
+      type: 'preset',
+      label: '战斗预设',
+      ch: '预',
+      ring: { c: '#8fd14f', p: 100 },
+      badge: { text: '3', cls: 'ok' },
+      scenarios: ['preset-plan', 'preset-ready', 'preset-march'],
+    },
+    {
+      type: 'cityskill',
+      label: '城皮技能',
+      ch: '技',
+      ring: { c: '#8fd14f', p: 100 },
+      badge: { text: '可', cls: 'ok' },
+      scenarios: ['city-xinghuan', 'city-jijie', 'city-cool', 'city-expired'],
+    },
+    {
+      type: 'potion',
+      label: '阿米的药剂',
+      ch: '药',
+      ring: { c: '#58b0ff', p: 64 },
+      badge: { text: '×2', cls: 'ok' },
+      scenarios: ['potion-active', 'potion-idle'],
+    },
+    {
+      type: 'shield',
+      label: '护盾',
+      ch: '盾',
+      ring: { c: '#ffcc55', p: 30 },
+      badge: { text: 'CD', cls: 'warn' },
+      scenarios: ['shield-skill-cd', 'shield-item'],
+    },
+  ];
+
+  var STATE_LABELS = {
+    'mecha-ready': '可战',
+    'mecha-march': '出征中',
+    'mecha-cannot': '不可战',
+    'mecha-damaged': '损坏·维修确认',
+    'troop-plan': '补员计划',
+    'troop-pending': '执行中',
+    'troop-report': '报告',
+    'troop-done': '已满足',
+    'troop-noroute': '无可用渠道',
+    'troop-notarget': '未设目标',
+    'preset-plan': '补员计划·英雄不齐',
+    'preset-ready': '已齐·信息卡',
+    'preset-march': '行军中',
+    'city-xinghuan': '星环力场',
+    'city-jijie': '集结战吼',
+    'city-cool': '冷却/次数用尽',
+    'city-expired': '未拥有',
+    'potion-active': '生效中',
+    'potion-idle': '未使用',
+    'shield-skill-cd': '能量罩·冷却',
+    'shield-item': '和平护盾·可开启',
+  };
+
+  function groupOf(id) {
+    return SCENARIOS[id] ? SCENARIOS[id].group : '';
+  }
+
+  function renderDock() {
+    dock.innerHTML = GROUPS.map(function (g) {
+      var badge = g.badge
+        ? '<span class="badge ' + g.badge.cls + '">' + g.badge.text + '</span>'
+        : '';
+      var active = currentId && SCENARIOS[currentId] && SCENARIOS[currentId].group === g.type;
+      return (
+        '<button type="button" class="slot' +
+        (active ? ' active' : '') +
+        '" data-group="' +
+        g.type +
+        '" style="--c:' +
+        g.ring.c +
+        ';--p:' +
+        g.ring.p +
+        '" aria-label="' +
+        g.label +
+        '"><span class="disc">' +
+        g.ch +
+        '</span>' +
+        badge +
+        '</button>'
+      );
+    }).join('');
+  }
+
+  function renderStates() {
+    states.innerHTML = GROUPS.map(function (g) {
+      return (
+        '<div class="sgroup"><span class="sglabel">' +
+        g.label +
+        '</span>' +
+        g.scenarios
+          .map(function (id) {
+            return (
+              '<button type="button" class="sbtn' +
+              (currentId === id ? ' on' : '') +
+              '" data-scn="' +
+              id +
+              '">' +
+              STATE_LABELS[id] +
+              '</button>'
+            );
+          })
+          .join('') +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.hidden = true;
+      toastTimer = 0;
+    }, 1800);
+  }
+
+  function positionPop() {
+    if (pop.hidden) return;
+    var isSheet = vp !== 'desktop';
+    pop.classList.toggle('sheet', isSheet);
+    if (isSheet) {
+      pop.style.left = '';
+      pop.style.top = '';
+      pop.style.bottom = '';
+      return;
+    }
+    var grp = groupOf(currentId);
+    var slotEl = dock.querySelector('[data-group="' + grp + '"]');
+    var stageW = stage.clientWidth;
+    var dockTop;
+    var iconCx;
+    if (slotEl) {
+      var slotRect = slotEl.getBoundingClientRect();
+      var stageRect = stage.getBoundingClientRect();
+      iconCx = slotRect.left + slotRect.width / 2 - stageRect.left;
+      dockTop = dock.getBoundingClientRect().top - stageRect.top;
+    } else {
+      var dockRect = dock.getBoundingClientRect();
+      iconCx = stageW / 2;
+      dockTop = dockRect.top - stage.getBoundingClientRect().top;
+    }
+    var left = Math.max(8, Math.min(iconCx - 150, stageW - 308));
+    // 底边锚定在坞上方：内容增减（如展开使用说明/切换分支）时向上生长，不压住坞
+    var bottom = stage.clientHeight - dockTop + 12;
+    pop.style.left = left + 'px';
+    pop.style.top = 'auto';
+    pop.style.bottom = bottom + 'px';
+  }
+
+  function closePop() {
+    currentId = null;
+    pop.hidden = true;
+    pop.innerHTML = '';
+    stageHint.textContent = '点击下方坞槽或状态标签预览卡片';
+    renderDock();
+    renderStates();
+  }
+
+  /* 效果描述超过 2 行才浮现「…展开」；未超出不显示按钮，点击均可回到固定 430 */
+  function setupEffectClamp() {
+    Array.prototype.forEach.call(pop.querySelectorAll('.auto'), function (el) {
+      if (el.querySelector('.txt')) return;
+      var txt = document.createElement('span');
+      txt.className = 'txt';
+      while (el.firstChild) txt.appendChild(el.firstChild);
+      el.appendChild(txt);
+      if (txt.scrollHeight <= txt.clientHeight + 1) return;
+      el.classList.add('clamped');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'more';
+      btn.setAttribute('data-act', 'more');
+      btn.textContent = '…展开';
+      el.appendChild(btn);
+    });
+  }
+
+  function openScenario(id) {
+    if (!SCENARIOS[id]) return;
+    currentId = id;
+    currentByGroup[SCENARIOS[id].group] = id;
+    mechaManual = false;
+    mechaSelected = 'castle';
+    mechaTab = 'mecha';
+    reportCost = false;
+    pop.innerHTML = SCENARIOS[id].render();
+    pop.classList.remove('expanded');
+    pop.style.removeProperty('--extra');
+    pop.hidden = false;
+    pop.scrollTop = 0;
+    setupEffectClamp();
+    var bd = pop.querySelector('.bd');
+    if (bd) bd.scrollTop = 0;
+    stageHint.textContent = SCENARIOS[id].tip || '';
+    renderDock();
+    renderStates();
+    positionPop();
+  }
+
+  function rerenderCurrent() {
+    if (!currentId) return;
+    pop.innerHTML = SCENARIOS[currentId].render();
+    pop.classList.remove('expanded');
+    pop.style.removeProperty('--extra');
+    setupEffectClamp();
+    var bd = pop.querySelector('.bd');
+    if (bd) bd.scrollTop = 0;
+    positionPop();
+  }
+
+  pop.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var btn = e.target.closest ? e.target.closest('button') : null;
+    if (!btn) return;
+    if (btn.classList.contains('close')) {
+      closePop();
+      return;
+    }
+    var act = btn.getAttribute('data-act');
+    if (act === 'toast') {
+      showToast(btn.getAttribute('data-msg') || '操作（预览演示）');
+      return;
+    }
+    if (act === 'scenario') {
+      openScenario(btn.getAttribute('data-target'));
+      return;
+    }
+    if (act === 'mecha-manual') {
+      mechaManual = !mechaManual;
+      rerenderCurrent();
+      return;
+    }
+    if (act === 'mecha-tab') {
+      mechaTab = btn.getAttribute('data-tab') || 'mecha';
+      rerenderCurrent();
+      return;
+    }
+    if (act === 'opt') {
+      if (btn.disabled) return;
+      mechaSelected = btn.getAttribute('data-key') || mechaSelected;
+      rerenderCurrent();
+      return;
+    }
+    if (act === 'report-toggle') {
+      reportCost = !reportCost;
+      rerenderCurrent();
+      return;
+    }
+    if (act === 'more') {
+      var box = btn.closest('.auto');
+      if (!box) return;
+      var open = !box.classList.contains('expanded');
+      var txt = box.querySelector('.txt');
+      var extra = open && txt ? Math.max(0, txt.scrollHeight - txt.clientHeight) : 0;
+      box.classList.toggle('expanded', open);
+      btn.textContent = open ? '收起' : '…展开';
+      if (open) {
+        pop.classList.add('expanded');
+        pop.style.setProperty('--extra', extra + 'px');
+      } else {
+        pop.classList.remove('expanded');
+        pop.style.removeProperty('--extra');
+      }
+      return;
+    }
+  });
+
+  dock.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var btn = e.target.closest ? e.target.closest('[data-group]') : null;
+    if (!btn) return;
+    var grp = btn.getAttribute('data-group');
+    if (currentId && SCENARIOS[currentId] && SCENARIOS[currentId].group === grp) {
+      closePop();
+      return;
+    }
+    var found = null;
+    for (var i = 0; i < GROUPS.length; i++) {
+      if (GROUPS[i].type === grp) {
+        found = GROUPS[i];
+        break;
+      }
+    }
+    if (!found) return;
+    openScenario(currentByGroup[grp] || found.scenarios[0]);
+  });
+
+  states.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('[data-scn]') : null;
+    if (!btn) return;
+    openScenario(btn.getAttribute('data-scn'));
+  });
+
+  stage.addEventListener('click', function (e) {
+    if (pop.hidden) return;
+    var inside = pop.contains(e.target) || dock.contains(e.target);
+    if (!inside) closePop();
+  });
+
+  root.addEventListener('click', function (e) {
+    var vb = e.target.closest ? e.target.closest('[data-vp]') : null;
+    if (vb) {
+      vp = vb.getAttribute('data-vp');
+      stage.classList.remove('svp-360', 'svp-320');
+      if (vp === '360') stage.classList.add('svp-360');
+      if (vp === '320') stage.classList.add('svp-320');
+      root.querySelectorAll('[data-vp]').forEach(function (b) {
+        b.classList.toggle('on', b === vb);
+      });
+      positionPop();
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!root.isConnected) return;
+    var key = e.key;
+    if (key === 'Escape') {
+      if (!pop.hidden) {
+        closePop();
+        e.stopPropagation();
+      }
+      return;
+    }
+    if (key === 'y' || key === 'Y') {
+      if (pop.hidden || !root.contains(pop)) return;
+      var target = pop.querySelector('.acts .ok:not([disabled]), .acts .stop:not([disabled])');
+      if (!target) target = pop.querySelector('.acts .close');
+      if (target) {
+        e.preventDefault();
+        target.click();
+      }
+    }
+  });
+
+  renderDock();
+  renderStates();
+})();
+</script>
+</div>

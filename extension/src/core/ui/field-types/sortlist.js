@@ -100,7 +100,19 @@ function mountSortList(box, ctx) {
   if (!fd) return;
   if (box.__pcRowDrag) return; // 拖拽进行中：跳过重刷，避免 ui.refresh 摧毁被拖行
   const c = configs[fid];
-  const commit = () => ctx.commit();
+  // fd.secSummary：所在可折叠分组的计数摘要（如渠道「7/8」）。改组内勾选改变计数时就地回写，
+  // 不必等面板整卡重建，收起分组后看到的就是当前值。
+  const syncSecSum = () => {
+    if (typeof fd.secSummary !== 'function') return;
+    const body = box.closest ? box.closest('.pc-fsec-body') : null;
+    const head = body && body.previousElementSibling;
+    const sum = head && head.querySelector ? head.querySelector('.pc-fsecsum') : null;
+    if (sum) sum.textContent = String(fd.secSummary(c, fid) || '');
+  };
+  const commit = () => {
+    ctx.commit();
+    syncSecSum();
+  };
   // 缺失/脏数据时退回 defaults 副本（旧存档把该键存成非数组时的自愈；不带 fd.all 的清单
   //   如遗迹奖励/卡车目标会因此整块空白且无从自助恢复）。必须 .slice()：registry 只在键
   //   缺失时克隆 defaults，此处键存在但形状脏，直接取 f.defaults[key] 会把共享引用交给下面

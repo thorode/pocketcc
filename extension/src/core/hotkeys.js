@@ -2,8 +2,9 @@
  * 键盘公共设施：输入焦点守卫 + 全局「裸键」热键注册表。
  *
  * 为什么收口成一张注册表（而非各 feat 各自 window.addEventListener、各写一遍闸门）：
- * - 快捷键不是某个 feat 的私有物，而是全局输入层：所有绑键共用同一套闸门（打字让位、Ctrl/Alt/Meta 放行、
- *   场景白名单、命中即 preventDefault+stopPropagation），改一处约定即全量生效；
+ * - 快捷键不是某个 feat 的私有物，而是全局输入层：所有绑键共用同一套闸门（打字让位、Meta 放行、
+ *   Ctrl/Alt/Shift 组合键只精确匹配已声明绑定、场景白名单、命中即 preventDefault+stopPropagation），
+ *   改一处约定即全量生效；
  * - 全局仅一个 window 捕获监听（捕获阶段优先于游戏画布 keydown 冒泡阶段的 stopPropagation，不受焦点位置影响——
  *   沿用 F8 修复经验），按注册顺序分派，避免多个监听各跑一遍；
  * - 注册时按 key + 场景做冲突检测，防未来手抖撞键；
@@ -18,6 +19,7 @@
  */
 import { createLog } from './log.js';
 import { bus, EVT } from './bus.js';
+import { parseHotkey } from './keycodes.js';
 import { getCurrentScene } from './scene-watcher.js';
 import { KIND, PLACE, kindInList, placeInList } from './world/contracts.js';
 
@@ -94,6 +96,8 @@ export function isTypingTarget(e) {
  * @property {string} [label] 面板「快捷键一览」显示的功能名
  * @property {string} [display] 面板显示键名（缺省用 keys 拼接）
  * @property {string} [where] 面板显示的生效场景（人话，如「基地/大世界」）
+ * @property {boolean} [dynamic] 动态业务绑定（如战备坞槽位快捷键）：不参与「内置冲突」体检，
+ *   由绑定方自行保证不与内置/彼此撞键；dispatch 顺序仍天然排在内置之后。
  */
 
 /** @type {Map<string,HotkeyBinding>} 绑定表：id -> binding（Map 保序，即分派优先级 = 注册顺序） */
@@ -116,10 +120,26 @@ let listening = false;
  * @returns {boolean}
  */
 function matchKey(binding, e) {
-  if (binding.match) return binding.match(e);
+  var mods = e.ctrlKey || e.altKey || e.shiftKey;
+  // 自定义 match 只服务裸键语义（战斗面板等），带修饰键时一律不参与分派
+  if (binding.match) return mods ? false : binding.match(e);
   var keys = binding.keys || [];
   for (var i = 0; i < keys.length; i++) {
     var t = keys[i];
+    var p = parseHotkey(t);
+    if (p) {
+      // 组合键：基础键与三个修饰键都必须精确一致（Shift 也算修饰键）
+      if (
+        e.code === p.base &&
+        !!e.ctrlKey === p.ctrl &&
+        !!e.altKey === p.alt &&
+        !!e.shiftKey === p.shift
+      )
+        return true;
+      continue;
+    }
+    // 裸键 token（含 Escape 等非业务键）：只在无修饰键时匹配
+    if (mods) continue;
     if (e.code === t) return true;
     if (
       /^Key[A-Z]$/.test(t) &&
@@ -159,7 +179,8 @@ function bindingAllow(binding) {
  */
 function dispatch(e) {
   if (isTypingTarget(e)) return;
-  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  // Meta（Win/Cmd）是系统级修饰键：整键透传，绑定层不开放
+  if (e.metaKey) return;
   var iter = bindings.values();
   for (var step = iter.next(); !step.done; step = iter.next()) {
     var b = step.value;
@@ -245,6 +266,7 @@ export function bind(binding) {
  * @property {string} display 显示键名（如「F8」「Ctrl+K」）
  * @property {string} label 功能名
  * @property {string} [where] 生效范围人话描述（如「全域」）
+ * @property {string[]} [keys] 机器可读的 event.code 列表（仅裸键需要；供配置页做内置冲突体检）
  */
 
 /**
@@ -266,7 +288,59 @@ export function doc(entry) {
     display: entry.display || entry.id,
     label: entry.label || entry.id,
     where: entry.where || '',
+    keys: Array.isArray(entry.keys) ? entry.keys.slice() : [],
   });
+}
+
+/**
+ * 摘除一条绑定（动态业务绑定改键/删槽/功能暂停时用）；不存在静默。
+ * @param {string} id 绑定 id
+ */
+export function unbind(id) {
+  if (typeof id !== 'string' || !bindings.has(id)) return;
+  bindings.delete(id);
+}
+
+/**
+ * 与内置快捷键的撞键体检：按 event.code + 场景重叠查现有绑定与展示型登记。
+ * 动态业务绑定（dynamic:true）不算内置，避免槽位快捷键把自己报成冲突。
+ * @param {string} code event.code
+ * @param {string[]} [scenes] 待绑定场景白名单（缺省=任意场景都算冲突）
+ * @returns {Array<{id:string, display:string, label:string, where:string, source:string}>}
+ */
+export function conflictsOf(code, scenes) {
+  var out = [];
+  var want = Array.isArray(scenes) && scenes.length ? scenes : null;
+  var sceneHit = function (sc) {
+    if (!want) return true;
+    if (!sc || !sc.length) return true;
+    for (var i = 0; i < sc.length; i++) {
+      if (want.indexOf(sc[i]) !== -1) return true;
+    }
+    return false;
+  };
+  bindings.forEach(function (b) {
+    if (b.dynamic || !sceneHit(b.scenes)) return;
+    if ((b.keys || []).indexOf(code) === -1) return;
+    out.push({
+      id: b.id,
+      display: b.display || code,
+      label: b.label || b.id,
+      where: b.where || '',
+      source: 'binding',
+    });
+  });
+  docs.forEach(function (d) {
+    if ((d.keys || []).indexOf(code) === -1) return;
+    out.push({
+      id: d.id,
+      display: d.display || code,
+      label: d.label || d.id,
+      where: d.where || '',
+      source: 'doc',
+    });
+  });
+  return out;
 }
 
 /**

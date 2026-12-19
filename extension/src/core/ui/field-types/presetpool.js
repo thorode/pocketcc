@@ -1,5 +1,5 @@
 /**
- * 打野预设池字段类型 module（type:'presetpool'，自动打野）。
+ * 打野战斗预设池字段类型 module（type:'presetpool'，自动打野）。
  *
  * T3（架构审查候选 1）：render 迁自 fields.js presetPoolInnerHTML，events 迁自 wire.js presetpool 委托。
  * 动态增删单选行，每个预设只能进一次（跨行去重）；值落 number[]（有序、去重）。
@@ -8,6 +8,7 @@
  * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
  */
 import { escAttr } from '../dom.js';
+import { presetLabel } from '../../preset-label.js';
 
 /**
  * 内层 HTML：动态增删的单选行，每行选一个战斗预设（1..max），其它行已占用的值剔除。
@@ -32,14 +33,14 @@ function presetPoolInnerHTML(list, fd) {
       let opts = '';
       for (let n = 1; n <= max; n++) {
         if (taken.has(n) && n !== v) continue; // 被别的行占用且非本行当前值 → 剔除
-        opts += `<option value="${n}"${n === v ? ' selected' : ''}>战斗预设 ${n}</option>`;
+        opts += `<option value="${n}"${n === v ? ' selected' : ''}>${presetLabel(n)}</option>`;
       }
-      if (!opts) opts = `<option value="${v}" selected>战斗预设 ${v}</option>`; // 全占用的兜底（不该发生）
+      if (!opts) opts = `<option value="${v}" selected>${presetLabel(v)}</option>`; // 全占用的兜底（不该发生）
       return (
         `<div class="pc-pprow" data-idx="${i}">` +
         `<span class="pc-ppslot" title="出兵顺序">#${i + 1}</span>` +
         `<select class="pc-ppsel" title="该位的战斗预设">${opts}</select>` +
-        `<button class="pc-ppdel" type="button" title="移出预设池" aria-label="移出预设池（第 ${i + 1} 位）">×</button>` +
+        `<button class="pc-ppdel" type="button" title="移出战斗预设池" aria-label="移出战斗预设池（第 ${i + 1} 位）">×</button>` +
         `</div>`
       );
     })
@@ -47,10 +48,10 @@ function presetPoolInnerHTML(list, fd) {
   const canAdd = arr.length < max;
   return (
     `<div class="pc-pptop">` +
-    `<span class="pc-rngtitle">${escAttr(fd.label || '打野预设池')}</span>` +
-    `<button class="pc-ppadd" type="button" title="添加一个预设位" aria-label="添加一个预设位"${canAdd ? '' : ' disabled'}>＋</button>` +
+    `<span class="pc-rngtitle">${escAttr(fd.label || '打野战斗预设池')}</span>` +
+    `<button class="pc-ppadd" type="button" title="添加一个战斗预设位" aria-label="添加一个战斗预设位"${canAdd ? '' : ' disabled'}>＋</button>` +
     `</div>` +
-    (rows || '<div class="pc-rnghint">未添加预设 = 不出兵；点＋添加，×移除</div>') +
+    (rows || '<div class="pc-rnghint">未添加战斗预设 = 不出兵；点＋添加，×移除</div>') +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')
   );
 }
@@ -69,7 +70,7 @@ function rowIdx(el) {
   return r ? +r.dataset.idx : -1;
 }
 
-/** 打野预设池类型（box 容器，change 改选 + click 增删；interface 形状见 index.js 头注释） */
+/** 打野战斗预设池类型（box 容器，change 改选 + click 增删；interface 形状见 index.js 头注释） */
 export const presetpoolType = {
   type: 'presetpool',
   kind: 'box',

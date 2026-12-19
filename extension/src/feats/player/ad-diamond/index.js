@@ -153,8 +153,7 @@ function syncGameMonthlyCardPanel(infos) {
   try {
     var m = game.get('MonthCardController');
     var ctrl = m && m.default && m.default.Instance;
-    if (ctrl && typeof ctrl.updateAdMonthCardInfo === 'function')
-      ctrl.updateAdMonthCardInfo(infos);
+    if (ctrl && typeof ctrl.updateAdMonthCardInfo === 'function') ctrl.updateAdMonthCardInfo(infos);
   } catch (err) {
     log.debug('panel sync skipped: %s', err && err.message);
   }
@@ -501,7 +500,11 @@ async function cycleRun() {
       log.warn('info ack malformed, poll later.');
       return IDLE_TICK_MS;
     }
-    log.info('info rejected by server, poll later. code=%s;data=%s', info.code, rejectText(info) || '-');
+    log.info(
+      'info rejected by server, poll later. code=%s;data=%s',
+      info.code,
+      rejectText(info) || '-',
+    );
     return IDLE_TICK_MS;
   }
 
@@ -642,8 +645,7 @@ reactor.register({
   offInCombat: false,
   defaults: { enabled: false },
   available: function () {
-    if (yieldsToMonthlyCard())
-      return { ok: false, reason: '至尊月卡生效中，广告奖励由其一键领取' };
+    if (yieldsToMonthlyCard()) return { ok: false, reason: '至尊月卡生效中，广告奖励由其一键领取' };
     return true;
   },
   fields: [

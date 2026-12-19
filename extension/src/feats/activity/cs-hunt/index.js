@@ -36,6 +36,7 @@ import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { createLog } from '../../../core/log.js';
 import { bits } from '../../../core/game-api.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 import { csHunt } from './api.js';
 import { TeamEngine, DEFAULT_WAIT_MIN } from './engine-team.js';
 import { ShipFlow, shipTodaySentMaterials } from './ship.js';
@@ -242,7 +243,7 @@ var sessionFields = [
     type: 'note',
     section: '组队',
     showIf: bySessionOn,
-    text: '三列依次为第一场 03:00–05:00、第二场 11:00–13:00、第三场 19:00–21:00；场次按服务器夺宝时间表判定。每格主跑/陪跑二选一，开启本矩阵时未定制的格子已按当时主设置播种；修改立即生效，已开跑的一局沿用开局模式；不在场次内时沿用主设置兜底。',
+    text: '第一/二/三场：03:00–05:00、11:00–13:00、19:00–21:00；非场次时段沿用主设置。',
   },
 ].concat(
   ['Fri', 'Sat', 'Sun'].map(function (d, r) {
@@ -600,7 +601,7 @@ reactor.register({
     rejectOutsidePool: false,
     useBeaconWhenShort: false,
     autoSwitchToHelper: true,
-    preset: 1,
+    preset: 0,
     // 夺宝飞船：材料建造（902 marchType 160）与个人奖励领取（7991）由一个总开关控制；默认关，按需开启
     shipAuto: false,
     skillPool: SKILL_GROUP_IDS.slice(),
@@ -628,14 +629,14 @@ reactor.register({
       type: 'checkbox',
       label: '夺宝飞船',
       section: '活动设置',
-      hint: '勾选后每 5 分钟查一次飞船（7989）：背包有材料就运（marchType 160，在途运输达到配置上限时等待），发车后 5 分钟内不再补发；个人积分达到档位后自动领取档位与无限宝箱（7991，红点推送到达立即唤醒）；仅本服图执行，跨服图或活动未开时自动停手。',
+      hint: '自动运输、领奖',
     },
     {
       key: 'modeBySession',
       type: 'checkbox',
       label: '按场次设置模式',
       section: '组队',
-      hint: '关=只用下方「玩法模式」一刀切；开=隐藏该下拉，改由矩阵按周五/六/日×三场各自指定主跑/陪跑。开启瞬间未定制的格子自动播种为当前主设置，之后各格独立记忆（关再开不抹定制）。',
+      hint: '关=统一用「玩法模式」；开=按周五/六/日×三场分别指定主跑/陪跑。',
       // 开启瞬间播种：follow 未定制格回写为当时主设置（commit 前 mutate，落盘+显示同源）；已钉格保留
       onChange: function (c, on) {
         if (on) Object.assign(c, seedFollowModes(c, c.mode === 'helper' ? 'helper' : 'main'));
@@ -713,19 +714,10 @@ reactor.register({
     {
       key: 'preset',
       type: 'select',
-      label: '出征预设',
+      label: '出征战斗预设',
       section: '出兵',
-      options: [
-        { value: 1, label: '预设 1' },
-        { value: 2, label: '预设 2' },
-        { value: 3, label: '预设 3' },
-        { value: 4, label: '预设 4' },
-        { value: 5, label: '预设 5' },
-        { value: 6, label: '预设 6' },
-        { value: 7, label: '预设 7' },
-        { value: 8, label: '预设 8' },
-      ],
-      hint: '满编出征只用这一个预设组兵；预设全在外则等回城补派，不发空包。',
+      options: battlePresetOptions('未指定'),
+      hint: '未指定=不派兵；满编出征只用所选战斗预设组兵，全在外则等回城补派。',
     },
     {
       key: 'skillPool',

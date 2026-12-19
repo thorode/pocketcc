@@ -25,8 +25,13 @@
  */
 function renderCheckbox(val, fd, c, fid) {
   void val;
+  // fd.hint 可选：紧凑行（城市技能）——技能名作行标签，弱化小字说明行为，与开关同排
+  const tight = fd.hint ? ' pc-frow' : '';
+  const lab = fd.hint
+    ? `<span class="pc-flab"><span class="pc-fname">${fd.label}</span><i class="pc-fhint">${fd.hint}</i></span>`
+    : `<span>${fd.label}</span>`;
   return (
-    `<label class="pc-row"><span>${fd.label}</span>` +
+    `<label class="pc-row${tight}">${lab}` +
     `<input type="checkbox" class="pc-fchk" data-id="${fid}" data-key="${fd.key}" ${c[fd.key] ? 'checked' : ''}></label>`
   );
 }

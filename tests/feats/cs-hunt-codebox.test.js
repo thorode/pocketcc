@@ -46,7 +46,7 @@ test('局部数字串：单个数字（含全角/前后空白/句读标点）切
   assert.deepEqual(digits(' ９ '), [[9]]);
   assert.deepEqual(digits('\u3000８\u3000'), [[8]]); // 全角空格
   assert.deepEqual(digits('9。'), [[9]]);
-  assert.deepEqual(digits('帮看下，１２，谢谢'), [[1, 2]]);
+  assert.deepEqual(digits('帮看下，１２３，谢谢'), [[1, 2, 3]]);
 });
 
 test('局部数字串：数字被其它符号/掩码包裹，仍提取裸数字', () => {
@@ -174,4 +174,77 @@ test('2 人队：队友先报「-1---」再报裸数字纠正，仍按他报过�
 test('viewToStr 仍按定长 5 输出（广播契约不变）', () => {
   assert.equal(viewToStr([4, 3, 5, -1, 0]), '435-0');
   assert.equal(viewToStr([-1, -1, -1, 9, -1]), '---9-');
+});
+
+test('位值对：分隔符写法与紧凑写法均按「位→值」解析（全角/中文数字同归一）', () => {
+  for (const t of ['1-3', '1*3', '1x3', '1=3', '1×3', '1--3']) {
+    assert.deepEqual(parseCodeSegments(t), [{ assign: { pos: 1, val: 3 } }], t);
+  }
+  for (const t of ['13', '１３', '一三']) {
+    assert.deepEqual(parseCodeSegments(t), [{ assign: { pos: 1, val: 3 } }], t);
+  }
+  for (const t of ['１-３', '一-三']) {
+    assert.deepEqual(parseCodeSegments(t), [{ assign: { pos: 1, val: 3 } }], t);
+  }
+  assert.deepEqual(parseCodeSegments('5*0'), [{ assign: { pos: 5, val: 0 } }]);
+});
+
+test('位值对：多组以空格/逗号分隔，完整视图优先，非法位号回退旧逻辑', () => {
+  assert.deepEqual(parseCodeSegments('2-7 3*5,44'), [
+    { assign: { pos: 2, val: 7 } },
+    { assign: { pos: 3, val: 5 } },
+    { assign: { pos: 4, val: 4 } },
+  ]);
+  // 完整视图优先：1-3-5 / 1---3 是合法 5 位视图，不做位值对
+  assert.deepEqual(views('1-3-5'), [[1, -1, 3, -1, 5]]);
+  assert.deepEqual(views('1---3'), [[1, -1, -1, -1, 3]]);
+  // 位号非法（0 / 6）回退旧局部数字串逻辑
+  assert.deepEqual(digits('0-3'), [[0, 3]]);
+  assert.deepEqual(digits('63'), [[6, 3]]);
+  // 物品写法（长数字 + ×数量）不被误读
+  assert.deepEqual(parseCodeSegments('62909×5'), []);
+});
+
+test('5 人队：位值对按位落点，本端已知位恒优先', () => {
+  const own = [2, -1, -1, -1, -1];
+  assert.deepEqual(merge([own, mergePeerMsgs([entry('a', '2-7')], own)]), [2, 7, -1, -1, -1]);
+  assert.deepEqual(merge([own, mergePeerMsgs([entry('a', '23')], own)]), [2, 3, -1, -1, -1]);
+  // 队友报本端已知位（位1=2）：不改写本端
+  assert.equal(mergePeerMsgs([entry('a', '1-9')], own), null);
+  assert.deepEqual(merge([own, mergePeerMsgs([entry('a', '1-9')], own)]), [2, -1, -1, -1, -1]);
+});
+
+test('位值对仅 5 人队生效：非 5 人队回落旧局部数字串逻辑', () => {
+  // 2 人队（4 明文 + 1 掩码）：位值对不按位落点，`4-7` 拆为旧数字串 [4,7] 对不齐单个掩码 → 整条弃
+  const own2 = [4, 3, 5, -1, 0];
+  assert.equal(mergePeerMsgs([entry('a', '4-7')], own2), null);
+  assert.equal(mergePeerMsgs([entry('a', '13')], own2), null);
+  assert.deepEqual(merge([own2, mergePeerMsgs([entry('a', '4-7')], own2)]), [4, 3, 5, -1, 0]);
+  // 3 人队（3 明文 + 2 掩码）：`13` / `1-3` 按旧数字串 [1,3] 顺序填入两个未知位
+  const own3 = [4, 3, -1, -1, 0];
+  assert.deepEqual(merge([own3, mergePeerMsgs([entry('a', '13')], own3)]), [4, 3, 1, 3, 0]);
+  assert.deepEqual(merge([own3, mergePeerMsgs([entry('a', '1-3')], own3)]), [4, 3, 1, 3, 0]);
+  // 5 人队（1 明文 + 4 掩码）才按「第 1 位是 3」落点
+  const own5 = [-1, -1, 5, -1, -1];
+  assert.deepEqual(merge([own5, mergePeerMsgs([entry('a', '13')], own5)]), [3, -1, 5, -1, -1]);
+  assert.deepEqual(merge([own5, mergePeerMsgs([entry('a', '4*7')], own5)]), [-1, -1, 5, 7, -1]);
+});
+
+test('5 人队：多人位值对互补拼满、后说覆盖先说、裸数字修正落回其报过的位', () => {
+  const own = [2, -1, -1, -1, -1];
+  const peer = mergePeerMsgs(
+    [
+      entry('a', '2-7'),
+      entry('b', '35'),
+      entry('c', '4*4'),
+      entry('b', '3-6'), // b 修正第 3 位
+      entry('c', '5'), // c 报过第 4 位后裸数字修正
+      entry('d', '5-9'),
+    ],
+    own,
+  );
+  assert.deepEqual(merge([own, peer]), [2, 7, 6, 5, 9]);
+  // 跨发送者同位置以更晚消息为准
+  const late = mergePeerMsgs([entry('a', '2-3'), entry('b', '2-1')], own);
+  assert.deepEqual(merge([own, late]), [2, 1, -1, -1, -1]);
 });

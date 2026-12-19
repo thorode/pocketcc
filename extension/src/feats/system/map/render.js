@@ -32,7 +32,7 @@ export class MapView {
   /**
    * @param {HTMLCanvasElement} canvas 目标画布
    * @param {import('./store.js').MapStore} store 实体数据源
-   * @param {{cols?:number, rows?:number, fitWidth?:boolean, onPick?:(cellX:number,cellY:number)=>void}} [opts]
+   * @param {{cols?:number, rows?:number, fitWidth?:boolean, onPick?:(cellX:number,cellY:number)=>void, onCtxPick?:(i:number,j:number,cellX:number,cellY:number)=>void, onViewChange?:(v:{zoom:number,panX:number,panY:number})=>void}} [opts]
    */
   constructor(canvas, store, opts) {
     this.canvas = canvas;
@@ -45,6 +45,10 @@ export class MapView {
     this.onPick = (opts && opts.onPick) || null;
     /** @type {?Function} 右键命中块回调 (i,j,cellX,cellY)（选起扫块用） */
     this.onCtxPick = (opts && opts.onCtxPick) || null;
+    /** @type {?Function} 视图缩放/平移变化回调（驱动工具栏按钮可用态） */
+    this.onViewChange = (opts && opts.onViewChange) || null;
+    /** @type {{cx:number,cy:number}|null} 选中的地图格（定位环 + 十字标记） */
+    this.selectedPoint = null;
     /** @type {?Set<string>} 当前 A/B 列表筛选后的点位（null=旧调用不限制） */
     this.allowedPoints = null;
     /** @type {?Set<string>} 允许展示的细分类 key（null=不限制已分类点） */
@@ -134,6 +138,10 @@ export class MapView {
     this._lastDrawAt = 0;
     /** @type {{x:number,y:number,moved:boolean}|null} 拖拽态 */
     this._drag = null;
+    /** @type {Map<number,{x:number,y:number}>} 活跃指针（双指捏合缩放用） */
+    this._pointers = new Map();
+    /** @type {{dist:number,zoom:number,panX:number,panY:number,mid:{x:number,y:number}}|null} 捏合起始快照 */
+    this._pinch = null;
     /** @type {boolean} 扫描中是否让视口纵向跟随当前扫描行（用户手动拖拽后让位，fit/重新开扫复位） */
     this._followScan = true;
     /** @type {number} CSS 像素宽/高 */
@@ -230,7 +238,13 @@ export class MapView {
     this.canvas.style.height = cssH + 'px';
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this._clampPan(); // 尺寸变化后平移边界随之改变，先钳制避免越界留白
+    this._notifyViewChange();
     this.invalidate();
+  }
+
+  /** 通知外部当前视图（缩放/平移）状态变化 */
+  _notifyViewChange() {
+    if (this.onViewChange) this.onViewChange({ zoom: this.zoom, panX: this.panX, panY: this.panY });
   }
 
   /** 设地形底图（null=降级纯色）；标脏重绘 */
@@ -248,7 +262,7 @@ export class MapView {
   }
 
   /**
-   * 将地图实体限制为当前 A/B 列表的筛选结果；搜索/护盾/落单/满编变化都走这里。
+   * 将地图实体限制为当前 A/B 列表的筛选结果；搜索/玩家筛选变化都走这里。
    * @param {Array<{cx:number,cy:number,k?:number}>|null} rows null=恢复旧调用方的不限制行为
    */
   setAllowedPoints(rows) {
@@ -405,6 +419,21 @@ export class MapView {
     this.invalidate();
   }
 
+  /** 设选中定位标记（cell 坐标；null=清） */
+  setSelectedPoint(cx, cy) {
+    const ok = Number.isFinite(cx) && Number.isFinite(cy);
+    this.selectedPoint = ok ? { cx: cx | 0, cy: cy | 0 } : null;
+    this.invalidate();
+  }
+
+  /** cell 坐标 → 所属扫描块网格下标（夹到合法范围） */
+  blockIndexAt(cellX, cellY) {
+    const g = this._gg;
+    const i = Math.max(0, Math.min(g.nx - 1, Math.floor(cellX / (g.gw / 2))));
+    const j = Math.max(0, Math.min(g.ny - 1, Math.floor((cellY - g.offY) / g.gh)));
+    return { i, j };
+  }
+
   /**
    * 扫描换行时把视口纵向对到当前行：宽度优先模式下全图高于视口，不跟随则扫波常落在视口外。
    * 只在仍存在纵向裁剪（zoom 高于全图适配）且用户未手动拖拽（_followScan）时生效；
@@ -428,6 +457,7 @@ export class MapView {
       this.panY = -((cellY + 0.5 - this.rows / 2) * this._scale());
       this._clampPan();
     }
+    this._notifyViewChange();
     this.invalidate();
   }
 
@@ -485,6 +515,7 @@ export class MapView {
   zoomBy(factor) {
     this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom * factor));
     this._clampPan();
+    this._notifyViewChange();
     this.invalidate();
   }
 
@@ -494,6 +525,7 @@ export class MapView {
     this.panX = 0;
     this.panY = 0;
     this._followScan = true; // 复位视图 = 重新接受扫描行跟随
+    this._notifyViewChange();
     this.invalidate();
   }
 
@@ -961,12 +993,53 @@ export class MapView {
       ctx.lineTo(cx0, cy0 + CR * 1.7);
       ctx.stroke();
     }
+    // 5) 选中定位环 + 十字（蓝白，与扫描青/起扫品红区分）
+    if (this.selectedPoint) {
+      const sp = this._w2s(this.selectedPoint.cx + 0.5, this.selectedPoint.cy + 0.5);
+      ctx.save();
+      ctx.shadowColor = 'rgba(98,168,255,.95)';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = 'rgba(98,168,255,.22)';
+      ctx.strokeStyle = '#cfe6ff';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.strokeStyle = 'rgba(207,230,255,.9)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(sp.x - 14, sp.y);
+      ctx.lineTo(sp.x - 9, sp.y);
+      ctx.moveTo(sp.x + 9, sp.y);
+      ctx.lineTo(sp.x + 14, sp.y);
+      ctx.moveTo(sp.x, sp.y - 14);
+      ctx.lineTo(sp.x, sp.y - 9);
+      ctx.moveTo(sp.x, sp.y + 9);
+      ctx.lineTo(sp.x, sp.y + 14);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = '#f2f8ff';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore(); // 配对方法开头的地图矩形 clip
   }
 
   // ── 交互接线 ──
 
   _bind() {
+    const localPt = (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+    const dragUi = (on) => {
+      const wrap = this.canvas.parentElement;
+      if (wrap && wrap.classList) wrap.classList.toggle('is-dragging', !!on);
+    };
     this._onWheel = (e) => {
       e.preventDefault();
       const rect = this.canvas.getBoundingClientRect();
@@ -979,34 +1052,102 @@ export class MapView {
       this.panX = sx - this._w / 2 - (before.x - this.cols / 2) * this._scaleX();
       this.panY = sy - this._h / 2 - (before.y - this.rows / 2) * this._scale();
       this._clampPan();
+      this._notifyViewChange();
       this.invalidate();
     };
     this._onDown = (e) => {
-      this._drag = { x: e.clientX, y: e.clientY, moved: false, ox: this.panX, oy: this.panY };
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      this._pointers.set(e.pointerId, localPt(e));
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch (err) {}
+      if (this._pointers.size === 1) {
+        this._drag = {
+          id: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          moved: false,
+          ox: this.panX,
+          oy: this.panY,
+        };
+        this._pinch = null;
+      } else if (this._pointers.size === 2) {
+        const pts = Array.from(this._pointers.values());
+        this._pinch = {
+          dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+          zoom: this.zoom,
+          panX: this.panX,
+          panY: this.panY,
+          mid: { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 },
+        };
+        this._drag = null;
+        dragUi(false);
+      }
     };
     this._onMove = (e) => {
-      if (!this._drag) return;
-      const dx = e.clientX - this._drag.x,
-        dy = e.clientY - this._drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 4) {
-        this._drag.moved = true;
+      if (this._pointers.has(e.pointerId)) this._pointers.set(e.pointerId, localPt(e));
+      if (this._pinch && this._pointers.size >= 2) {
+        const pts = Array.from(this._pointers.values());
+        const dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+        const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        const cx = this._w / 2,
+          cy = this._h / 2;
+        const baseX = this._scaleX() / this.zoom,
+          baseY = this._scale() / this.zoom;
+        // 捏合起始中点下的世界坐标（以起始缩放/平移反算）
+        const wx =
+          (this._pinch.mid.x - cx - this._pinch.panX) / (baseX * this._pinch.zoom) + this.cols / 2;
+        const wy =
+          (this._pinch.mid.y - cy - this._pinch.panY) / (baseY * this._pinch.zoom) + this.rows / 2;
+        const nz = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, this._pinch.zoom * (dist / this._pinch.dist)),
+        );
+        this.zoom = nz;
+        this.panX = mid.x - cx - (wx - this.cols / 2) * baseX * nz;
+        this.panY = mid.y - cy - (wy - this.rows / 2) * baseY * nz;
+        this._followScan = false;
+        this._clampPan();
+        this._notifyViewChange();
+        this.invalidate();
+        return;
+      }
+      const d = this._drag;
+      if (!d || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x,
+        dy = e.clientY - d.y;
+      if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+        d.moved = true;
+        dragUi(true);
         this._followScan = false; // 用户手动平移：本轮扫描不再抢视口
       }
-      this.panX = this._drag.ox + dx;
-      this.panY = this._drag.oy + dy;
+      if (!d.moved) return;
+      this.panX = d.ox + dx;
+      this.panY = d.oy + dy;
       this._clampPan();
+      this._notifyViewChange();
       this.invalidate();
     };
     this._onUp = (e) => {
-      const d = this._drag;
-      this._drag = null;
+      if (!this._pointers.has(e.pointerId)) return;
+      this._pointers.delete(e.pointerId);
       try {
         this.canvas.releasePointerCapture(e.pointerId);
       } catch (err) {}
-      if (!d || d.moved) return; // 拖拽不算点击
+      if (this._pinch) {
+        if (this._pointers.size < 2) {
+          this._pinch = null;
+          this._drag = null;
+          dragUi(false);
+          this._notifyViewChange();
+        }
+        return;
+      }
+      const d = this._drag;
+      this._drag = null;
+      dragUi(false);
+      if (!d || d.id !== e.pointerId || d.moved) return; // 拖拽/捏合不算点击
+      this._notifyViewChange();
       if (!this.onPick) return;
       const rect = this.canvas.getBoundingClientRect();
       const w = this._s2w(e.clientX - rect.left, e.clientY - rect.top);
@@ -1015,11 +1156,21 @@ export class MapView {
       if (cellX < 0 || cellY < 0 || cellX >= this.cols || cellY >= this.rows) return;
       this.onPick(cellX, cellY);
     };
+    this._onCancel = (e) => {
+      this._pointers.delete(e.pointerId);
+      this._drag = null;
+      this._pinch = null;
+      dragUi(false);
+      try {
+        this.canvas.releasePointerCapture(e.pointerId);
+      } catch (err) {}
+      this._notifyViewChange();
+    };
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
     this.canvas.addEventListener('pointerdown', this._onDown);
     this.canvas.addEventListener('pointermove', this._onMove);
     this.canvas.addEventListener('pointerup', this._onUp);
-    this.canvas.addEventListener('pointercancel', this._onUp);
+    this.canvas.addEventListener('pointercancel', this._onCancel);
     // 右键选起扫块：preventDefault 弹浏览器菜单；overlay 已拦冒泡不扰游戏
     this._onCtx = (e) => {
       e.preventDefault();
@@ -1029,10 +1180,8 @@ export class MapView {
       const cellX = Math.floor(w.x),
         cellY = Math.floor(w.y);
       if (cellX < 0 || cellY < 0 || cellX >= this.cols || cellY >= this.rows) return;
-      const g2 = this._gg;
-      const i = Math.max(0, Math.min(g2.nx - 1, Math.floor(cellX / (g2.gw / 2))));
-      const j = Math.max(0, Math.min(g2.ny - 1, Math.floor((cellY - g2.offY) / g2.gh)));
-      this.onCtxPick(i, j, cellX, cellY);
+      const blk = this.blockIndexAt(cellX, cellY);
+      this.onCtxPick(blk.i, blk.j, cellX, cellY);
     };
     this.canvas.addEventListener('contextmenu', this._onCtx);
   }
@@ -1042,7 +1191,7 @@ export class MapView {
     this.canvas.removeEventListener('pointerdown', this._onDown);
     this.canvas.removeEventListener('pointermove', this._onMove);
     this.canvas.removeEventListener('pointerup', this._onUp);
-    this.canvas.removeEventListener('pointercancel', this._onUp);
+    this.canvas.removeEventListener('pointercancel', this._onCancel);
     this.canvas.removeEventListener('contextmenu', this._onCtx);
   }
 

@@ -7,7 +7,7 @@
  *      `[from, to) → N 枚` 的规则（to=0 表示不封顶，N=0 表示该段不捐）。型号不同，所需碎片差得很远，
  *      固定枚数要么白捐要么不够，所以配的是区间规则而不是一个数；
  *      首日第一枚走「免费捐」（count:0），其余从背包扣；碎片不够就本轮放弃，不做部分捐赠；
- *   2) 能打就派预设部队（1-8）：战斗期（1）与损毁期（4）都可出手，节奏完全由 1163 的攻击冷却
+ *   2) 能打就派战斗预设（1-8）：战斗期（1）与损毁期（4）都可出手，节奏完全由 1163 的攻击冷却
  *      （回包 time = 下一刀允许时刻）决定——冷却到点就打，玩家侧没有次数上限；
  *   3) 脚本加载时多半已错过状态推送，故 run 点火先主动查一次（本地未被填充时用 1160 取全量）。
  *
@@ -69,6 +69,7 @@ import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 import {
   CMD_PUSH_ALLIANCE_BOSS,
@@ -139,7 +140,7 @@ const DAILY_STATE_NAME = 'allianceBoss.daily';
 /**
  * 面板配置：
  *   donateRules=按「召唤所需碎片数」分段的代捐规则数组 [{from,to,count}]（to=0 不封顶，count=0 该段不捐），
- *   preset=攻击预设部队号（0=不攻打）
+ *   preset=攻击战斗预设号（0=不攻打）
  * @type {{donateRules:Array<{from:number,to:number,count:number}>, preset:number}}
  */
 var cfg = { donateRules: [{ from: 0, to: 0, count: 3 }], preset: 0 };
@@ -819,7 +820,7 @@ async function attackFlow(boss) {
     return;
   }
 
-  // 预设部队 → armyListNew/heroList/trapList/formationV2/extraArmy（已按可派额度与军阵状态过滤）
+  // 战斗预设 → armyListNew/heroList/trapList/formationV2/extraArmy（已按可派额度与军阵状态过滤）
   var plan = new Battle().plan().preset(cfg.preset).adjust().build();
   if (!plan.armyListNew.length) {
     log.debug('preset %d has no dispatchable army, skip. bossId=%d', cfg.preset, boss.bossId);
@@ -864,7 +865,7 @@ async function attackFlow(boss) {
 }
 
 /**
- * 注入模块配置：面板区间规则数组 + 预设部队下拉（非法项丢弃，改值下一轮检查即生效）
+ * 注入模块配置：面板区间规则数组 + 战斗预设下拉（非法项丢弃，改值下一轮检查即生效）
  * @param {object} partial { donateRules:Array, preset:number }（toModuleCfg 产出）
  * @returns {object} 当前 cfg
  */
@@ -954,11 +955,10 @@ reactor.register({
     enabled: false,
     // 默认一条兵底规则（[0, 不封顶) → 3 枚，含每日免费那枚），不捐就改成 0 枚或删行
     donateRules: [{ from: 0, to: 0, count: 3 }],
-    preset: 0, // 攻打预设队号 0-8，0=不攻打
+    preset: 0, // 攻打战斗预设号 0-8，0=不攻打
   },
   fields: (function () {
-    var options = [{ value: 0, label: '不攻打' }];
-    for (var i = 1; i <= 8; i++) options.push({ value: i, label: '预设部队 ' + i });
+    var options = battlePresetOptions('不攻打');
     return [
       {
         key: 'donateRules',
@@ -987,7 +987,7 @@ reactor.register({
           return String(item.amount(ITEM_SHARD));
         },
       },
-      { key: 'preset', label: '攻击部队', section: '攻打', type: 'select', options: options },
+      { key: 'preset', label: '攻击战斗预设', section: '攻打', type: 'select', options: options },
       {
         key: 'attackState',
         label: '本轮攻打',

@@ -3,6 +3,9 @@
 // feat 目录层级对齐面板菜单树（core/menu.js）五类别：player 玩家设置 / alliance 联盟设置 / activity 活动设置 / battle 战斗设置 / system 系统设置（chat 聊天窗口、map 全局地图与镜头跳转、hotkey 快捷键）。
 // 导入顺序 = 旧 manifest content_scripts 顺序：net 先于 feat，feat 先于编排器 boot；本文件的 import 次序即生命周期装配次序，不得随手重排。
 import './core/net.js';
+// 维修服务（引擎）在模块加载期向 repair-capability 注册中性句柄：与 quickRepair 是否启用解耦，
+// 战备坞补员随时可读/可执行。显式导入避免依赖「某个 feat 恰好先被引入」的隐式顺序。
+import './core/repair/index.js';
 import './core/net-collect.js';
 import './core/log-collect.js';
 import './core/event.js';
@@ -54,7 +57,7 @@ import './feats/player/ad-diamond/index.js';
 import './feats/player/bounty-quest/index.js';
 import './feats/player/auto-coin-collect/index.js';
 import './feats/player/city-skill/index.js';
-import './feats/player/mecha-dock/index.js';
+import './feats/battle/war-dock/index.js';
 import './feats/player/quick-repair/index.js';
 import './feats/player/player-like/index.js';
 import './feats/alliance/relic-reward/index.js';

@@ -15,6 +15,9 @@
  * 调用方保留名字首字占位，绝不用空图覆盖文字。
  * 真机探针实证（tools/hero-icon-probe2.devtools.js，20261121）：loadSpriteFrame err-first 双参
  * 回调 21ms 即拿到帧（CCClass[getRect] 在第二参），加载链路完全通，断点只在源图 detached。
+ * 图集旋转帧（TexturePacker 打包时 90° 旋转，cc2.4 SpriteFrame._rotated）：城皮技能 castle_face_*
+ * 多数为旋转帧，真机对照引擎离屏渲染实证（20261215）——块在 atlas 中占 rect.height × rect.width，
+ * 裁剪后须逆时针 90° 复原，否则图标横躺且错位。①② 两路按此校正；③ 走引擎 Sprite 渲染天然正确。
  *
  * 缓存语义：path → dataURL（成功）/ ''（失败，落缓存——图标名不随会话变，重试无意义）/
  *   null（在途占位）。bundle 未就绪（loadManager() 未探到）不落失败缓存，下次 load 重探自愈。
@@ -114,6 +117,41 @@ function trimCanvasToDataURL(cv, w, h) {
 }
 
 /**
+ * 图集帧是否被打包旋转：cc2.4 `_calculateUV` 旋转分支实证——atlas 块宽 = rect.height、
+ * 块高 = rect.width（_rotated / isRotated 均可判定，引擎改版任一在场即可）。
+ * @param {object} sf SpriteFrame
+ * @returns {boolean}
+ */
+function isRotatedFrame(sf) {
+  try {
+    if (typeof sf.isRotated === 'function') return !!sf.isRotated();
+    return !!sf._rotated;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 把图集帧区域画进 W×H 画布：旋转帧取块（r.x, r.y, r.height, r.width）后逆时针 90° 复原，
+ * 正立帧按 rect 直裁。src 可以是 atlas 画布或原图元素。
+ * @param {CanvasRenderingContext2D} cx 目标 2d 上下文（画布尺寸 = 帧 rect 宽高）
+ * @param {*} src 图源（canvas / img）
+ * @param {{x:number,y:number,width:number,height:number}} r 帧 rect
+ * @param {boolean} rot 是否旋转帧
+ * @param {number} W 输出宽（rect.width）
+ * @param {number} H 输出高（rect.height）
+ */
+function drawFrame(cx, src, r, rot, W, H) {
+  if (rot) {
+    cx.translate(0, H);
+    cx.rotate(-Math.PI / 2);
+    cx.drawImage(src, r.x, r.y, r.height, r.width, 0, 0, r.height, r.width);
+  } else {
+    cx.drawImage(src, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+  }
+}
+
+/**
  * ① DOM 源路径：texture.getHtmlElementObj → 离屏 canvas（帧 rect）→ dataURL。
  * 任一步失败回 ''（真机探针 v2：cc 把源图 close 成 detached ImageBitmap，此路径恒失败，
  * 保留作引擎改版回退与 node 桩测试路径）。
@@ -124,13 +162,15 @@ function domFrameToDataURL(sf) {
     var tex = sf.getTexture();
     var el = tex && typeof tex.getHtmlElementObj === 'function' ? tex.getHtmlElementObj() : null;
     if (!el || !r || !(r.width > 0) || !(r.height > 0)) return '';
+    var W = Math.ceil(r.width);
+    var H = Math.ceil(r.height);
     var cv = document.createElement('canvas');
-    cv.width = r.width;
-    cv.height = r.height;
+    cv.width = W;
+    cv.height = H;
     var cx = cv.getContext('2d');
     if (!cx) return '';
-    cx.drawImage(el, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
-    return trimCanvasToDataURL(cv, r.width, r.height);
+    drawFrame(cx, el, r, isRotatedFrame(sf), W, H);
+    return trimCanvasToDataURL(cv, W, H);
   } catch (e) {
     return ''; // detached ImageBitmap（真机常态）等：交 GL 回读
   }
@@ -296,13 +336,15 @@ function glFrameToDataURL(sf) {
       img.data.set(buf);
     }
     cx.putImageData(img, 0, 0);
+    var W = Math.ceil(r.width);
+    var H = Math.ceil(r.height);
     var cv2 = document.createElement('canvas');
-    cv2.width = r.width;
-    cv2.height = r.height;
+    cv2.width = W;
+    cv2.height = H;
     var cx2 = cv2.getContext('2d');
     if (!cx2) return '';
-    cx2.drawImage(cv, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
-    return trimCanvasToDataURL(cv2, r.width, r.height);
+    drawFrame(cx2, cv, r, isRotatedFrame(sf), W, H);
+    return trimCanvasToDataURL(cv2, W, H);
   } catch (e) {
     return '';
   }

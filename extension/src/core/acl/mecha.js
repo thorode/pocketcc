@@ -1,7 +1,7 @@
 /**
- * ACL 域切片 · 机甲坞只读面（core/acl/mecha.js）
+ * ACL 域切片 · 战备坞（机甲）只读面（core/acl/mecha.js）
  *
- * 收口「机甲列表/六态/维修资源/图标路径」的全部游戏符号读取，供 feats/player/mecha-dock 消费：
+ * 收口「机甲列表/六态/维修资源/图标路径」的全部游戏符号读取，供 feats/battle/war-dock 消费：
  *   - 列表与状态：优先 MechaController 原生投影；subpack2 Real 未接管（没进过机库）时，用
  *     UserData.MechaList/MechaPartList + Mecha/Mecha_part 表复刻 getMyMechaList/getMechaStateByMecha
  *     的判定（源码逐行对拍，见 localList/stateOf 注释），保证坞在任何场景都能列出机甲。
@@ -48,6 +48,9 @@ const MECHA_STATE = {
 
 /** @type {number} 母舰机体 id：getMechaStateByMecha 对 1008 恒判不可战（源码 `1008==e.mechaId&&(o=!1)`），坞内不展示 */
 const MECHA_MOTHERSHIP_ID = 1008;
+
+/** @type {number} Mecha_level 行 id 基数：getMechaLevelId(level_type, level) = 10000*level_type+level */
+const MECHA_LEVEL_BASE = 10000;
 
 /**
  * @type {number} 主题机甲 id 下界：mechaId>=1e4 属主题段（含无双小队额外机甲）。
@@ -394,7 +397,7 @@ function iconPath(mechaId, skinId) {
 /**
  * 部队是否机甲编队：ARMY 表 mecha_id 非空即机甲专属行（RealMarchStorageController 同源判定
  * `s.mecha_id → getMyMechaList(s.mecha_id)`）。机甲随军出征时在 armyInfoList 里就是一个 armyId 条目，
- * armyNum 即机甲数量=血量（用户实证口径，见 docs/feat-mecha-dock.md §2）。
+ * armyNum 即机甲数量=血量（用户实证口径，见 docs/feat-war-dock-mecha.md §2）。
  * @param {number} armyId 部队 id（armyInfoList[].armyId）
  * @returns {number} 机甲 id；非机甲部队回 0
  */
@@ -403,6 +406,306 @@ function armyMechaId(armyId) {
   if (!(id > 0)) return 0;
   var row = l10n.tableRow('ARMY', id);
   return row ? Number(row.mecha_id) || 0 : 0;
+}
+
+/**
+ * 芯片固定词条（MechaChipData.getChipBuff 同款）：chip_buff/para/para_upgrade 三列按位拼接，
+ * 数值 = 基础值 + 每级增量 × 等级。
+ * @param {object|null} cfg Mecha_chip 表行
+ * @param {number} level 芯片等级
+ * @returns {Array<{buffId:string,num:number}>}
+ */
+function chipBuffList(cfg, level) {
+  if (!cfg) return [];
+  var ids = String(cfg.chip_buff == null ? '' : cfg.chip_buff).split('|');
+  var para = String(cfg.chip_buff_para == null ? '' : cfg.chip_buff_para).split('|');
+  var up = String(cfg.chip_buff_para_upgrade == null ? '' : cfg.chip_buff_para_upgrade).split('|');
+  var out = [];
+  for (var i = 0; i < ids.length; i++) {
+    var id = String(ids[i] || '').trim();
+    if (!id || id === '0') continue;
+    out.push({
+      buffId: id,
+      num: (parseInt(para[i], 10) || 0) + (parseInt(up[i], 10) || 0) * level,
+    });
+  }
+  return out;
+}
+
+/**
+ * 芯片随机词条（MechaChipData.getRanBuff 同款）：rndAttrs 形如 `下标;数值|…`，
+ * 下标映射 chip_buff_rd 列得到 EFFECTBUFF id。
+ * @param {object|null} cfg Mecha_chip 表行
+ * @param {string} rndAttrs 随机词条串
+ * @returns {Array<{buffId:string,num:number}>}
+ */
+function chipRndBuffList(cfg, rndAttrs) {
+  var raw = rndAttrs == null ? '' : String(rndAttrs);
+  if (!cfg || !raw) return [];
+  var rd = String(cfg.chip_buff_rd == null ? '' : cfg.chip_buff_rd).split('|');
+  var parts = raw.split('|');
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var kv = parts[i].split(';');
+    if (kv.length < 2) continue;
+    var buffId = rd[Number(kv[0])] ? String(rd[Number(kv[0])]) : '';
+    if (!buffId || buffId === '0') continue;
+    out.push({ buffId: buffId, num: parseInt(kv[1], 10) || 0 });
+  }
+  return out;
+}
+
+/**
+ * 单条芯片词条 → 可展示面（EFFECTBUFF.value_type>1 归一为百分比，口径同 chipSummaryOf）。
+ * @param {Array<{buffId:string,num:number}>} list 原始词条
+ * @returns {Array<{buffId:string,name:string,percent:boolean,num:number}>}
+ */
+function effectBuffView(list) {
+  var arr = Array.isArray(list) ? list : [];
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var buffId = String(arr[i].buffId || '');
+    if (!buffId || buffId === '0') continue;
+    var row = l10n.tableRow('EFFECTBUFF', buffId);
+    var vt = Number(row && row.value_type) || 0;
+    var num = Number(arr[i].num) || 0;
+    if (vt > 1) num = (num / vt) * 100;
+    var name = row && row.string != null ? l10n.text(String(row.string)) || '' : '';
+    out.push({
+      buffId: buffId,
+      name: name || '效果 ' + buffId,
+      percent: vt > 1,
+      num: Math.round(num * 100) / 100,
+    });
+  }
+  return out;
+}
+
+/**
+ * 芯片词条汇总（MechaChipPanel.recombinationBuffArr + MechaChipBuffPandectPanel 同口径）：
+ * 固定词条与随机词条按 buffId 去重求和；EFFECTBUFF.value_type>1 时归一为百分比（num/value_type*100）。
+ * @param {number} mechaId 机甲 id
+ * @returns {{count:number, suitCount:number, attrs:Array<{buffId:string,name:string,percent:boolean,num:number}>}}
+ */
+function chipSummaryOf(mechaId) {
+  var chips = chipsOf(mechaId);
+  var acc = Object.create(null);
+  var order = [];
+  var core = null;
+  for (var c = 0; c < chips.length; c++) {
+    if (chips[c].position === 0) core = chips[c];
+    var lists = [chips[c].buffs, chips[c].rndBuffs];
+    for (var l = 0; l < lists.length; l++) {
+      var arr = Array.isArray(lists[l]) ? lists[l] : [];
+      for (var i = 0; i < arr.length; i++) {
+        var buffId = String(arr[i].buffId || '');
+        if (!buffId || buffId === '0') continue;
+        var row = l10n.tableRow('EFFECTBUFF', buffId);
+        var vt = Number(row && row.value_type) || 0;
+        var num = Number(arr[i].num) || 0;
+        if (vt > 1) num = (num / vt) * 100;
+        var hit = acc[buffId];
+        if (!hit) {
+          hit = acc[buffId] = {
+            buffId: buffId,
+            name: row && row.string != null ? l10n.text(String(row.string)) || '' : '',
+            percent: vt > 1,
+            num: 0,
+          };
+          if (!hit.name) hit.name = '效果 ' + buffId;
+          order.push(buffId);
+        }
+        hit.num += num;
+      }
+    }
+  }
+  var suitCount = 0;
+  if (core && (core.setGroup > 0 || core.setId > 0)) {
+    for (var s = 0; s < chips.length; s++) {
+      if (chips[s].position === 0) continue;
+      if (
+        (core.setGroup > 0 && chips[s].setGroup === core.setGroup) ||
+        (core.setGroup <= 0 && core.setId > 0 && chips[s].setId === core.setId)
+      ) {
+        suitCount++;
+      }
+    }
+  }
+  var attrs = [];
+  for (var k = 0; k < order.length; k++) {
+    var a = acc[order[k]];
+    a.num = Math.round(a.num * 100) / 100;
+    attrs.push(a);
+  }
+  return { count: chips.length, suitCount: suitCount, attrs: attrs };
+}
+
+/**
+ * 机甲技能描述（getMechaSkillDesc 同款）：Mecha_skill.desc 为语言键，desc_para 为 `|` 分隔参数。
+ * @param {number|string} skillId Mecha_skill 主键
+ * @returns {string}
+ */
+function mechaSkillDesc(skillId) {
+  var row = l10n.tableRow('Mecha_skill', skillId);
+  var key = row && row.desc != null ? String(row.desc) : '';
+  if (!key) return '';
+  var paras = String(row.desc_para == null ? '' : row.desc_para).split('|');
+  return l10n.text.apply(null, [key].concat(paras));
+}
+
+/**
+ * 芯片套装属性（MechaChipDetailPanel.initSuitNode 同款）：核心芯片 set_id 取 Mecha_chip_set，
+ * suit_buff 形如 `count,Mecha_skill id|…`；套装件数 = 与核心 set_group_id 相同的非核心芯片数。
+ * @param {number} mechaId 机甲 id
+ * @returns {{name:string, count:number, tiers:Array<{need:number,label:string,desc:string,active:boolean}>}|null}
+ */
+function chipSetOf(mechaId) {
+  var chips = chipsOf(mechaId);
+  var core = null;
+  for (var i = 0; i < chips.length; i++) {
+    if (chips[i].position === 0) {
+      core = chips[i];
+      break;
+    }
+  }
+  if (!core || !(core.setId > 0)) return null;
+  var count = 0;
+  for (var c = 0; c < chips.length; c++) {
+    if (chips[c].position === 0) continue;
+    if (
+      (core.setGroup > 0 && chips[c].setGroup === core.setGroup) ||
+      (core.setGroup <= 0 && chips[c].setId === core.setId)
+    ) {
+      count++;
+    }
+  }
+  var row = l10n.tableRow('Mecha_chip_set', core.setId);
+  var name = row && row.name != null ? l10n.text(String(row.name)) || '' : '';
+  var tiers = [];
+  var pairs = String((row && row.suit_buff) || '').split('|');
+  for (var p = 0; p < pairs.length; p++) {
+    var kv = pairs[p].split(',');
+    if (kv.length < 2) continue;
+    var need = parseInt(kv[0], 10) || 0;
+    var skillId = String(kv[1] || '').trim();
+    if (!(need > 0) || !skillId) continue;
+    var desc = mechaSkillDesc(skillId);
+    if (!desc) continue;
+    var label = l10n.text('Mecha2001_05', need);
+    if (!label || label.indexOf('Mecha2001_05') === 0) label = need + ' 件';
+    tiers.push({ need: need, label: label, desc: desc, active: count >= need });
+  }
+  return { name: name || '套装', count: count, tiers: tiers };
+}
+
+/**
+ * 机甲战力（RealMechaController.getMyMechaList 同款）：
+ * 已安装且不坏的部件 power + Mecha_level 逐级累计（equal_science 跳过）
+ * + 每枚芯片 Mecha_chip_update[level+1].give_power<color>。
+ * @param {number} mechaId 机甲 id
+ * @param {number} level 机甲等级
+ * @returns {number}
+ */
+function powerOf(mechaId, level) {
+  var id = Number(mechaId) || 0;
+  if (!(id > 0)) return 0;
+  var cfg = l10n.tableRow('Mecha', id);
+  var u = userData();
+  var map = installPartMap(u && u.MechaPartList ? u.MechaPartList : [], id);
+  var total = 0;
+  map.forEach(function (p) {
+    if (!p || !p.isInstall || Number(p.isBad)) return;
+    var row = l10n.tableRow('Mecha_part', p.partId);
+    total += Number(row && row.power) || 0;
+  });
+  var levelType = Number(cfg && cfg.level_type) || 0;
+  var lv = Math.max(0, Number(level) || 0);
+  if (levelType && lv && !(cfg && cfg.equal_science)) {
+    for (var f = 0; f < lv; f++) {
+      var row = l10n.tableRow('Mecha_level', MECHA_LEVEL_BASE * levelType + f);
+      total += Number(row && row.power) || 0;
+    }
+  }
+  var chips = chipsOf(id);
+  for (var i = 0; i < chips.length; i++) {
+    var up = l10n.tableRow('Mecha_chip_update', chips[i].level + 1);
+    total += Number(up && up['give_power' + chips[i].color]) || 0;
+  }
+  return total;
+}
+
+/**
+ * 部件完好统计：已安装且不坏 / 该机甲全部部件槽位数（Mecha_part.set_id 归类）。
+ * need_pos 只是必须覆盖的位置（数量可少于总槽位），不能当分母——否则会出现「9 / 4」。
+ * @param {number} mechaId 机甲 id
+ * @returns {{installed:number, total:number}}
+ */
+function partStatsOf(mechaId) {
+  var id = Number(mechaId) || 0;
+  var cfg = l10n.tableRow('Mecha', id);
+  var u = userData();
+  var map = installPartMap(u && u.MechaPartList ? u.MechaPartList : [], id);
+  var installed = 0;
+  map.forEach(function (p) {
+    if (p && p.isInstall && !Number(p.isBad)) installed++;
+  });
+  var rows = l10n.tableRows('Mecha_part');
+  var slots = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var setId = Number(r && (r.set_id != null ? r.set_id : r.setId));
+    if (setId === id) slots++;
+  }
+  var need = cfg && cfg.need_pos != null ? String(cfg.need_pos).split('|').length : 0;
+  return { installed: installed, total: Math.max(installed, slots, need, map.size) };
+}
+
+/**
+ * 已装备芯片投影：UserData.getMechaEquipMapById(mechaId) 是 Map<position, MechaChipData>，
+ * 芯片图标直接用 cfg.icon（MechaChipIcon 走 UpdateSpriteFrame(e.icon) 全路径），按位号升序。
+ * buffs/rndBuffs 为原始词条（MechaChipData.getChipBuff/getRanBuff 同款），供上层汇总。
+ * @param {number} mechaId 机甲 id
+ * @returns {Array<{position:number, chipId:number, level:number, icon:string, color:number, setId:number, setGroup:number, maxLevel:number, buffs:Array<{buffId:string,num:number}>, rndBuffs:Array<{buffId:string,num:number}>}>}
+ */
+function chipsOf(mechaId) {
+  var id = Number(mechaId) || 0;
+  if (!(id > 0)) return [];
+  var u = userData();
+  var map;
+  try {
+    map = u && typeof u.getMechaEquipMapById === 'function' ? u.getMechaEquipMapById(id) : null;
+  } catch (e) {
+    map = null;
+  }
+  if (!map || typeof map.forEach !== 'function') return [];
+  var out = [];
+  map.forEach(function (chip) {
+    if (!chip) return;
+    var cfg = chip.cfg || null;
+    var pos = Number(cfg && cfg.position);
+    if (!(pos >= 0)) return;
+    // 名称列是 chip_name（MechaChipDetailPanel.onShow: LOCAL.getText(cfg.chip_name)），不是 name
+    var name = cfg && cfg.chip_name != null ? l10n.text(String(cfg.chip_name)) || '' : '';
+    out.push({
+      position: pos,
+      chipId: Number(chip.chipId) || 0,
+      level: Number(chip.level) || 0,
+      icon: cfg && cfg.icon != null ? String(cfg.icon) : '',
+      name: name,
+      color: Number(cfg && cfg.color) || 0,
+      setId: Number(cfg && cfg.set_id) || 0,
+      setGroup: Number(cfg && cfg.set_group_id) || 0,
+      maxLevel: Number(cfg && cfg.max_lv) || 0,
+      buffs: chipBuffList(cfg, Number(chip.level) || 0),
+      rndBuffs: chipRndBuffList(cfg, chip.rndAttrs),
+      fixed: effectBuffView(chipBuffList(cfg, Number(chip.level) || 0)),
+      rand: effectBuffView(chipRndBuffList(cfg, chip.rndAttrs)),
+    });
+  });
+  out.sort(function (a, b) {
+    return a.position - b.position;
+  });
+  return out;
 }
 
 /**
@@ -415,7 +718,7 @@ function selfUid() {
 }
 
 /**
- * 机甲坞 ACL 面：全部方法只读、异常吞掉降级（日志由 feat 侧按业务上下文打）。
+ * 战备坞（机甲部分）ACL 面：全部方法只读、异常吞掉降级（日志由 feat 侧按业务上下文打）。
  * @type {object}
  */
 export const mecha = {
@@ -487,6 +790,21 @@ export const mecha = {
 
   /** @param {number} armyId @returns {number} armyId 对应的机甲 id（0=非机甲部队） */
   armyMechaId: armyMechaId,
+
+  /** @param {number} mechaId @returns {Array<object>} 已装备芯片（位号升序，标量投影） */
+  chips: chipsOf,
+
+  /** @param {number} mechaId @returns {{count:number, suitCount:number, attrs:Array<object>}} 芯片词条汇总 */
+  chipSummary: chipSummaryOf,
+
+  /** @param {number} mechaId @returns {{name:string,count:number,tiers:Array<object>}|null} 芯片套装属性 */
+  chipSet: chipSetOf,
+
+  /** @param {number} mechaId @param {number} level @returns {number} 机甲战力（部件+等级+芯片升级） */
+  power: powerOf,
+
+  /** @param {number} mechaId @returns {{installed:number,total:number}} 部件完好统计 */
+  parts: partStatsOf,
 
   /** @returns {string} 本人 UID（缺登录数据回空串） */
   selfUid: selfUid,

@@ -330,6 +330,15 @@ export function progress() {
   return { done: doneCount, total: totalCount, running };
 }
 
+/** 清空进度快照（清空本区点位后调用；运行中不生效，需先 stop + whenIdle） @returns {boolean} */
+export function resetProgress() {
+  if (running) return false;
+  queue = [];
+  doneCount = 0;
+  totalCount = 0;
+  return true;
+}
+
 /** @returns {number} 本轮生效的服务器号 k（跳转时复用，0=未定） */
 export function currentK() {
   return curK;

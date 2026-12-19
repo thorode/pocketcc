@@ -1,0 +1,264 @@
+<div id="wd-unified-map">
+<style>
+#wd-unified-map{
+  font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.55;color:#e8eef7;
+  --mut:#9fb4cc;--ln:rgba(255,255,255,.16);--ok:#8fe3a8;--warn:#e3c07a;--bad:#ff8a8a;--acc:#9ecbff;
+}
+#wd-unified-map *{box-sizing:border-box}
+#wd-unified-map .stage{position:relative;max-width:680px;height:450px;margin:0 auto;border-radius:14px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.16);background:#0d1721;box-shadow:0 12px 30px rgba(0,0,0,.3)}
+#wd-unified-map .mapbg{position:absolute;inset:0;background:
+  radial-gradient(320px 200px at 22% 28%,rgba(52,96,78,.75),transparent 70%),
+  radial-gradient(300px 190px at 76% 36%,rgba(62,84,110,.55),transparent 70%),
+  radial-gradient(260px 160px at 55% 78%,rgba(48,72,64,.5),transparent 70%),
+  linear-gradient(160deg,#12212b,#0b141c)}
+#wd-unified-map .grid{position:absolute;inset:0;opacity:.25;
+  background-image:linear-gradient(rgba(130,190,230,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(130,190,230,.12) 1px,transparent 1px);
+  background-size:36px 36px;transform:rotate(-6deg) scale(1.15)}
+#wd-unified-map .isle{position:absolute;border-radius:48% 52% 55% 45%;background:linear-gradient(150deg,rgba(88,130,96,.85),rgba(46,76,60,.85));
+  border:1px solid rgba(160,220,180,.18);box-shadow:inset 0 0 18px rgba(0,0,0,.25)}
+#wd-unified-map .isle.a{left:8%;top:22%;width:150px;height:104px;transform:rotate(-14deg)}
+#wd-unified-map .isle.b{right:12%;top:30%;width:128px;height:88px;transform:rotate(12deg)}
+#wd-unified-map .isle.c{left:38%;bottom:30%;width:110px;height:74px;transform:rotate(4deg);opacity:.8}
+#wd-unified-map .site{position:absolute;font-size:9px;color:#b8cfe0;background:rgba(8,14,20,.62);
+  border:1px solid rgba(255,255,255,.14);border-radius:5px;padding:1px 5px;white-space:nowrap}
+#wd-unified-map .site i{font-style:normal;color:#e8c98b;margin-right:2px}
+#wd-unified-map .s1{left:13%;top:28%}
+#wd-unified-map .s2{right:16%;top:38%}
+#wd-unified-map .s3{left:44%;bottom:37%}
+#wd-unified-map .topchip{position:absolute;left:10px;top:9px;font-size:10px;color:#cfe8ff;
+  background:rgba(10,18,26,.6);border:1px solid var(--ln);border-radius:20px;padding:1px 8px}
+#wd-unified-map .maphint{position:absolute;left:50%;top:9px;transform:translateX(-50%);font-size:10px;color:#b9cbdc;
+  background:rgba(10,18,26,.62);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:1px 9px;white-space:nowrap}
+#wd-unified-map .dockwrap{position:absolute;left:0;right:0;bottom:10px;display:flex;flex-direction:column;align-items:center;gap:5px;padding:0 8px}
+#wd-unified-map .legend{font-size:9px;color:#a9bfd2;background:rgba(8,14,20,.55);border-radius:20px;padding:1px 8px;white-space:nowrap}
+#wd-unified-map .dock{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:14px;
+  background:rgba(9,15,22,.76);border:1px solid rgba(255,255,255,.15);backdrop-filter:blur(6px)}
+#wd-unified-map .slot{position:relative;width:42px;height:42px;border-radius:50%;padding:2px;border:0;cursor:pointer;
+  background:conic-gradient(var(--c,var(--ok)) calc(var(--p,100)*1%),rgba(255,255,255,.14) 0);flex:0 0 auto}
+#wd-unified-map .slot .disc{width:100%;height:100%;border-radius:50%;background:#17222e;display:flex;align-items:center;justify-content:center;
+  font-size:17px;line-height:1;color:#dfe9f5;border:1px solid rgba(255,255,255,.06)}
+#wd-unified-map .slot .tag{position:absolute;right:-3px;bottom:-3px;font-size:8px;color:#dbeaff;background:#243447;
+  border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:0 3px;line-height:1.4}
+#wd-unified-map .slot .badge{position:absolute;top:-7px;left:50%;transform:translateX(-50%);font-size:8px;line-height:1.5;
+  color:#fff;background:#b04b4b;border-radius:20px;padding:0 4px;white-space:nowrap}
+#wd-unified-map .slot .badge.pending{background:#8a6d2f}
+#wd-unified-map .native{display:flex;align-items:center;gap:16px;padding:2px 10px 0}
+#wd-unified-map .ni{display:flex;flex-direction:column;align-items:center;gap:1px;font-size:8px;color:#9fb4cc}
+#wd-unified-map .ni b{width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);font-size:10px;font-weight:400;color:#cfe0ef}
+#wd-unified-map .float{position:absolute;left:50%;bottom:92px;transform:translateX(-50%);width:min(330px,calc(100vw - 28px));
+  background:linear-gradient(180deg,rgba(32,43,58,.98),rgba(19,26,36,.98));border:1px solid rgba(255,255,255,.18);
+  border-radius:10px;padding:8px 9px;box-shadow:0 10px 24px rgba(0,0,0,.4)}
+#wd-unified-map .float[hidden]{display:none}
+#wd-unified-map .fh{display:flex;align-items:center;gap:6px;margin-bottom:5px}
+#wd-unified-map .fg{width:24px;height:24px;border-radius:50%;background:#1b2836;border:1px solid rgba(120,190,255,.4);
+  display:flex;align-items:center;justify-content:center;font-size:11px;color:#cfe8ff;flex:0 0 auto}
+#wd-unified-map .fn{flex:1;min-width:0;line-height:1.2}
+#wd-unified-map .fn b{display:block;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-map .fn span{display:block;font-size:9px;color:var(--mut)}
+#wd-unified-map .tb{font-size:9px;border-radius:20px;padding:0 5px;background:rgba(90,169,230,.16);color:var(--acc);white-space:nowrap}
+#wd-unified-map .tb.m{background:rgba(224,166,58,.16);color:var(--warn)}
+#wd-unified-map .x{appearance:none;border:0;background:transparent;color:#9fb4cc;font-size:15px;cursor:pointer;padding:0 3px;line-height:1}
+#wd-unified-map .facts{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:10px;color:var(--mut)}
+#wd-unified-map .facts b{color:#e8eef7;font-weight:600}
+#wd-unified-map .note{font-size:10px;color:var(--warn);margin-top:5px}
+#wd-unified-map .pbar{height:4px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden;margin:5px 0 6px}
+#wd-unified-map .pbar i{display:block;height:100%;background:var(--ok);width:var(--w,60%)}
+#wd-unified-map .plan{display:grid;gap:2px;margin-top:4px}
+#wd-unified-map .pr{display:flex;align-items:center;gap:5px;font-size:10px;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.07);border-radius:5px;padding:2px 5px}
+#wd-unified-map .pr .pi{width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:8px;background:rgba(143,227,168,.14);color:var(--ok);flex:0 0 auto}
+#wd-unified-map .pr .pi.c{background:rgba(90,169,230,.14);color:var(--acc)}
+#wd-unified-map .pr .pi.g{background:rgba(224,166,58,.14);color:var(--warn)}
+#wd-unified-map .pr .pn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-map .pr .pd{color:var(--ok);white-space:nowrap}
+#wd-unified-map .pr .pc{color:var(--mut);white-space:nowrap;max-width:138px;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-map .skip{font-size:9px;color:var(--mut);margin-top:4px}
+#wd-unified-map .tot{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;margin-top:5px}
+#wd-unified-map .tot b{color:var(--ok)}
+#wd-unified-map .acts{display:flex;gap:5px;margin-top:7px}
+#wd-unified-map .acts button{flex:1;min-height:27px;border-radius:6px;font:inherit;font-size:11px;cursor:pointer}
+#wd-unified-map .ghost{border:1px solid var(--ln);background:rgba(255,255,255,.05);color:#dfe8f3}
+#wd-unified-map .primary{border:1px solid rgba(94,179,232,.6);background:linear-gradient(180deg,#3f8fd8,#2f6fb5);color:#fff;font-weight:600}
+#wd-unified-map .toast{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);font-size:11px;color:#dff5e6;
+  background:rgba(30,64,44,.95);border:1px solid rgba(143,227,168,.4);border-radius:20px;padding:3px 10px;white-space:nowrap}
+#wd-unified-map .toast[hidden]{display:none}
+@media (max-width:360px){
+  #wd-unified-map .dock{gap:6px;padding:6px 8px}
+  #wd-unified-map .slot{width:38px;height:38px}
+  #wd-unified-map .native{gap:12px}
+}
+</style>
+<div class="stage" id="stage">
+  <div class="mapbg">
+    <div class="grid"></div>
+    <div class="isle a"></div><div class="isle b"></div><div class="isle c"></div>
+    <div class="site s1"><i>◆</i>远征要塞</div>
+    <div class="site s2"><i>◆</i>资源点 Lv.6</div>
+    <div class="site s3"><i>◆</i>联盟领地</div>
+    <div class="topchip">大地图</div>
+    <div class="maphint">悬停 / 长按坞槽看浮动预览 · 点击执行</div>
+  </div>
+  <div class="dockwrap">
+    <div class="float" id="float" hidden></div>
+    <div class="float" id="pop" hidden></div>
+    <div class="toast" id="toast" hidden></div>
+    <div class="legend">坞槽只显示已配置内容 · 配几个显示几个</div>
+    <div class="dock" id="dock" aria-label="战备坞"></div>
+    <div class="native" aria-label="游戏原生快捷入口">
+      <div class="ni"><b>战</b><span>战争</span></div>
+      <div class="ni"><b>任</b><span>任务</span></div>
+      <div class="ni"><b>联</b><span>联盟</span></div>
+      <div class="ni"><b>仓</b><span>仓库</span></div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var root=document.getElementById('wd-unified-map');
+  if(!root) return;
+  function $(s){return root.querySelector(s);}
+  // 预览用 emoji 占位；实现时 icon.src = image/mecha/<model>_icon_big 或 image/army/<head_icon>
+  var slots=[
+    {id:'m1',kind:'mecha',icon:'⚙️',name:'泰坦',p:92,hp:92,damaged:0,repairing:0},
+    {id:'u1',kind:'troop',icon:'🏹',name:'Lv.12 射手',p:78,combat:352,target:450,short:98,hurt:12,cards:8,badge:'缺98'},
+    {id:'u2',kind:'troop',icon:'🛡️',name:'Lv.11 护卫舰',p:90,combat:180,target:200,short:20,hurt:0,cards:3,badge:'缺20'}
+  ];
+  function byId(id){ for(var i=0;i<slots.length;i++) if(slots[i].id===id) return slots[i]; return null; }
+  function ringColor(p){ return p>=90?'#8fe3a8':(p>=60?'#e3c07a':'#ff8a8a'); }
+  function lvTag(name){ var m=/Lv\.(\d+)/.exec(name||''); return m?m[1]:''; }
+
+  function renderDock(){
+    $('#dock').innerHTML=slots.map(function(s){
+      var tag=s.kind==='troop'?lvTag(s.name):'';
+      var badge=s.badge?'<span class="badge'+(s.pending?' pending':'')+'">'+s.badge+'</span>':'';
+      return '<button class="slot" type="button" data-slot="'+s.id+'" style="--p:'+s.p+';--c:'+ringColor(s.p)+'" '
+        +'aria-label="'+s.name+'"><span class="disc">'+s.icon+'</span>'
+        +(tag?'<span class="tag">'+tag+'</span>':'')+badge+'</button>';
+    }).join('');
+  }
+
+  function floatHtml(s){
+    var badge='<span class="tb'+(s.kind==='mecha'?' m':'')+'">'+(s.kind==='mecha'?'机甲':'兵种')+'</span>';
+    var facts,note;
+    if(s.kind==='mecha'){
+      facts='<div class="facts"><span>血量 <b>'+s.hp+'%</b></span><span>待修 <b>'+s.damaged+'</b></span>'
+        +'<span>修理中 <b>'+s.repairing+'</b></span><span>类型 <b>个体</b></span></div>';
+      note='点击：修复 / 状态（沿用机甲坞手段顺序）';
+    }else{
+      facts='<div class="facts"><span>可战 <b>'+s.combat+'</b></span><span>目标 <b>'+s.target+'</b></span>'
+        +'<span>待修 <b>'+s.hurt+'</b></span><span>背包兵 <b>'+s.cards+'</b></span></div>';
+      note='点击：补员前先确认全链路计划与消耗';
+    }
+    return '<div class="fh"><span class="fg">'+s.icon+'</span><div class="fn"><b>'+s.name+'</b>'
+      +'<span>'+(s.kind==='mecha'?'机甲 · 状态圈 = 血量':'兵种规格 · 状态圈 = 可战 / 目标')+'</span></div>'+badge+'</div>'
+      +facts+'<div class="pbar"><i style="--w:'+s.p+'%;background:'+ringColor(s.p)+'"></i></div>'
+      +'<div class="note">'+note+'</div>';
+  }
+
+  var hoverTimer=null, floatLocked=false, suppressClick=false;
+  function showFloat(id){
+    var s=byId(id); if(!s||!$('#pop').hidden) return;
+    var f=$('#float'); f.innerHTML=floatHtml(s); f.hidden=false;
+  }
+  function hideFloat(){ if(!floatLocked){ $('#float').hidden=true; } }
+
+  $('#dock').addEventListener('mouseover',function(e){
+    var b=e.target.closest?e.target.closest('[data-slot]'):null;
+    if(b){ floatLocked=false; showFloat(b.getAttribute('data-slot')); }
+  });
+  $('#dock').addEventListener('mouseout',function(e){
+    var b=e.target.closest?e.target.closest('[data-slot]'):null;
+    if(b&&!b.contains(e.relatedTarget)) hideFloat();
+  });
+  $('#dock').addEventListener('pointerdown',function(e){
+    var b=e.target.closest?e.target.closest('[data-slot]'):null;
+    if(!b) return;
+    clearTimeout(hoverTimer);
+    var id=b.getAttribute('data-slot');
+    hoverTimer=setTimeout(function(){ floatLocked=true; suppressClick=true; showFloat(id); },430);
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(function(ev){
+    $('#dock').addEventListener(ev,function(){ clearTimeout(hoverTimer); floatLocked=false; });
+  });
+
+  function prow(tag,label,plus,cost,cls){
+    return '<div class="pr"><span class="pi '+cls+'">'+tag+'</span><span class="pn">'+label+'</span>'
+      +'<span class="pd">'+plus+'</span><span class="pc">'+cost+'</span></div>';
+  }
+  function troopPop(s){
+    return '<div class="fh"><span class="fg">'+s.icon+'</span><div class="fn"><b>'+s.name+'</b>'
+      +'<span>补员确认 · 可战 '+s.combat+' / 目标 '+s.target+'</span></div><span class="tb">兵种</span>'
+      +'<button class="x" type="button" data-close aria-label="关闭">×</button></div>'
+      +'<div class="plan">'
+      +prow('免','免费维修','+12','额度 5/5 · 即时','')
+      +prow('修','修复 · 道具加速','+6','材料 ×6 · 加速 6/6','c')
+      +prow('卡','背包兵','+8','背包兵 ×8','')
+      +prow('产','训练 Lv.11 → 合成','+72','144×Lv.11 · 加速 72/72','g')
+      +'</div>'
+      +'<div class="skip">跳过：金币加速（今日上限）</div>'
+      +'<div class="note">合成窗口 23:41 前有效 · 跨槽保护：不动 Lv.11 槽目标内 20 个</div>'
+      +'<div class="tot"><span>预计补齐 <b>'+s.short+'</b> · 仍缺 0</span><span style="color:#9fb4cc;font-size:9px">消耗为预估</span></div>'
+      +'<div class="acts"><button class="ghost" type="button" data-close>取消</button>'
+      +'<button class="primary" type="button" data-confirm="'+s.id+'">确认补员</button></div>';
+  }
+  function mechaPop(s){
+    return '<div class="fh"><span class="fg">'+s.icon+'</span><div class="fn"><b>'+s.name+'</b>'
+      +'<span>机甲 · 状态与修复</span></div><span class="tb m">机甲</span>'
+      +'<button class="x" type="button" data-close aria-label="关闭">×</button></div>'
+      +'<div class="facts"><span>血量 <b>'+s.hp+'%</b></span><span>待修 <b>'+s.damaged+'</b></span>'
+      +'<span>修理中 <b>'+s.repairing+'</b></span><span>状态 <b>良好</b></span></div>'
+      +'<div class="pbar"><i style="--w:'+s.hp+'%;background:'+ringColor(s.hp)+'"></i></div>'
+      +'<div class="note">维修沿用机甲坞全局手段顺序</div>'
+      +'<div class="acts"><button class="ghost" type="button" data-close>关闭</button>'
+      +'<button class="primary" type="button" disabled style="opacity:.45">无需修复</button></div>';
+  }
+  function openPop(id){
+    var s=byId(id); if(!s) return;
+    $('#float').hidden=true;
+    floatLocked=false;
+    var p=$('#pop');
+    p.innerHTML=s.kind==='mecha'?mechaPop(s):troopPop(s);
+    p.hidden=false;
+  }
+  function closePop(){ $('#pop').hidden=true; }
+
+  var toastTimer=null;
+  function toast(msg){
+    var t=$('#toast'); t.textContent=msg; t.hidden=false;
+    clearTimeout(toastTimer);
+    toastTimer=setTimeout(function(){ t.hidden=true; },2200);
+  }
+
+  function confirmFill(id){
+    var s=byId(id); if(!s||s.kind!=='troop') return;
+    s.pending=true; s.badge='结算中';
+    renderDock(); closePop();
+    toast('已提交补员 · 等待回执核对');
+    setTimeout(function(){
+      s.pending=false; s.badge=''; s.combat=s.target; s.short=0; s.hurt=0; s.p=100;
+      renderDock();
+      toast('回执已核对 · 状态圈已更新');
+    },1500);
+  }
+
+  $('#pop').addEventListener('click',function(e){
+    var t=e.target; if(!t||!t.closest) return;
+    if(t.closest('[data-close]')){ closePop(); return; }
+    var c=t.closest('[data-confirm]');
+    if(c){ confirmFill(c.getAttribute('data-confirm')); return; }
+  });
+
+  $('#dock').addEventListener('click',function(e){
+    var b=e.target.closest?e.target.closest('[data-slot]'):null;
+    if(!b) return;
+    if(suppressClick){ suppressClick=false; return; }
+    openPop(b.getAttribute('data-slot'));
+  });
+
+  renderDock();
+})();
+</script>
+</div>

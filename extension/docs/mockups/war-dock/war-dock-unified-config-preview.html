@@ -1,0 +1,440 @@
+<div id="wd-unified-config">
+<style>
+#wd-unified-config{font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.55;color:#e8eef7;
+  --mut:#9fb4cc;--ln:rgba(255,255,255,.14);--ln2:rgba(255,255,255,.08);--acc:#9ecbff;--ok:#8fe3a8;--warn:#e3c07a;--bad:#ff8a8a}
+#wd-unified-config *{box-sizing:border-box}
+#wd-unified-config [hidden]{display:none!important}
+#wd-unified-config .panel{max-width:390px;margin:0 auto;background:linear-gradient(180deg,rgba(30,39,54,.98),rgba(17,22,31,.98));
+  border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+#wd-unified-config .phead{font-size:13px;font-weight:600;color:#cfe8ff;margin:0 0 8px}
+#wd-unified-config .pmain{display:flex;gap:10px}
+#wd-unified-config .ptabs{flex:0 0 88px;display:flex;flex-direction:column;gap:3px;border-right:1px solid var(--ln);padding-right:8px}
+#wd-unified-config .ptab{font-size:12px;color:#dfe8f3;padding:6px 7px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-config .ptab.on{background:rgba(70,140,255,.24);color:#dbeaff;font-weight:600}
+#wd-unified-config .pcol{flex:1;min-width:0;display:grid;gap:6px;align-content:start}
+#wd-unified-config .card{border:1px solid var(--ln);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.035)}
+#wd-unified-config .ch{display:flex;align-items:center;gap:6px;padding:7px 8px;background:rgba(255,255,255,.04);font-size:12px}
+#wd-unified-config .ch .t{flex:1;min-width:0;font-weight:600}
+#wd-unified-config .ch input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:#4aa3ff;flex:0 0 auto}
+#wd-unified-config .chip{font-size:9px;border-radius:20px;padding:0 5px;background:rgba(90,169,230,.18);color:var(--acc);white-space:nowrap}
+#wd-unified-config .cb{padding:4px 9px 9px;border-top:1px solid var(--ln2);display:grid;gap:7px}
+#wd-unified-config .intro{font-size:10px;color:var(--mut);line-height:1.45}
+#wd-unified-config .intro b{color:#cfe8ff;font-weight:500}
+#wd-unified-config .preview{border:1px dashed rgba(120,190,255,.28);border-radius:7px;padding:5px 6px;background:rgba(70,140,220,.06)}
+#wd-unified-config .pv-l{font-size:10px;color:var(--mut);display:flex;justify-content:space-between}
+#wd-unified-config .pvrow{display:flex;align-items:center;gap:6px;margin-top:5px;min-height:34px;flex-wrap:wrap}
+#wd-unified-config .pv{position:relative;width:32px;height:32px;border-radius:50%;padding:2px;flex:0 0 auto;
+  background:conic-gradient(var(--c,var(--ok)) calc(var(--p,100)*1%),rgba(255,255,255,.13) 0)}
+#wd-unified-config .pv .d{width:100%;height:100%;border-radius:50%;background:#1a2431;display:flex;align-items:center;justify-content:center;font-size:15px}
+#wd-unified-config .pv.on{box-shadow:0 0 0 2px rgba(227,192,122,.55)}
+#wd-unified-config .pv .t{position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);font-size:8px;color:var(--warn)}
+#wd-unified-config .fl{display:grid;gap:3px}
+#wd-unified-config .fl-l{font-size:11px;color:var(--mut)}
+#wd-unified-config .slotlist{display:grid;gap:3px}
+#wd-unified-config .srow{display:flex;align-items:center;gap:5px;padding:4px 5px;font-size:11px;cursor:pointer;
+  border:1px solid var(--ln2);border-radius:6px;background:rgba(255,255,255,.04);min-width:0}
+#wd-unified-config .srow.sel{border-color:var(--warn);background:rgba(227,192,122,.08)}
+#wd-unified-config .g{width:20px;height:20px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+  background:#1b2635;border:1px solid rgba(120,190,255,.35);font-size:10px;color:#cfe8ff}
+#wd-unified-config .nm{flex:1;min-width:0;line-height:1.25}
+#wd-unified-config .nm b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-config .nm span{display:block;color:var(--mut);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-config .tb2{font-size:9px;border-radius:20px;padding:0 5px;white-space:nowrap;flex:0 0 auto}
+#wd-unified-config .tb2.m{background:rgba(224,166,58,.18);color:var(--warn)}
+#wd-unified-config .tb2.u{background:rgba(90,169,230,.18);color:var(--acc)}
+#wd-unified-config .mini{appearance:none;border:1px solid rgba(94,179,232,.45);background:rgba(94,179,232,.16);color:#9fc9ef;
+  border-radius:5px;font-size:10px;padding:1px 5px;cursor:pointer;white-space:nowrap;font-family:inherit}
+#wd-unified-config .mini.bad{border-color:rgba(255,138,138,.5);background:rgba(224,108,102,.15);color:var(--bad)}
+#wd-unified-config .mini:disabled{opacity:.45;cursor:default}
+#wd-unified-config .editor{border-left:2px solid rgba(227,192,122,.55);margin:1px 0 3px 25px;padding:5px 6px;display:grid;gap:4px;
+  background:rgba(255,255,255,.03);border-radius:0 6px 6px 0}
+#wd-unified-config .rowline{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px}
+#wd-unified-config .step{display:inline-flex;border:1px solid var(--ln);border-radius:6px;overflow:hidden;margin-left:auto}
+#wd-unified-config .step button{appearance:none;border:0;background:rgba(255,255,255,.06);color:#e8eef7;width:24px;height:24px;font-size:13px;cursor:pointer}
+#wd-unified-config .step span{min-width:38px;text-align:center;font-variant-numeric:tabular-nums}
+#wd-unified-config .hint{font-size:10px;color:var(--mut);margin:0;line-height:1.45}
+#wd-unified-config .hint.warn{color:var(--warn)}
+#wd-unified-config .sel{width:100%;background:rgba(255,255,255,.06);color:#e8eef7;border:1px solid var(--ln);border-radius:6px;padding:3px 6px;font:inherit;font-size:11px}
+#wd-unified-config .addbar{display:flex;align-items:center;gap:4px}
+#wd-unified-config .add{flex:1;min-height:27px;border:1px dashed rgba(94,179,232,.5);background:rgba(94,179,232,.1);color:#9fc9ef;
+  border-radius:6px;font-size:11px;cursor:pointer;font-family:inherit}
+#wd-unified-config .chooser{border:1px solid rgba(94,179,232,.32);border-radius:7px;padding:6px;background:rgba(70,140,220,.07);display:grid;gap:5px}
+#wd-unified-config .typegrid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#wd-unified-config .typebtn{appearance:none;border:1px dashed rgba(94,179,232,.5);background:rgba(94,179,232,.1);color:#e8eef7;
+  border-radius:7px;padding:5px 6px;text-align:left;cursor:pointer;font-family:inherit}
+#wd-unified-config .typebtn b{display:block;font-size:11px;font-weight:600;color:#cfe8ff}
+#wd-unified-config .typebtn span{display:block;font-size:9px;color:var(--mut)}
+#wd-unified-config .typebtn.on{border-style:solid;border-color:rgba(120,190,255,.7);background:rgba(70,140,255,.2)}
+#wd-unified-config .typebtn:disabled{opacity:.45;cursor:default}
+#wd-unified-config .future{font-size:9px;color:var(--mut);border-top:1px dashed var(--ln2);padding-top:4px}
+#wd-unified-config .pk{display:grid;gap:3px}
+#wd-unified-config .pk .srow .g{font-size:15px}
+#wd-unified-config .routes{display:grid;gap:3px}
+#wd-unified-config .route{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.05);border:1px solid var(--ln2);border-radius:6px;padding:3px 5px;font-size:10px}
+#wd-unified-config .route.lock{background:rgba(94,179,232,.08);border-style:dashed}
+#wd-unified-config .route input{width:13px;height:13px;margin:0;accent-color:#4aa3ff;flex:0 0 auto}
+#wd-unified-config .route .rn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wd-unified-config .route .mv{appearance:none;border:1px solid var(--ln);background:transparent;color:var(--mut);border-radius:4px;width:18px;height:19px;font-size:10px;cursor:pointer;padding:0;flex:0 0 auto}
+#wd-unified-config .route .mv:disabled{opacity:.3;cursor:default}
+#wd-unified-config .toast{font-size:10px;color:#dff5e6;background:rgba(30,64,44,.9);border:1px solid rgba(143,227,168,.4);
+  border-radius:6px;padding:3px 7px}
+#wd-unified-config .toast[hidden]{display:none}
+@media (max-width:560px){
+  #wd-unified-config .pmain{flex-direction:column}
+  #wd-unified-config .ptabs{flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--ln);padding:0 0 6px}
+  #wd-unified-config .ptab{flex:0 0 auto}
+}
+</style>
+<div class="panel">
+  <div class="phead">口袋控制中心</div>
+  <div class="pmain">
+    <div class="ptabs" aria-label="面板分类">
+      <div class="ptab">玩家设置</div>
+      <div class="ptab">联盟设置</div>
+      <div class="ptab">活动设置</div>
+      <div class="ptab">CQ26印石</div>
+      <div class="ptab on">战斗设置</div>
+      <div class="ptab">系统设置</div>
+    </div>
+    <div class="pcol">
+      <div class="card"><div class="ch"><input type="checkbox" aria-label="战斗模式"><span class="t">战斗模式</span></div></div>
+      <div class="card open">
+        <div class="ch">
+          <input type="checkbox" checked aria-label="启用战备坞">
+          <span class="t">战备坞</span>
+          <span class="chip" id="slotCount">3 / 6</span>
+        </div>
+        <div class="cb">
+          <p class="intro">坞槽只在配置中添加，配几个显示几个：<b>内容决定状态圈与点击行为</b>。当前支持机甲、兵种。</p>
+          <div class="preview">
+            <div class="pv-l"><span>坞位预览（顺序即大地图顺序）</span></div>
+            <div class="pvrow" id="pvRow"></div>
+          </div>
+          <div class="fl">
+            <span class="fl-l">槽位 · 点击展开编辑；可更换内容，不丢槽位顺序</span>
+            <div class="slotlist" id="slotList"></div>
+            <div class="addbar">
+              <button class="add" type="button" id="addBtn">＋ 添加槽位</button>
+              <span class="hint" id="addHint">最多 6 槽</span>
+            </div>
+          </div>
+          <div class="chooser" id="chooser" hidden>
+            <div class="rowline">
+              <b id="chTitle" style="font-size:11px">添加槽位</b>
+              <button class="mini" type="button" id="chClose" style="margin-left:auto">收起</button>
+            </div>
+            <div class="typegrid" id="typeGrid">
+              <button class="typebtn" type="button" data-type="mecha"><b>机甲</b><span>个体 · 环 = 血量</span></button>
+              <button class="typebtn" type="button" data-type="troop"><b>兵种</b><span>规格 · 环 = 可战/目标</span></button>
+            </div>
+            <div class="future">增幅药剂 / 城皮技能等类型 · 后续接入</div>
+            <div id="pickArea"></div>
+          </div>
+          <div class="fl">
+            <span class="fl-l">机甲维修（沿用机甲坞，不重复配置）</span>
+            <div class="route lock">
+              <span class="rn">免费维修 → 道具加速 → 金币加速</span>
+              <button class="mini" type="button" data-goto="mecha">管理</button>
+            </div>
+          </div>
+          <div class="fl">
+            <span class="fl-l">兵种补员渠道（全局；按配置顺序试算与执行）</span>
+            <div class="routes" id="routes"></div>
+          </div>
+          <div class="fl">
+            <span class="fl-l">加速与花费策略</span>
+            <div class="route"><input type="checkbox" checked aria-label="只用道具加速"><span class="rn">只用道具加速；钻石仅应急</span><span class="hint">不混池</span></div>
+            <div class="route"><input type="checkbox" aria-label="金币加速上限"><span class="rn">金币加速每日上限</span><span class="hint">30 次</span></div>
+          </div>
+          <p class="hint">新增兵种默认目标 = 当前可战，不会立即消耗；调到目标以上才触发补员。</p>
+          <div class="toast" id="toast" hidden></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var root=document.getElementById('wd-unified-config');
+  if(!root) return;
+  function $(s){return root.querySelector(s);}
+  var MAX=6;
+  // 预览用 emoji 占位；实现时 icon.src = image/mecha/<model>_icon_big 或 image/army/<head_icon>
+  var mechaPool=[
+    {id:'titan',name:'泰坦',icon:'⚙️',hp:92},
+    {id:'carrier',name:'母舰',icon:'🛰️',hp:100},
+    {id:'sky',name:'天穹',icon:'🕊️',hp:76}
+  ];
+  var unitPool=[
+    {id:'l12',name:'Lv.12 射手',svc:'陆',icon:'🏹',combat:352},
+    {id:'l9a',name:'Lv.9 射手',svc:'陆',icon:'🏹',combat:156},
+    {id:'l10s',name:'Lv.10 盾卫',svc:'陆',icon:'🛡️',combat:96},
+    {id:'s9',name:'Lv.11 护卫舰',svc:'海',icon:'⚓',combat:180},
+    {id:'s7',name:'Lv.7 护卫舰',svc:'海',icon:'⚓',combat:88},
+    {id:'t10',name:'雷神 Lv.10',svc:'空',icon:'⚡',combat:10},
+    {id:'t8',name:'雷神 Lv.8',svc:'空',icon:'⚡',combat:30}
+  ];
+  var slots=[
+    {uid:'m1',kind:'mecha',ref:'titan'},
+    {uid:'u1',kind:'troop',ref:'l12',target:450},
+    {uid:'u2',kind:'troop',ref:'s9',target:200}
+  ];
+  var selUid='u1';
+  var chooserOpen=false, replaceMode=false, pickType=null;
+  var routes=[
+    {id:'free',label:'免费维修额度（覆盖段即时）',on:true,lock:true},
+    {id:'rItem',label:'修复 · 道具加速',on:true},
+    {id:'rGold',label:'修复 · 金币加速',on:true},
+    {id:'card',label:'背包部队 / 兵卡',on:true},
+    {id:'pItem',label:'训练 · 道具加速',on:true},
+    {id:'pGold',label:'训练 · 金币加速',on:true},
+    {id:'merge',label:'同规格合成（需合成窗口）',on:false},
+    {id:'thor',label:'雷神转化（消耗当前单位）',on:false}
+  ];
+
+  function byId(pool,id){ for(var i=0;i<pool.length;i++) if(pool[i].id===id) return pool[i]; return null; }
+  function refOf(s){ return s.kind==='mecha'?byId(mechaPool,s.ref):byId(unitPool,s.ref); }
+  function findSlot(uid){ for(var i=0;i<slots.length;i++) if(slots[i].uid===uid) return slots[i]; return null; }
+  function pctOf(s){ var d=refOf(s); if(!d) return 0;
+    if(s.kind==='mecha') return d.hp;
+    return s.target>0?Math.min(100,Math.round(d.combat/s.target*100)):0; }
+  function ringColor(p){ return p>=90?'#8fe3a8':(p>=50?'#e3c07a':'#ff8a8a'); }
+  function lvTag(name){ var m=/Lv\.(\d+)/.exec(name||''); return m?m[1]:''; }
+  function docked(pool,id){ return slots.some(function(s){return s.ref===id&&(pool===mechaPool?s.kind==='mecha':s.kind==='troop');}); }
+
+  function renderPreview(){
+    var html='';
+    slots.forEach(function(s){
+      var d=refOf(s), p=pctOf(s), tag=s.kind==='troop'?lvTag(d.name):'';
+      html+='<div class="pv'+(s.uid===selUid?' on':'')+'" data-pv="'+s.uid+'" style="--p:'+p+';--c:'+ringColor(p)+'" title="'+d.name+' · '+p+'%">'
+        +'<span class="d">'+d.icon+'</span>'+(tag?'<span class="t">'+tag+'</span>':'')+'</div>';
+    });
+    $('#pvRow').innerHTML=html;
+    $('#slotCount').textContent=slots.length+' / '+MAX;
+    $('#addHint').textContent=slots.length>=MAX?'已满 6 槽':'最多 6 槽';
+    $('#addBtn').disabled=slots.length>=MAX;
+  }
+
+  function editorHtml(s,d){
+    var out='<div class="editor">';
+    if(s.kind==='mecha'){
+      out+='<div class="rowline"><span>槽位内容</span><span class="tb2 m">机甲 · 个体</span>'
+        +'<button class="mini" type="button" data-replace="'+s.uid+'" style="margin-left:auto">更换内容</button></div>'
+        +'<p class="hint">血量 '+pctOf(s)+'% · 不设保有量目标；状态圈 = 血量。</p>'
+        +'<div class="rowline"><span>维修手段</span><span class="hint" style="margin-left:auto">沿用机甲坞全局顺序</span></div>'
+        +'<p class="hint">免费维修 → 道具加速 → 金币加速；不在本卡重复配置。</p>';
+    }else{
+      out+='<div class="rowline"><span class="g" style="font-size:13px">'+d.icon+'</span><span class="tb2 u">兵种 · 规格</span>'
+        +'<button class="mini" type="button" data-replace="'+s.uid+'" style="margin-left:auto">更换内容</button></div>'
+        +'<div class="rowline">战场保有量目标'
+        +'<span class="step"><button type="button" data-step="-10" data-uid="'+s.uid+'" aria-label="减少 10">−</button>'
+        +'<span>'+s.target+'</span><button type="button" data-step="10" data-uid="'+s.uid+'" aria-label="增加 10">＋</button></span></div>'
+        +'<div class="rowline"><button class="mini" type="button" data-quick="current">用当前 '+d.combat+'</button>'
+        +'<button class="mini" type="button" data-quick="plus10">+10%</button>'
+        +'<button class="mini" type="button" data-quick="clear">清除</button></div>';
+      if(s.target<=0) out+='<p class="hint warn">未设目标：点击坞槽只显示状态，不补员。</p>';
+      else if(s.target<d.combat) out+='<p class="hint warn">目标低于当前可战（'+d.combat+'）：不会触发补员。</p>';
+      else out+='<p class="hint">可战 '+d.combat+'（含已派出）· 环 '+p+'% · 缺口 '+gap+'</p>';
+      out+='<p class="hint">全链路计划在点击坞槽时确认；每步须加速覆盖，补不满就放弃该渠道。</p>'
+        +'<p class="hint warn">跨槽保护：合成/雷神只用其它槽目标之上的富余，不打穿别的槽。</p>';
+    }
+    return out+'</div>';
+  }
+
+  function renderSlots(){
+    var html='';
+    slots.forEach(function(s){
+      var d=refOf(s), p=pctOf(s), sub, tb;
+      if(s.kind==='mecha'){
+        sub='血量 '+p+'% · 维修沿用机甲坞';
+        tb='<span class="tb2 m">机甲</span>';
+      }else{
+        sub=s.target>0?('可战 '+d.combat+' / '+s.target+' · 环 '+p+'%'):'未设目标 · 不自动补员';
+        tb='<span class="tb2 u">'+d.svc+'</span>';
+      }
+      html+='<div class="srow'+(s.uid===selUid?' sel':'')+'" data-row="'+s.uid+'">'
+        +'<span class="g">'+d.icon+'</span>'
+        +'<span class="nm"><b>'+d.name+'</b><span>'+sub+'</span></span>'
+        +tb
+        +'<button class="mini" type="button" data-replace="'+s.uid+'" aria-label="更换 '+d.name+'">换</button>'
+        +'<button class="mini bad" type="button" data-remove="'+s.uid+'" aria-label="移出 '+d.name+'">移</button></div>';
+      if(s.uid===selUid) html+=editorHtml(s,d);
+    });
+    $('#slotList').innerHTML=html;
+  }
+
+  function renderChooser(){
+    var box=$('#chooser');
+    if(!chooserOpen){ box.hidden=true; return; }
+    box.hidden=false;
+    $('#chTitle').textContent=(replaceMode?'更换':'添加')+'槽位内容'+(pickType?(pickType==='mecha'?' · 选择机甲':' · 选择兵种'):'');
+    var atMax=slots.length>=MAX;
+    Array.prototype.forEach.call(root.querySelectorAll('[data-type]'),function(b){
+      b.className='typebtn'+(pickType===b.getAttribute('data-type')?' on':'');
+      b.disabled=atMax&&!replaceMode;
+    });
+    if(!pickType){ $('#pickArea').innerHTML='<p class="hint">先选类型，再选具体机甲或兵种规格。</p>'; return; }
+    var q=($('#pkQuery').value||'').trim();
+    function hit(name){ return !q||name.indexOf(q)>=0; }
+    var html='';
+    if(pickType==='mecha'){
+      html+='<input class="sel" id="pkQuery" value="'+q+'" placeholder="搜索机甲名称" aria-label="搜索机甲名称">';
+      html+='<div class="pk">';
+      mechaPool.forEach(function(m){
+        if(!hit(m.name)) return;
+        var has=docked(mechaPool,m.id);
+        html+='<div class="srow'+(has?' ':'')+'" data-pick="mecha:'+m.id+'" style="'+(has?'opacity:.45;cursor:default':'cursor:pointer')+'">'
+          +'<span class="g">'+m.icon+'</span>'
+          +'<span class="nm"><b>'+m.name+'</b><span>'+(has?'已在坞':'血量 '+m.hp+'%')+'</span></span>'
+          +(has?'':'<span class="mini">选</span>')+'</div>';
+      });
+      html+='</div>';
+    }else{
+      ['陆','海','空'].forEach(function(svc){
+        var list=unitPool.filter(function(u){return u.svc===svc&&hit(u.name);});
+        if(!list.length) return;
+        html+='<div class="pk"><span class="gl">'+svc+'军 · 每个规格只占一个槽</span>';
+        list.forEach(function(u){
+          var has=docked(unitPool,u.id);
+          html+='<div class="srow" data-pick="troop:'+u.id+'" style="'+(has?'opacity:.45;cursor:default':'cursor:pointer')+'">'
+            +'<span class="g">'+u.icon+'</span>'
+            +'<span class="nm"><b>'+u.name+'</b><span>'+(has?'已在坞':'可战 '+u.combat)+'</span></span>'
+            +(has?'':'<span class="mini">选</span>')+'</div>';
+        });
+        html+='</div>';
+      });
+      html+='<p class="hint">雷神按等级分规格；同兵种不同等级也是不同规格。</p>';
+    }
+    $('#pickArea').innerHTML=html;
+  }
+
+  function renderRoutes(){
+    $('#routes').innerHTML=routes.map(function(r,i){
+      var first=!!r.lock;
+      return '<div class="route'+(first?' lock':'')+'">'
+        +'<input type="checkbox" '+(r.on?'checked':'')+' '+(first?'disabled':'')+' data-route-on="'+i+'" aria-label="'+r.label+'">'
+        +'<span class="rn">'+r.label+'</span>'
+        +(first?'<span class="hint">固定</span>'
+          :'<button class="mv" type="button" data-mv="'+i+'" data-dir="-1" '+(i<=1?'disabled':'')+' aria-label="上移">↑</button>'
+          +'<button class="mv" type="button" data-mv="'+i+'" data-dir="1" '+(i>=routes.length-1?'disabled':'')+' aria-label="下移">↓</button>')
+        +'</div>';
+    }).join('');
+  }
+
+  var toastTimer=null;
+  function toast(msg){
+    var t=$('#toast'); t.textContent=msg; t.hidden=false;
+    clearTimeout(toastTimer); toastTimer=setTimeout(function(){ t.hidden=true; },2000);
+  }
+
+  function applyPick(kind,ref){
+    if(docked(kind==='mecha'?mechaPool:unitPool,ref)) return;
+    if(replaceMode){
+      var s=findSlot(selUid); if(!s) return;
+      if(s.kind===kind&&s.ref===ref){ chooserOpen=false; pickType=null; renderAll(); return; }
+      s.kind=kind; s.ref=ref;
+      if(kind==='troop'){ var d=byId(unitPool,ref); s.target=d.combat; }
+      else { delete s.target; }
+      toast('已更换槽位内容 · 顺序不变');
+    }else{
+      if(slots.length>=MAX||docked(kind==='mecha'?mechaPool:unitPool,ref)) return;
+      var uid='s'+Date.now();
+      if(kind==='mecha') slots.push({uid:uid,kind:kind,ref:ref});
+      else{
+        var u=byId(unitPool,ref);
+        slots.push({uid:uid,kind:'troop',ref:ref,target:u.combat});
+      }
+      selUid=uid;
+      toast('已添加槽位 · 目标默认=当前可战');
+    }
+    chooserOpen=false; pickType=null; replaceMode=false;
+    renderAll();
+  }
+
+  function removeSlot(uid){
+    var idx=0;
+    for(var i=0;i<slots.length;i++) if(slots[i].uid===uid) idx=i;
+    slots=slots.filter(function(s){return s.uid!==uid;});
+    if(selUid===uid) selUid=slots.length?slots[Math.min(idx,slots.length-1)].uid:null;
+    renderAll();
+  }
+
+  function stepTarget(uid,delta){
+    var s=findSlot(uid); if(!s||s.kind!=='troop') return;
+    s.target=Math.max(0,Math.min(9990,s.target+delta));
+    renderAll();
+  }
+
+  function quickTarget(kind){
+    var s=findSlot(selUid); if(!s||s.kind!=='troop') return;
+    var d=byId(unitPool,s.ref); if(!d) return;
+    if(kind==='current') s.target=d.combat;
+    else if(kind==='plus10') s.target=Math.ceil(d.combat*1.1/10)*10;
+    else if(kind==='clear') s.target=0;
+    renderAll();
+  }
+
+  function moveRoute(idx,dir){
+    var j=idx+dir;
+    if(idx<1||j<1||j>=routes.length) return;
+    var tmp=routes[idx]; routes[idx]=routes[j]; routes[j]=tmp;
+    renderRoutes();
+  }
+
+  function renderAll(){ renderPreview(); renderSlots(); renderChooser(); renderRoutes(); }
+
+  root.addEventListener('click',function(e){
+    var t=e.target; if(!t||!t.closest) return;
+    if(t.closest('select')||t.closest('input')) return;
+    if(t.closest('#addBtn')){
+      chooserOpen=true; replaceMode=false; pickType=null; renderAll(); return;
+    }
+    if(t.closest('#chClose')){ chooserOpen=false; pickType=null; renderAll(); return; }
+    var rep=t.closest('[data-replace]');
+    if(rep){
+      selUid=rep.getAttribute('data-replace');
+      chooserOpen=true; replaceMode=true; pickType=null;
+      renderAll(); return;
+    }
+    var rm=t.closest('[data-remove]');
+    if(rm){ removeSlot(rm.getAttribute('data-remove')); return; }
+    var ty=t.closest('[data-type]');
+    if(ty){ pickType=ty.getAttribute('data-type'); renderAll(); return; }
+    var pick=t.closest('[data-pick]');
+    if(pick){
+      var parts=pick.getAttribute('data-pick').split(':');
+      applyPick(parts[0],parts[1]); return;
+    }
+    var step=t.closest('[data-step]');
+    if(step){ stepTarget(step.getAttribute('data-uid'),parseInt(step.getAttribute('data-step'),10)); return; }
+    var quick=t.closest('[data-quick]');
+    if(quick){ quickTarget(quick.getAttribute('data-quick')); return; }
+    var mv=t.closest('[data-mv]');
+    if(mv){ moveRoute(parseInt(mv.getAttribute('data-mv'),10),parseInt(mv.getAttribute('data-dir'),10)); return; }
+    var go=t.closest('[data-goto]');
+    if(go){ toast('打开机甲坞维修设置（示意）'); return; }
+    var pv=t.closest('[data-pv]');
+    if(pv){ selUid=pv.getAttribute('data-pv'); chooserOpen=false; renderAll(); return; }
+    var row=t.closest('[data-row]');
+    if(row){ selUid=row.getAttribute('data-row'); chooserOpen=false; replaceMode=false; renderAll(); return; }
+  });
+
+  root.addEventListener('input',function(e){
+    var t=e.target; if(!t||!t.matches||!t.matches('#pkQuery')) return;
+    renderChooser();
+    var box=$('#pkQuery');
+    if(box){ box.focus(); box.setSelectionRange(box.value.length,box.value.length); }
+  });
+
+  root.addEventListener('change',function(e){
+    var t=e.target; if(!t||!t.matches) return;
+    if(t.matches('[data-route-on]')){
+      var i=parseInt(t.getAttribute('data-route-on'),10);
+      if(routes[i]&&!routes[i].lock){ routes[i].on=t.checked; renderRoutes(); }
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</div>

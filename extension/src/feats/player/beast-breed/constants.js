@@ -33,3 +33,5 @@ export const PUSH_BEAST_CHANGE = 10130;
 export const PUSH_BREEDING_CHANGE = 10132;
 /** @type {number} ResponseId.ENIGMA_BEAST_OTHER_BREEDING_CHANGE：别人家培育变更推送（仅作唤醒） */
 export const PUSH_OTHER_BREEDING = 10133;
+/** @type {number} ResponseId.RED_POINT_CHANGE：红点变更推送（key=10 待处理申请红点 >0 仅作唤醒） */
+export const PUSH_RED_POINT_CHANGE = 19999;

@@ -21,15 +21,20 @@
  *   无集结行军 902 MARCH_WORLD_POINT —— 走 core/march.attack() 组 canonical body；marchType 5 单打（实录报文实证）、42 五连（实录报文实证）。
  *   创建集结 1201 —— 直发 req {marchType:8,x,y,time:60,armyList,armyListNew,heroList,trapList,formation:0,formationV2}（无 break/extraArmy，集结实录实证）。
  *        「5 人 / 10 人」不是请求字段：同一 1201 body、体力扣减不同（据玩家口径 5 人扣 10 体力、10 人扣 20 体力），故按「攻打方式」给每档记一个体力下限 seg.cost，派前若体力不足该档即跳过（不硬发）。
- *   难民营（道具开营，非 906 搜索）—— 用一张求救信开一个营地：815 ITEM_USE req {itemid:1700039,amount:1} → 服务器推 10802 PUSH_FIND_REFUGEECAMP {x,y}（落点唯一来源）→ 1201 集结（body 同战锤）。背包无求救信即自动忽略该行（用户口径），并受「攻打数量」的当日开营上限约束（当日打满即停、跨日归零）。难民营集结实录报文实证。
+ *   难民营（道具开营，非 906 搜索）—— 用一张求救信开一个营地：815 ITEM_USE req {itemid:1700039,amount:1} → 服务器推 10802 PUSH_FIND_REFUGEECAMP {x,y}（落点唯一来源）→ 1201 集结（body 同战锤）。难民营集结实录报文实证。
+ *     池 = 服务器真值的内存投影：10018 tile 增量（pointType=18 且 m.uid==本人，携带 expireTime=开营+1800s）+ 10802 落点 + 本城 901 窗补漏扫描；
+ *     生产/消费分离——先打池里已开营地（不受当日配额限制），池空且「明确本轮能打」（配额未满 + 池容量<预设置数 + 开信冷却 + 背包有信 + 手握预设）才开信。
+ *     这样兵被其它任务抢走时营地留在池里重试而不是白开；崩溃后启动扫描即可重建池（营地由服务器 30 分钟 TTL 兜底，无需本地持久化）。
  *   难民营行启用时装载「镜头抑制器」（core/game-api nav.camGuard）——游戏收到 10802 会自行把镜头甩到新营地（连开多营即「乱飞」）；
  *     本玩法经 net.onPreInbound 抢在原生处理器前登记落点坐标，按坐标命中吞掉那一次自动跳转（坐标不匹配的玩家手动跳转不受影响、无时间窗口）。
  *   体力 —— gameData.energy(1)→{point,pointMax}（push 10021 type:1,point,pointMax,reason）；补充 815 ITEM_USE req {itemid,amount}（小体力 600001+10 / 大体力 600002+50 / 纯情花 700003+30 / 浪漫心 700004+30）。
  *        体力不足且勾 autoRefill → 挑四种药剂里持有量最多者（item.pickMostHeld）发 815 amount:1，等 10021 刷新镜像后再判；仍不足且无货 → 空转退避。
  *
  * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland、战斗模式暂停（offInCombat，同 auto-farm）；
- *   触发源（run 点火 / 10019 回城唤醒 / 10021 体力变化 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫。
+ *   触发源（run 点火 / 10019 回城唤醒 / 10021 体力变化 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫；
+ *   10018 tile 增量只写难民营池快照、不唤醒（约 3 条/秒，唤醒会把兜底拍打成高频）。
  *   「攻打数量」= 该行当日总量上限：以本地当日已派计数（dailyState.counts）封顶，当日打满 count 个即停手、跨自然日自动归零；0=不限则不设日总量上限、参与轮转持续补派。派发节奏由全局行军名额（march.freeSlots）与逐条间隔裁决，不再按 itemId 统计在途并发（旧「维持 N 条在途」语义下，一回城即再派，难民营会持续吞求救信）。
+ *   难民营行的「攻打数量」只拦开新信、不拦打已开营地：存量营地是服务器上已付费的，清完才停，避免调小配额或跨日时信沉没。
  *   多行均分（雨露均沾）：每次 cyclePass 每个勾选行最多派 1 条，起始行按持久游标逐拍轮转，避免固定首行（如不限的黑暗陆军）单拍吃满共享行军队列、把其余勾选行饿死；空闲名额跨拍均摊。
  *
  * 配置链路（防「激活不打野」）：registry 把 {enabled, ...toModuleCfg(c)} 推给 reactor.setConfig → configure。故 toModuleCfg 产出的就是归一化运行时配置，
@@ -40,7 +45,7 @@ import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { gameData, gameConf, l10n, nav } from '../../../core/game-api.js';
+import { gameData, gameConf, l10n, nav, worldMap } from '../../../core/game-api.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
@@ -53,6 +58,7 @@ import {
   CMD_ITEM_USE,
   CMD_SEARCH_HAMMER_MAXLEVEL,
   PUSH_ENERGY,
+  PUSH_TILEINFO,
   PUSH_FIND_REFUGEECAMP,
 } from './constants.js';
 
@@ -61,6 +67,10 @@ const log = createLog('AUTO-HUNT');
 
 /** @type {number} ActivityItem.refugeeLetter：求救信道具 id（815 用一张开一个难民营，真机报文实证） */
 const REFUGEE_LETTER = 1700039;
+/** @type {number} 世界图难民营 pointType（tile 实测 18；m.uid=开营者、m.itemId=12、m.expireTime=开营+1800s） */
+const CAMP_POINT_TYPE = 18;
+/** @type {number} 难民营存活时长（秒）：10802 落地后 tile.expireTime 固定为开营时刻 +1800（实录逐次核对） */
+const CAMP_TTL_SEC = 1800;
 
 /** @type {string} 当日已打计数持久态的数据 blob 逻辑名（与配置分离：频繁写入走 storage.data，面板导出/导入只涉配置） */
 const DAILY_STATE_NAME = 'autoHunt.daily';
@@ -356,6 +366,16 @@ const cfg = {
   rateLimitBackoffMaxMs: 1000 * 60,
   /** 用一张求救信(815)后等 10802 落点推送的超时（毫秒）：超时未收到即本轮放弃该营地 */
   refugeeWaitMs: 1000 * 6,
+  /** 难民营池补漏扫描间隔（毫秒）：10018 增量为主，本城 901 窗只做兜底（缓存空或超此间隔才扫） */
+  campScanMs: 1000 * 60,
+  /** 难民营 901 扫描窗（格，宽高同值）：实测营地落点距本城 ≤5 格，±20 足够宽松 */
+  campScanWin: 40,
+  /** 发求救信后的开信冷却（毫秒）：落点丢失/扫描失败时防盲开连发（一封信对应一座 30 分钟营地） */
+  campLetterCooldownMs: 1000 * 60,
+  /** 打掉一座营地后的本地冷却（毫秒）：tile 销毁推送到达前防重复集结；须大于集结等待 60s */
+  campAttackCooldownMs: 1000 * 120,
+  /** 集结被拒后的重点冷却（毫秒）：让 10018/901 先复位缓存，避免同一失效点连拒 */
+  campRetryCooldownMs: 1000 * 15,
 };
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
@@ -399,6 +419,21 @@ var refugeeWaiters = [];
  * @type {boolean}
  */
 var refugeeNoLetterNoted = false;
+/**
+ * 自家难民营池（服务器真值的内存投影，key="x,y"，run 时清空）：
+ * {key,x,y,id,expire(秒),attackedAt(毫秒),retryAt(毫秒)}。来源 = 10018 tile 增量 + 10802 落点 + 本城 901 补漏扫描；
+ * 营地被摧毁/过期后由 tile 推送或扫描剔除。不落盘——崩溃后靠启动扫描重建，营地由服务器 30 分钟兜底。
+ * @type {Map<string,{key:string,x:number,y:number,id:string,expire:number,attackedAt:number,retryAt:number}>}
+ */
+var ownCamps = new Map();
+/** @type {boolean} 901 补漏扫描是否在途（异步防并发） */
+var campScanInFlight = false;
+/** @type {number} 上次 901 补漏扫描的墙钟时刻（毫秒） */
+var lastCampScanAt = 0;
+/** @type {number} 上次发求救信(815)的墙钟时刻（毫秒）：开信冷却基准，防落点丢失后盲开连发 */
+var lastLetterAt = 0;
+/** @type {boolean} 最近一次补漏扫描是否成功：扫描失败时不得把「缓存空」当成「没有营地」而开信 */
+var lastCampScanOk = false;
 
 /**
  * 当日已打计数持久态：{ date:'YYYY-MM-DD', counts:{ <key>:number } }。
@@ -505,14 +540,36 @@ function normalizeHunt(raw) {
  * @returns {object|null} MarchData 或 null（全池无可用预设）
  */
 function buildPlanFromPool(presets, usedThisCycle) {
+  var picked = pickPlan(presets, usedThisCycle);
+  return picked ? picked.plan : null;
+}
+
+/**
+ * 按预设号组 MarchData（纯本地读 + adjust 排除在途）；兵全在外/英雄未释放回 null。
+ * @param {number} preset 战斗预设号（1~8）
+ * @returns {object|null} MarchData
+ */
+function buildPlan(preset) {
+  var plan = new Battle().plan().preset(preset).adjust().build();
+  if (!plan.armyListNew.length) return null; // 该部队兵已全在外
+  if (plan.presetHasHeroes && !plan.heroList.length) return null; // 英雄未释放
+  return plan;
+}
+
+/**
+ * 与 buildPlanFromPool 同口径，但回吐命中的预设号：难民营「先手写信、落点后再复验同一路」需要知道用的是哪一路。
+ * @param {number[]} presets 预设池（1~8）
+ * @param {Set<number>} [usedThisCycle] 本轮已占用预设集合（命中即登记）
+ * @returns {{preset:number, plan:object}|null}
+ */
+function pickPlan(presets, usedThisCycle) {
   for (var i = 0; i < presets.length; i++) {
     var preset = presets[i];
     if (usedThisCycle && usedThisCycle.has(preset)) continue; // 本轮已派，同拍不再复用同一套英雄
-    var plan = new Battle().plan().preset(preset).adjust().build();
-    if (!plan.armyListNew.length) continue; // 该部队兵已全在外
-    if (plan.presetHasHeroes && !plan.heroList.length) continue; // 英雄未释放
+    var plan = buildPlan(preset);
+    if (!plan) continue;
     if (usedThisCycle) usedThisCycle.add(preset); // 登记占用：无论随后派成/派败，本轮该预设不再复用
-    return plan;
+    return { preset: preset, plan: plan };
   }
   return null;
 }
@@ -707,8 +764,175 @@ async function searchPoint(seg, taken) {
   return { x: pt.x | 0, y: pt.y | 0 };
 }
 
+// ── 难民营池（服务器真值的内存投影） ────────────────────────────────
 /**
- * 10802 PUSH_FIND_REFUGEECAMP 落点推送：把 {x,y} 交给最早的一个等待者（无等待者则忽略，可能是玩家手动开信）。
+ * @param {number} x 世界 x
+ * @param {number} y 世界 y
+ * @returns {string} 池键
+ */
+function campKey(x, y) {
+  return (x | 0) + ',' + (y | 0);
+}
+
+/** @returns {string} 本人 uid 字符串（取不到为空串） */
+function selfUid() {
+  return gameData.myUidStr();
+}
+
+/**
+ * 写入/刷新一条自家营地（10018 tile / 901 扫描 / 10802 落点共用）。
+ * 同坐标的新一代营地 expireTime 比旧实例晚约一个 TTL（1800s），据此重置 attackedAt/retryAt；
+ *   不能用 id 判代际（同点营地的瓦片 id 会复用），也不能用小阈值（10802 兜底 expire 与服务器时钟有秒级偏差）。
+ * @param {number} x 世界 x
+ * @param {number} y 世界 y
+ * @param {*} id 瓦片 id（10802 落点没有，传 null）
+ * @param {number} expireSec 服务器 expireTime（秒；0=未知，按 CAMP_TTL_SEC 兜底）
+ * @param {number} nowSec 当前秒
+ */
+function putOwnCamp(x, y, id, expireSec, nowSec) {
+  var k = campKey(x, y);
+  var prev = ownCamps.get(k);
+  var exp = Number(expireSec) || 0;
+  if (exp > 1e11) exp = Math.floor(exp / 1000); // 兼容毫秒口径
+  if (!(exp > 0)) exp = nowSec + CAMP_TTL_SEC;
+  var reset = !prev || exp > (prev.expire | 0) + 60; // 明显更晚的过期时刻 = 同点新营地实例
+  ownCamps.set(k, {
+    key: k,
+    x: x | 0,
+    y: y | 0,
+    id: id != null && id !== '' ? String(id) : prev ? prev.id : '',
+    expire: exp,
+    attackedAt: reset ? 0 : prev.attackedAt,
+    retryAt: reset ? 0 : prev.retryAt,
+  });
+}
+
+/**
+ * 清掉已过期（服务器 expireTime 已到）的营地：池只保留可打实例。
+ * @param {number} nowMs 墙钟毫秒
+ */
+function pruneOwnCamps(nowMs) {
+  var nowSec = Math.floor(nowMs / 1000);
+  ownCamps.forEach(function (c, k) {
+    if (c.expire > 0 && c.expire <= nowSec) ownCamps.delete(k);
+  });
+}
+
+/**
+ * 取一座可打营地：最先过期者优先；跳过本拍已占点（taken）、刚打完（营地冷却）、刚被拒（重点冷却）。
+ * @param {Set<string>} taken 本拍已派点键
+ * @param {number} nowMs 墙钟毫秒
+ * @returns {object|null}
+ */
+function pickOwnCamp(taken, nowMs) {
+  pruneOwnCamps(nowMs);
+  var best = null;
+  ownCamps.forEach(function (c) {
+    if (taken.has(c.key)) return;
+    if (c.attackedAt && nowMs - c.attackedAt < cfg.campAttackCooldownMs) return;
+    if (c.retryAt && nowMs < c.retryAt) return;
+    if (!best || c.expire < best.expire) best = c;
+  });
+  return best;
+}
+
+/**
+ * 1201 被拒（非限流）后给该营地一个重点冷却，让 10018/901 先把缓存复位，避免同一失效点连拒。
+ * @param {{x:number,y:number}} cand 目标营地
+ * @param {number} nowMs 墙钟毫秒
+ */
+function markCampRetry(cand, nowMs) {
+  var c = ownCamps.get(campKey(cand.x, cand.y));
+  if (c) c.retryAt = nowMs + cfg.campRetryCooldownMs;
+}
+
+/**
+ * 10018 瓦片增量：维护自家难民营池（创建/刷新/销毁）。
+ * 口径：pointType=18 且 m.uid==本人 → 入池；同点瓦片换成非我方营地/非营地 → 移除。
+ * 10018 是视口增量、约 3 条/秒，只写快照不 kick（唤醒交给 10019/10021 与周期兜底）。
+ * @param {object} ev bus 事件（ev.data = {pointInfos:[{x,y,pointType,m}]}，平铺）
+ */
+function onTilePush(ev) {
+  if (!aliveFn()) return;
+  var d = ev && ev.data;
+  if (!d || typeof d !== 'object') return;
+  var list = Array.isArray(d.pointInfos) ? d.pointInfos : null;
+  if (!list) return;
+  var me = selfUid();
+  if (!me) return;
+  var nowSec = Math.floor(Date.now() / 1000);
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (!p || p.x == null || p.y == null) continue;
+    var k = campKey(p.x, p.y);
+    var m = p.m && typeof p.m === 'object' ? p.m : null;
+    if ((Number(p.pointType) | 0) === CAMP_POINT_TYPE) {
+      if (m && String(m.uid) === me) putOwnCamp(p.x, p.y, p.id, m.expireTime, nowSec);
+      else if (m) ownCamps.delete(k); // 同点已是别人的营地
+      // m 缺失：信息不足，保留缓存交给 901 补漏
+    } else if (ownCamps.has(k)) {
+      ownCamps.delete(k); // 该格已不是营地（被摧毁/过期/换成其它点）
+    }
+  }
+}
+
+/**
+ * 池补漏：10018 增量为主；距上次扫描超 campScanMs 时，以本城为中心拉一刀 901。
+ * 扫描失败绝不推断「没有营地」（不清缓存），并回报 false 让生产闸门停手（开信冷却只做二次兜底）。
+ * @returns {Promise<boolean>} 当前缓存是否可信（最近一次扫描成功；节流/在途时沿用上次结论）
+ */
+async function ensureOwnCamps() {
+  var now = Date.now();
+  pruneOwnCamps(now);
+  if (campScanInFlight) return lastCampScanOk;
+  if (now - lastCampScanAt < cfg.campScanMs) return lastCampScanOk; // 全局节流：空池也不逐拍连扫，10018 增量负责实时性
+  if (!net || net.isSending(map.CMD_GET_WORLD_INFO)) return lastCampScanOk; // 901 同通道在途
+  var pos = gameData.myWorldPos();
+  if (!pos || !(worldMap.serverId() | 0) || !selfUid()) {
+    lastCampScanOk = false; // 本城/服号/uid 读不到：无法核对池，生产闸门停手
+    return false;
+  }
+  var me = selfUid();
+  campScanInFlight = true;
+  lastCampScanAt = now;
+  lastCampScanOk = false;
+  var r = await map.fetchWindow(net, pos.x, pos.y, {
+    k: worldMap.serverId() | 0,
+    width: cfg.campScanWin,
+    height: cfg.campScanWin,
+    viewLevel: 1,
+    marchInfo: false,
+  });
+  campScanInFlight = false;
+  if (!aliveFn()) return false;
+  if (!r.ok) {
+    log.debug('refugee camp scan not ok. code=%s', r.code);
+    return false;
+  }
+  var nowSec = Math.floor(now / 1000);
+  var half = cfg.campScanWin / 2;
+  var seen = {};
+  for (var i = 0; i < r.points.length; i++) {
+    var p = r.points[i];
+    if (!p || (Number(p.pointType) | 0) !== CAMP_POINT_TYPE) continue;
+    var m = p.m && typeof p.m === 'object' ? p.m : null;
+    if (!m || String(m.uid) !== me) continue;
+    seen[campKey(p.x, p.y)] = true;
+    putOwnCamp(p.x, p.y, p.id, m.expireTime, nowSec);
+  }
+  // 窗内未见 = 服务器侧已消失（被摧毁/过期）；窗外/贴边条目保留（窗口边界口径不承诺，宁可留着等 10018）
+  ownCamps.forEach(function (c, key) {
+    var dx = Math.abs(c.x - pos.x);
+    var dy = Math.abs(c.y - pos.y);
+    if (dx <= half - 1 && dy <= half - 1 && !seen[key]) ownCamps.delete(key);
+  });
+  lastCampScanOk = true; // 本城窗内已与服务器对齐：缓存空即可信
+  log.debug('refugee camp scan done. own=%d', ownCamps.size);
+  return true;
+}
+
+/**
+ * 10802 PUSH_FIND_REFUGEECAMP 落点推送：入池（我方用信开营，含玩家手动开信）+ 交给最早的一个等待者。
  * ctx.on.push 递来的是 Event 包装（业务坐标在 ev.data，net 层已把 e.d 串解析成 {x,y}）；
  * 直接对 Event 走 parseData 只会拿到包装体、读不到 x/y（历史 bug：营地永不落点）。
  * @param {object} ev 推送事件（Event，含 .data）
@@ -716,6 +940,7 @@ async function searchPoint(seg, taken) {
 function onRefugeeCampPush(ev) {
   var d = parseData((ev && ev.data) || ev) || {};
   var pos = d.x != null && d.y != null ? { x: d.x | 0, y: d.y | 0 } : null;
+  if (pos && aliveFn()) putOwnCamp(pos.x, pos.y, null, 0, Math.floor(Date.now() / 1000));
   var w = refugeeWaiters.shift();
   if (w) w(pos);
 }
@@ -763,15 +988,16 @@ function syncCamGuard() {
 
 /**
  * 开一个难民营并等其落点（道具开营，非 906）：发 815 {itemid:1700039,amount:1} → 等 10802 回推 {x,y}（cfg.refugeeWaitMs 超时）。
- * 背包无求救信 / 815 在途 / 超时未回推 / 落点已拉黑或本轮已占 → 回 null（永不 reject）。
+ * 背包无求救信 / 815 在途 / 超时未回推 → 回 null（永不 reject）。落点由 onRefugeeCampPush 入池，
+ * 黑名单/taken 裁决留在消费端（营地坐标不复用，拉黑无意义）。
  * @param {object} seg 归一化清单行（seg.openItem 为求救信 id）
- * @param {Set<string>} taken 本轮已派点键
  * @returns {Promise<{x:number,y:number}|null>}
  */
-async function openRefugeeCamp(seg, taken) {
+async function openRefugeeCamp(seg) {
   var letter = seg.openItem | 0;
   if (!letter || item.amount(letter) <= 0) return null; // 背包无求救信
   if (net.isSending(CMD_ITEM_USE)) return null; // 815 在途（可能与补药撞车）→ 本轮跳过
+  lastLetterAt = Date.now(); // 开信冷却基准：防止落点丢失/扫描失败后盲开连发
   log.info(
     'refugee camp: using one distress letter (id=%d), send 815 to open camp, waiting for 10802 landing (timeout %dms).',
     letter,
@@ -809,9 +1035,107 @@ async function openRefugeeCamp(seg, taken) {
     return null;
   }
   log.info('refugee camp: 10802 landing at x=%d y=%d.', pos.x, pos.y);
-  var key = pos.x + ',' + pos.y;
-  if (blacklist.has(key) || taken.has(key)) return null;
   return pos;
+}
+
+/**
+ * 难民营行一次派发：先消费（打已开营地，不受当日配额限制），池空才生产（开信）。
+ * 生产门槛 = 配额未满 + 池容量 < 预设置数 + 开信冷却已过 + 背包有信 + 手握可用预设（明确本轮能打才开）。
+ * 落点后复验同一预设的兵（815 等待窗口内可能被其它任务抢走）；复验失败营地留在池里下一拍重试，信不白丢。
+ * @param {object} seg 归一化清单行
+ * @param {Set<number>} presetsUsed 本轮已占用预设
+ * @param {Set<string>} taken 本轮已派点键
+ * @param {boolean} quotaOpen 当日配额是否未满（只拦生产，不拦消费）
+ * @returns {Promise<{state:string, cand?:object}>} state:
+ *   attacked / rejected / rate-limited / no-plan / capacity / cooldown / quota / no-letter / no-landing /
+ *   scan-untrusted / busy / aborted
+ */
+async function refugeeCampStep(seg, presetsUsed, taken, quotaOpen) {
+  var reconciled = await ensureOwnCamps();
+  if (!aliveFn()) return { state: 'aborted' };
+  var now = Date.now();
+
+  // 1) 消费：打已开营地（配额满也继续——营地是服务器上已付费的存量）
+  var camp = pickOwnCamp(taken, now);
+  if (camp) {
+    if (net.isSending(CMD_CREATE_RALLY)) return { state: 'busy' }; // 1201 同通道在途
+    var plan = buildPlanFromPool(MCFG.presets, presetsUsed);
+    if (!plan) return { state: 'no-plan' }; // 兵在外：营地不丢，等回城/唤醒重试
+    var ret = await createRally(camp, plan);
+    if (!aliveFn()) return { state: 'aborted' };
+    if (ret.ok) {
+      camp.attackedAt = Date.now();
+      bumpDailyCount(seg.key);
+      taken.add(camp.key);
+      log.info('refugee camp rally ok (consume). x=%d y=%d id=%s', camp.x, camp.y, camp.id || '-');
+      return { state: 'attacked', cand: camp };
+    }
+    var errKey = rejectErrKey(ret.data);
+    if (errKey === ERR_RATE_LIMIT) {
+      log.info('refugee camp rally rate-limited. x=%d y=%d', camp.x, camp.y);
+      return { state: 'rate-limited', cand: camp };
+    }
+    markCampRetry(camp, Date.now());
+    log.info(
+      'refugee camp rally rejected. x=%d y=%d code=%s why=%s (kept in pool)',
+      camp.x,
+      camp.y,
+      ret.code,
+      errKey || '-',
+    );
+    return { state: 'rejected', cand: camp };
+  }
+
+  // 2) 生产：池空才开信（明确本轮能打才开，避免开出无主营地）
+  if (!reconciled) return { state: 'scan-untrusted' }; // 池没核对过（扫描失败/本城读不到）：不得把缓存空当无营地
+  if (!quotaOpen) return { state: 'quota' };
+  if (ownCamps.size >= MCFG.presets.length) return { state: 'capacity' };
+  if (lastLetterAt && now - lastLetterAt < cfg.campLetterCooldownMs) return { state: 'cooldown' };
+  var letter = seg.openItem | 0;
+  if (letter <= 0 || item.amount(letter) <= 0) {
+    if (!refugeeNoLetterNoted) {
+      refugeeNoLetterNoted = true;
+      log.info(
+        'refugee camp selected, but inventory reads distress letter (id=%d) amount=%d, treated as no-letter and this row is skipped. If letters really exist, it is usually that the tool bag was not synced into UserData._items after login (getItemAmount only reads _items) — using one letter to trigger 10401 PUSH_TOOL will restore reading.',
+        letter,
+        item.amount(letter),
+      );
+    }
+    return { state: 'no-letter' };
+  }
+  if (net.isSending(CMD_CREATE_RALLY)) return { state: 'busy' };
+  var picked = pickPlan(MCFG.presets, presetsUsed);
+  if (!picked) return { state: 'no-plan' }; // 手握不了兵就不写信
+  var cand = await openRefugeeCamp(seg);
+  if (!aliveFn()) return { state: 'aborted' };
+  if (!cand) return { state: 'no-landing' }; // 信可能已扣：开信冷却兜底 + 扫描/推送把营地捞回池
+  // 815 等待窗口内兵可能被其它任务抢走：复验同一预设，失败再顺延其它预设
+  var plan2 = buildPlan(picked.preset) || buildPlanFromPool(MCFG.presets, presetsUsed);
+  if (!plan2) return { state: 'no-plan', cand: cand }; // 营地已在池里，下一拍消费
+  var ret2 = await createRally(cand, plan2);
+  if (!aliveFn()) return { state: 'aborted' };
+  if (ret2.ok) {
+    var c2 = ownCamps.get(campKey(cand.x, cand.y));
+    if (c2) c2.attackedAt = Date.now();
+    bumpDailyCount(seg.key);
+    taken.add(campKey(cand.x, cand.y));
+    log.info('refugee camp open+rally ok. x=%d y=%d', cand.x, cand.y);
+    return { state: 'attacked', cand: cand };
+  }
+  var err2 = rejectErrKey(ret2.data);
+  if (err2 === ERR_RATE_LIMIT) {
+    log.info('refugee camp open+rally rate-limited. x=%d y=%d', cand.x, cand.y);
+    return { state: 'rate-limited', cand: cand };
+  }
+  markCampRetry(cand, Date.now());
+  log.info(
+    'refugee camp landed but rally rejected. x=%d y=%d code=%s why=%s (kept in pool for retry)',
+    cand.x,
+    cand.y,
+    ret2.code,
+    err2 || '-',
+  );
+  return { state: 'rejected', cand: cand };
 }
 
 /**
@@ -955,28 +1279,64 @@ async function cyclePass() {
     var si = (rrCursor + step) % n;
     var seg = segs[si];
     // 「攻打数量」= 该行当日总量上限：当日已派满 count 个即停手（跨自然日 rollDateIfNeeded 归零）；未读到当日计数前保守不派封顶行，防启动瞬间误发；count=0(不限) 不受此限
-    if (seg.count > 0 && (!dailyStateLoaded || dailyDone(seg.key) >= seg.count)) continue;
+    // 难民营行例外：配额只拦开信、不拦消费——场上已开的营地继续打，避免信沉没（存量营地 = 已付费）
+    var quotaOpen = true;
+    if (seg.count > 0) {
+      if (!dailyStateLoaded) continue;
+      quotaOpen = dailyDone(seg.key) < seg.count;
+      if (!quotaOpen && !seg.openItem) continue;
+    }
     if (stamina < seg.cost) continue; // 体力不够该档（如 10 人集结扣 20），跳过该行不硬发
-    // 道具开营类（难民营）：背包无求救信即自动忽略该行（用户口径），不占本轮名额
-    if (seg.openItem && item.amount(seg.openItem) <= 0) {
-      if (!refugeeNoLetterNoted) {
-        refugeeNoLetterNoted = true;
-        log.info(
-          'refugee camp selected, but inventory reads distress letter (id=%d) amount=%d, treated as no-letter and this row is skipped. If letters really exist, it is usually that the tool bag was not synced into UserData._items after login (getItemAmount only reads _items) — using one letter to trigger 10401 PUSH_TOOL will restore reading.',
-          seg.openItem,
-          item.amount(seg.openItem),
-        );
+
+    // 道具开营类（难民营）：服务器真值驱动——先消费池里已开营地，池空且明确能打才开信
+    if (seg.openItem) {
+      var cr = await refugeeCampStep(seg, presetsUsed, taken, quotaOpen);
+      if (!aliveFn()) return;
+      if (cr.state === 'aborted') return;
+      if (cr.state === 'busy') {
+        backlogActive = true;
+        break; // 1201 同通道在途：本轮到此为止，交下拍/唤醒续派
       }
+      if (cr.state === 'rate-limited') {
+        rateLimitStreak++;
+        log.info(
+          'hunt march rate-limited, stop burst and back off. seg=%s streak=%d',
+          seg.label,
+          rateLimitStreak,
+        );
+        break; // 撞全局限流：中止本轮剩余行，交退避定时统一重试
+      }
+      if (cr.state === 'no-plan') {
+        log.debug('no free hunt preset this cycle. seg=%s', seg.label);
+        backlogActive = true;
+        break; // 全池无可用预设（兵在外/本轮已占）：营地留在池里，等回城唤醒
+      }
+      if (cr.state === 'scan-untrusted') {
+        backlogActive = true; // 池未核对（扫描失败/本城读不到）：保持 active，下一拍重扫，不开信
+        continue;
+      }
+      if (cr.state === 'attacked' || cr.state === 'rejected') {
+        attempted++;
+        if (cr.state === 'attacked') {
+          rateLimitStreak = 0;
+          free--;
+          stamina = Math.max(0, stamina - seg.cost);
+          succeeded++;
+        }
+        if (free > 0) await sleep(cfg.marchInterval, ctxRef && ctxRef.signal);
+      }
+      // capacity / cooldown / quota / no-letter / no-landing：本行本轮无动作，继续均摊其它行
       continue;
     }
+
     var sendCmd = seg.rally ? CMD_CREATE_RALLY : CMD_MARCH_WORLD_POINT;
     if (net.isSending(sendCmd)) {
       backlogActive = true;
       break; // 同类写请求在途：本轮到此为止，交下拍/唤醒续派
     }
-    var cand = seg.openItem ? await openRefugeeCamp(seg, taken) : await searchPoint(seg, taken);
+    var cand = await searchPoint(seg, taken);
     if (!aliveFn()) return;
-    if (!cand) continue; // 该行暂无合格候选（906 无点 / 开营未回推）→ 跳过该行，不影响其它行本轮的均摊
+    if (!cand) continue; // 该行暂无合格候选（906 无点/全被拉黑）→ 跳过该行，不影响其它行本轮的均摊
     var plan = buildPlanFromPool(MCFG.presets, presetsUsed);
     if (!plan) {
       log.debug(
@@ -1029,11 +1389,14 @@ async function cyclePass() {
   // 当日仍有额度未打满的封顶行 → active 档尽快续派；不限行（count=0）只要有空闲名额也留 active；全部封顶行已打满且无不限行 → idle（勿空转）
   var remaining = 0;
   var hasUnlimited = false;
+  var campPending = false;
+  pruneOwnCamps(Date.now());
   for (var ri = 0; ri < segs.length; ri++) {
     if (segs[ri].count > 0) remaining += Math.max(0, segs[ri].count - dailyDone(segs[ri].key));
     else hasUnlimited = true;
+    if (segs[ri].openItem && ownCamps.size > 0) campPending = true; // 池里还有自家营地：active 档尽快打完
   }
-  backlogActive = remaining > 0 || (hasUnlimited && free > 0);
+  backlogActive = remaining > 0 || (hasUnlimited && free > 0) || campPending;
   if (attempted)
     log.debug(
       'cycle dispatched. attempted=%d succeeded=%d remaining=%d',
@@ -1156,8 +1519,14 @@ function run(ctx) {
   rangeBroken = new Set();
   refugeeWaiters = [];
   refugeeNoLetterNoted = false;
+  ownCamps = new Map();
+  campScanInFlight = false;
+  lastCampScanAt = 0;
+  lastCampScanOk = false;
+  lastLetterAt = 0;
   ensureDailyLoaded(); // 读回当日已打计数（面板「已打」列与本地计数闸门依赖）
   ctx.on.push(PUSH_ENERGY, onEnergyPush);
+  ctx.on.push(PUSH_TILEINFO, onTilePush); // 自家难民营 tile 增量（创建/销毁的真值来源，不 kick）
   ctx.on.push(PUSH_FIND_REFUGEECAMP, onRefugeeCampPush);
   if (offHomeReturn) offHomeReturn(); // 先退再挂，防 resume 重激活重复注册
   offHomeReturn = march.onHomeReturn(onHuntMarchHome);
@@ -1253,7 +1622,7 @@ function buildFields() {
     },
     {
       key: 'presets',
-      label: '打野预设池',
+      label: '打野战斗预设池',
       type: 'presetpool',
       max: 8,
     },

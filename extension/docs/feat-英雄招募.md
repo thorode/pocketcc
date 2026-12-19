@@ -1,7 +1,7 @@
 # 英雄招募（heroRecruit）每日免费领取
 
 日常 feat，实现体：[`src/feats/player/hero-recruit/index.js`](../src/feats/player/hero-recruit/index.js) + [`constants.js`](../src/feats/player/hero-recruit/constants.js)。
-协议与判据的实录出处：英雄招募真人实录 [`dashcam/store/rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson`](../../dashcam/store/rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson)（1×861 现读 + 3×862 免费单抽，全部成功）。
+协议与判据的实录出处：英雄招募真人实录 `dashcam/store/rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson`（录制文件不入库，仅存于本机 dashcam/store）（1×861 现读 + 3×862 免费单抽，全部成功）。
 判据逆向出处：游戏 bundle `HeroController.doRecruit(e,t,o)`（`.tools/game-subpack2.js`，免费可用位 `r` 的分支）。
 
 ## 1. 玩法口径（用户定稿）
@@ -36,7 +36,7 @@
 ## 4. feat 实现要点
 
 - **控制模式**：A 族 [`createCycle`](../src/core/cycle.js) 电平调和；全部触发（kick/唤醒/续领）汇入 `cycleRun`，无独立常驻定时器。
-- **直发即「不弹窗」**：`net.send(862, body)` 不传 `nativeTarget`/`nativeCallback`，游戏 per-request 回调链不触发 → 不打开招募/奖励面板，无需 `ui.close`（区别于 [`daily-supply`](../player/daily-supply/api.js) 的原生捕获：那条要重放游戏回调才能正确回写商城红点，本池的奖励以 861/推送为准，无需重放）。
+- **直发即「不弹窗」**：`net.send(862, body)` 不传 `nativeTarget`/`nativeCallback`，游戏 per-request 回调链不触发 → 不打开招募/奖励面板，无需 `ui.close`（区别于 [`daily-supply`](../src/feats/player/daily-supply/api.js) 的原生捕获：那条要重放游戏回调才能正确回写商城红点，本池的奖励以 861/推送为准，无需重放）。
 - **每拍先读后领 + 按池冷却唤醒**：`cycleRun` 开头发一次 861 现读权威免费态（服务端为准，手动领取/冷却回写自然反映），据此 `planPools` 列出本轮该领的池；本轮领到 → `CLAIM_GAP_MS`(5s) 再现读排空，无可领 → `idleDelay` 取「各池冷却到点 `nextReadyMs`」与「本地日界」较早者——`nextReadyMs` 遍历「已开 + 今日仍有额度 + 当前不可领」的池，按其 `*FreeEndTime` 未来 epoch 取最早唤醒点（普通 5 分钟到点即领、高级/技能到点领），封顶 `WAIT_CAP`；读不到任何未来冷却点但仍有额度（缺读/漂移）退 `IDLE`(15min) 巡检；全部领空睡到日界。各池连续被拒只做日志降噪（`REJECT_LOG_ESCALATE`），排程交给冷却 epoch 不靠全局退避。
 - **领取后即时刷新状态**：每轮现读 861 后即 `pokePanel()`（含各池冷却态，避免「无领可排」的轮次里面板停在领前旧快照）；本轮领到东西再即时现读一次 861 刷新，使状态行当场从「剩 N·可领」翻成「剩 N-1·冷却 M 分」，不等下一拍。
 - **配置契约**：`toModuleCfg = normalize`（产出 `{normal,advanced,skill}`，三池默认开，仅显式 `false` 才关，`enabled` 由 registry 追加不读）；`configure` 整体接收归一化产物、运行中 `cycle.kick()` 即时重判范围。

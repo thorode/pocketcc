@@ -5,7 +5,25 @@
  * 本文件属 ACL 防腐层，不得 import 领域/网络模块（dep-cruiser acl 红线覆盖 core/acl/）。
  */
 import { game } from '../game.js';
-import { SYM, probe, LOCAL, TABLE, tableNameEnum } from '../acl-engine.js';
+import { SYM, probe, ns, LOCAL, TABLE, tableNameEnum } from '../acl-engine.js';
+
+/**
+ * LocalUtils 静态工具类（导出信封三形态兜底：命名空间直挂 / .default 类 / 原始模块）。
+ * 仅用于资源图标与资源名（getResourceIcon/getResourceName），缺失时调用方回退静态口径。
+ * @returns {object|null}
+ */
+function localUtils() {
+  return probe(SYM.modules.localUtils + '.getResourceIcon', () => {
+    var m = game.get(SYM.modules.localUtils);
+    if (!m) return null;
+    var cands = [m, ns(m), m.default];
+    for (var i = 0; i < cands.length; i++) {
+      var c = cands[i];
+      if (c && typeof c.getResourceIcon === 'function') return c;
+    }
+    return null;
+  });
+}
 
 export const l10n = {
   /**
@@ -117,6 +135,50 @@ export const l10n = {
     } catch (e) {
       return null;
     }
+  },
+  /**
+   * 资源类型 → 游戏资源图标 bundle 路径（LocalUtils.getResourceIcon 同源；
+   * 如 Coin=image/Res/img_res_jinbi、Gold(钻石)=image/Res/img_res_xunzhang）。
+   * 符号缺失/未收录时返回空串，调用方退回纯文字。
+   * @param {number} type ResourceType 数值
+   * @returns {string}
+   */
+  resourceIcon(type) {
+    if (!game.ready()) return '';
+    var U = localUtils();
+    if (!U) return '';
+    try {
+      return String(U.getResourceIcon(Number(type)) || '');
+    } catch (e) {
+      return '';
+    }
+  },
+  /**
+   * 资源类型 → 游戏本地化资源名（getResourceName；未收录返回空串，调用方自备中文兜底）。
+   * @param {number} type ResourceType 数值
+   * @returns {string}
+   */
+  resourceName(type) {
+    if (!game.ready()) return '';
+    var U = localUtils();
+    if (!U) return '';
+    try {
+      return String(U.getResourceName(Number(type)) || '');
+    } catch (e) {
+      return '';
+    }
+  },
+  /**
+   * 道具 id → ITEM 行的图标 bundle 路径（游戏内道具图标统一取 item 表 icon；缺失返回空串）。
+   * LoadManager.loadSpriteFrame 自带 UI/ea_common 等旧前缀换算，路径可原样交给 heroIcon.load。
+   * @param {number|string} id 道具 id
+   * @returns {string}
+   */
+  itemIcon(id) {
+    if (!game.ready()) return '';
+    var row = l10n.tableRow('item', id);
+    var p = row && row.icon;
+    return typeof p === 'string' ? p : '';
   },
   /**
    * 频道号 → 游戏频道显示名（chatCommon.getChatToggleConfig 文案键 + 翻译，与游戏侧栏同源）。

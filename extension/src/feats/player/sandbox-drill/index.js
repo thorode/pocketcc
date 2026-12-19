@@ -22,6 +22,7 @@ import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 import { sandboxArena } from './api.js';
 import {
   CMD_SANDBOX_INFO,
@@ -161,7 +162,8 @@ function setRemain(resetTs, value) {
 
 /** @returns {Promise<void>} 回读当日剩余次数（不恢复日戳：刷新后重新查 1661 拿真实余额） */
 function loadStamp() {
-  return storage.data.get(REMAIN_KEY)
+  return storage.data
+    .get(REMAIN_KEY)
     .then(function (val) {
       var now = gameData.serverTime();
       if (!(now > 0)) return;
@@ -423,11 +425,9 @@ reactor.register({
     {
       key: 'presetIndex',
       type: 'select',
-      label: '自定义编队',
-      options: [1, 2, 3, 4, 5, 6, 7, 8].map(function (i) {
-        return { value: i, label: '战斗预设 ' + i };
-      }),
-      hint: '挑战使用该预设编队（兵数由游戏实时校准）',
+      label: '战斗预设',
+      options: battlePresetOptions(),
+      hint: '挑战使用该战斗预设（兵数由游戏实时校准）',
     },
     {
       key: 'enemyType',

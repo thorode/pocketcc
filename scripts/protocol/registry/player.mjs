@@ -41,48 +41,6 @@ export default [
     ],
   },
   {
-    cmd: 124,
-    dir: null,
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_ORDER_QUEUE_SPEED_UP',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 151,
-    dir: 'C2S',
-    note: '钻石加速本地全部在修队列',
-    src: '',
-    fields: 'req {} 全部在修 | {id} 单条（V1 send）',
-    usages: [
-      {
-        name: 'CMD_ORDER_QUEUE_ING_DONE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 220,
-    dir: 'C2S',
-    note: '本地批量修理（服务器自动优先扣免费额度）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（V1 send；服务器自动优先扣免费额度）',
-    usages: [
-      {
-        name: 'CMD_ARMY_HEAL_LIST',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 304,
     dir: 'C2S',
     note: '领取单个每日任务进度宝箱（V1 send；dailytask_one_click 未开启时游戏 UI 走此链路）',
@@ -489,48 +447,6 @@ export default [
     ],
   },
   {
-    cmd: 1426,
-    dir: 'C2S',
-    note: '跨服战场医院队列权威读',
-    src: '',
-    fields: 'req {}（V1 send）→ resp {queues:[{id,st}]} st 0=待修',
-    usages: [
-      {
-        name: 'CMD_GET_CROSS_HOSPITAL_QUEUES',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1427,
-    dir: 'C2S',
-    note: '跨服/雷神修理（消耗材料）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（V1 send，消耗材料）',
-    usages: [
-      {
-        name: 'CMD_ARMY_CROSS_HEAL',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1428,
-    dir: 'C2S',
-    note: '钻石加速跨服医院队列（SPEEDUP_CROSS_HOSPITAL_QUEUE_BY_GOLD）',
-    src: '',
-    fields: 'req {} 全部 | {id} 单条（V1 send）',
-    usages: [
-      {
-        name: 'CMD_SPEEDUP_CROSS_GOLD',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 1570,
     dir: 'C2S',
     note: '异能兽池全量（ENIGMA_BEAST_GET_INFO，req {} → infos[]）',
@@ -741,53 +657,6 @@ export default [
     ],
   },
   {
-    cmd: 1752,
-    dir: 'C2S',
-    note: '拉城市皮肤技能冷却数据（{} → d.skinSkills[]）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_GET_CITY_SKILL_DATA',
-        feat: 'city-skill',
-        file: 'feats/player/city-skill/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1753,
-    dir: 'C2S',
-    note: '使用/赠送城市皮肤技能（{skinId,targetUid}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_USE_CITY_SKILL',
-        feat: 'city-skill',
-        file: 'feats/player/city-skill/constants.js',
-      },
-      {
-        name: 'CMD_USE_CITY_SKILL',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1785,
-    dir: 'C2S',
-    note: '快速修理额度权威读（GET_QUICK_REPARE_INFO，V1 send）',
-    src: '',
-    fields: 'req {}（V1 send）→ resp d.{common_max,common_use,thor_max,thor_use}',
-    usages: [
-      {
-        name: 'CMD_GET_QUICK_REPARE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 1801,
     dir: 'C2S',
     note: '金币收割机次数信息查询（MONEY_TREE_INFO_V1，JSON send {}）',
@@ -988,34 +857,6 @@ export default [
     ],
   },
   {
-    cmd: 4169,
-    dir: 'C2S',
-    note: '查秘密武器特技次数/冷却（CD_SKILL_INFO，PB V1；发 4170 前的权威闸门）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_SKILL_INFO',
-        feat: 'secret-weapon-drop',
-        file: 'feats/player/secret-weapon-drop/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 4170,
-    dir: 'C2S',
-    note: '使用秘密武器特技（CD_SKILL_USE，PB V1，{header,cdSkillUse:{id,param:[x,y]}}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_USE_SKILL',
-        feat: 'secret-weapon-drop',
-        file: 'feats/player/secret-weapon-drop/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 4203,
     dir: 'C2S',
     note: '金融中心购物车一键兑换；productId 按 Int64 字符串传递',
@@ -1044,34 +885,6 @@ export default [
     ],
   },
   {
-    cmd: 5501,
-    dir: 'C2S',
-    note: '拉取全部机甲（{} → mechas[] 全量；机甲坞首拉与 30s 对账）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_MECHA_GET_ALL',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 5531,
-    dir: 'C2S',
-    note: '机甲特殊（修理）技能（PBV2 {skillId,targetMechaId} → {skill:{skillId,useCount}}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_MECHA_USE_SPECIAL_SKILL',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 5684,
     dir: 'C2S',
     note: '集中领取态查询（TASK_RELAX_ONE_CLICK_GET_INFO，sendPBV2）',
@@ -1096,91 +909,6 @@ export default [
         name: 'CMD_REWARD',
         feat: 'one-click-claim',
         file: 'feats/player/one-click-claim/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6310,
-    dir: 'C2S',
-    note: '普通无双医院权威读（AVA_ASK_HOSPITAL_DATA，请求体恒 null）',
-    src: '',
-    fields:
-      "req 体恒 null（V1 send）→ resp {list:[{id,orderId,state}]} state 0=待修 1=在修，orderId='0' 无效行",
-    usages: [
-      {
-        name: 'CMD_AVA_ASK',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6311,
-    dir: 'C2S',
-    note: '无双批量修待修（AVA_CURE_ALL_ARMYS_DATA，{ids}）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（目标 ∈ state0 集）',
-    usages: [
-      {
-        name: 'CMD_AVA_CURE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6312,
-    dir: 'C2S',
-    note: '无双加速在修（AVA_SPEED_CURE，钻石/道具同一命令两种 body）',
-    src: '',
-    fields: 'req {ids,useGold:0|1} 钻石 | {ids,itemId,num,useGold} 道具（目标 ∈ state0∪state1）',
-    usages: [
-      {
-        name: 'CMD_AVA_SPEED',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6356,
-    dir: 'C2S',
-    note: 'TM 战场医院权威读（TEAM_MATCH_ASK_HOSPITAL_DATA）',
-    src: '',
-    fields: 'req 体恒 null（V1 send）→ resp {list:[{id,orderId,state}]}（TM 同 6310 族）',
-    usages: [
-      {
-        name: 'CMD_TM_ASK',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6357,
-    dir: 'C2S',
-    note: 'TM 批量修待修（TEAM_MATCH_CURE_ALL_ARMYS_DATA）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（TM 同 6311 族）',
-    usages: [
-      {
-        name: 'CMD_TM_CURE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 6358,
-    dir: 'C2S',
-    note: 'TM 加速在修（TEAM_MATCH_SPEED_CURE）',
-    src: '',
-    fields: 'req {ids,useGold:0|1} | {ids,itemId,num,useGold}（TM 同 6312 族）',
-    usages: [
-      {
-        name: 'CMD_TM_SPEED',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
       },
     ],
   },
@@ -1437,20 +1165,6 @@ export default [
     ],
   },
   {
-    cmd: 7585,
-    dir: 'C2S',
-    note: '圣杯修复机甲（PBV1 {header:{},crossTreasureGrailCureMecha:{mechaSpecId}}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_CROSS_TREASURE_GRAIL_CURE_MECHA',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 8000,
     dir: 'S2C',
     note: '',
@@ -1461,90 +1175,6 @@ export default [
         name: 'PUSH_DEBOUNCE_MS',
         feat: 'mail-auto-read',
         file: 'feats/player/mail-auto-read/index.js',
-      },
-    ],
-  },
-  {
-    cmd: 8403,
-    dir: 'C2S',
-    note: 'Master 战场医院权威读（MASTER_MATCH_ASK_HOSPITAL_DATA）',
-    src: '',
-    fields: 'req 体恒 null（V1 send）→ resp {list:[{id,orderId,state}]}（Master 同 6310 族）',
-    usages: [
-      {
-        name: 'CMD_MASTER_ASK',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 8404,
-    dir: 'C2S',
-    note: 'Master 批量修待修（MASTER_MATCH_CURE_ALL_ARMYS_DATA）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（Master 同 6311 族）',
-    usages: [
-      {
-        name: 'CMD_MASTER_CURE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 8405,
-    dir: 'C2S',
-    note: 'Master 加速在修（MASTER_MATCH_SPEED_CURE）',
-    src: '',
-    fields: 'req {ids,useGold:0|1} | {ids,itemId,num,useGold}（Master 同 6312 族）',
-    usages: [
-      {
-        name: 'CMD_MASTER_SPEED',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 9055,
-    dir: 'C2S',
-    note: 'Legend 战场医院权威读（TEAM_LEGEND_ASK_HOSPITAL_DATA）',
-    src: '',
-    fields: 'req 体恒 null（V1 send）→ resp {list:[{id,orderId,state}]}（Legend 同 6310 族）',
-    usages: [
-      {
-        name: 'CMD_LEGEND_ASK',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 9056,
-    dir: 'C2S',
-    note: 'Legend 批量修待修（TEAM_LEGEND_CURE_ALL_ARMYS_DATA）',
-    src: '',
-    fields: 'req {ids:非空字符串数组}（Legend 同 6311 族）',
-    usages: [
-      {
-        name: 'CMD_LEGEND_CURE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 9057,
-    dir: 'C2S',
-    note: 'Legend 加速在修（TEAM_LEGEND_SPEED_CURE）',
-    src: '',
-    fields: 'req {ids,useGold:0|1} | {ids,itemId,num,useGold}（Legend 同 6312 族）',
-    usages: [
-      {
-        name: 'CMD_LEGEND_SPEED',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
       },
     ],
   },
@@ -1634,21 +1264,6 @@ export default [
         name: 'CMD_GET_BOSS_INFO_V2',
         feat: 'source-of-war',
         file: 'feats/player/source-of-war/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10120,
-    dir: 'S2C',
-    note: 'push 本地伤兵队列入队/改态（ORDER_QUEUES_BATCH_INFO）',
-    src: '',
-    fields:
-      "push {orderQueues:[{id,orderId,type,state}]}（只取 type=治疗且 orderId≠'0'；state 0=待修）",
-    usages: [
-      {
-        name: 'PUSH_ORDER_QUEUES',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
       },
     ],
   },
@@ -1798,16 +1413,16 @@ export default [
     ],
   },
   {
-    cmd: 13006,
+    cmd: 19999,
     dir: 'S2C',
-    note: 'push 跨服战场医院队列入队（CSB_HOSPITAL_QUEUE_ADD）',
-    src: '',
-    fields: 'push {queues:[{id,st}]}（st 0=待修入队）',
+    note: 'push 红点变更（redPointList[{key,num}]；key=10 ENIGMA_BEAST_APPLY 别人对我家的待处理申请数，>0 仅作抢生唤醒）',
+    src: 'game-source PushResponse.RED_POINT_CHANGE → UserData.updateRedPointMap(redPointList)；PBMsgClient PBEnumRedPointKey_ENIGMA_BEAST_APPLY=10',
+    fields: 'data.redPointList:[{key:number,num:number}]；key=10 为待处理培育申请红点',
     usages: [
       {
-        name: 'PUSH_CROSS_QUEUE_ADD',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
+        name: 'PUSH_RED_POINT_CHANGE',
+        feat: 'beast-breed',
+        file: 'feats/player/beast-breed/constants.js',
       },
     ],
   },
@@ -1910,76 +1525,6 @@ export default [
     ],
   },
   {
-    cmd: 20032,
-    dir: 'S2C',
-    note: '单台机甲变更推送（{data:{mechaId,cureCd,marching,level,skinId,armyType,exp},isDelete}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_MECHA_ONE_CHANGE',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 20033,
-    dir: 'S2C',
-    note: '单台机甲部件变更推送（载荷不解析，收到即全量刷新）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_MECHA_PART_CHANGE',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 20059,
-    dir: 'S2C',
-    note: '机甲特殊技能次数推送（{skills:[{skillId,useCount}]}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_MECHA_SKILL_INFOS',
-        feat: 'mecha-dock',
-        file: 'feats/player/mecha-dock/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 21203,
-    dir: 'S2C',
-    note: 'push 无双医院队列变化（只当唤醒，载荷不入状态）',
-    src: '',
-    fields: 'push 只当唤醒，载荷不入状态（无双医院队列变化）',
-    usages: [
-      {
-        name: 'PUSH_AVA_HOSPITAL_CHANGE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 21211,
-    dir: 'S2C',
-    note: 'push TM 战场医院队列变化',
-    src: '',
-    fields: 'push 只当唤醒，载荷不入状态（TM 医院队列变化）',
-    usages: [
-      {
-        name: 'PUSH_TM_HOSPITAL_CHANGE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 21351,
     dir: 'S2C',
     note: 'push 矿洞单矿变更全量快照（7416/7417/7419/7418/7420 后推对应单矿）',
@@ -1994,20 +1539,6 @@ export default [
     ],
   },
   {
-    cmd: 21465,
-    dir: 'S2C',
-    note: 'push Master 战场医院队列变化',
-    src: '',
-    fields: 'push 只当唤醒，载荷不入状态（Master 医院队列变化）',
-    usages: [
-      {
-        name: 'PUSH_MASTER_HOSPITAL_CHANGE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 21551,
     dir: 'S2C',
     note: 'push 卡车拦截次数/刷新变化（结构同 6486）',
@@ -2018,20 +1549,6 @@ export default [
         name: 'CMD_REFRESH_PUSH',
         feat: 'truck-intercept',
         file: 'feats/player/truck-intercept/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 21562,
-    dir: 'S2C',
-    note: 'push Legend 战场医院队列变化（成员名无 CAB 段但指向同族 handler）',
-    src: '',
-    fields: 'push 只当唤醒，载荷不入状态（Legend 医院队列变化）',
-    usages: [
-      {
-        name: 'PUSH_LEGEND_HOSPITAL_CHANGE',
-        feat: 'quick-repair',
-        file: 'feats/player/quick-repair/constants.js',
       },
     ],
   },

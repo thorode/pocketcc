@@ -96,6 +96,7 @@ import { l10n, gameData } from '../../../core/game-api.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 
 import {
   CMD_GET_INFO,
@@ -1724,8 +1725,7 @@ function buildDefaults() {
  * @returns {object[]}
  */
 function buildFields() {
-  var presetOptions = [{ value: 0, label: '不派兵' }];
-  for (var i = 1; i <= 8; i++) presetOptions.push({ value: i, label: '预设 ' + i });
+  var presetOptions = battlePresetOptions('不派兵');
   return [
     {
       // number 渲染器只渲染 label（title/hint/max 都不吐），故 label 只留字段名，闸门口径记在这里：
@@ -1755,7 +1755,7 @@ function buildFields() {
         {
           key: 'preset',
           label: '战斗预设',
-          title: '带兵任务用该预设（1~8）出兵；0=不派兵',
+          title: '带兵任务用该战斗预设（1~8）出兵；0=不派兵',
           options: presetOptions,
         },
         {

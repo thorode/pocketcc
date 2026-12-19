@@ -1,5 +1,5 @@
 /**
- * 单下拉字段类型 module（type:'select'，如战争之源按形态选预设部队）。
+ * 单下拉字段类型 module（type:'select'，如战争之源按形态选战斗预设）。
  *
  * T4（架构审查候选 1）：render 迁自 fields.js renderSelect，events 迁自 wire.js wireControls 的 select.pc-fsel 委托。
  * 值按 descriptor 的 option **原类型**回写：字符串档（如卡车「时段模板」、目标模式 random/specify）过去被 parseInt

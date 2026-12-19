@@ -55,6 +55,7 @@ import { storage } from '../../../core/storage.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
+import { battlePresetOptions } from '../../../core/preset-label.js';
 import { fmtLargeNum } from '../../../core/map.js';
 import { CODE_NOT_SENT, parseData, rejectText, todayStr } from '../../../core/util.js';
 
@@ -627,9 +628,7 @@ function readInfo(idx) {
 
 // ── descriptor ────────────────────────────────────────────────────────
 /** @type {object[]} 战斗预设下拉项（1~8；与 cq26/mammoth.js、train.js 同口径，select 回写保留原类型） */
-var presetOptions = [1, 2, 3, 4, 5, 6, 7, 8].map(function (i) {
-  return { value: i, label: '预设部队 ' + i };
-});
+var presetOptions = battlePresetOptions();
 
 /**
  * 面板 defaults。
@@ -680,10 +679,10 @@ function buildFields() {
     {
       key: 'preset',
       type: 'select',
-      label: '攻打预设队伍',
+      label: '攻打战斗预设',
       section: '攻打（占行军队列·用空闲部队·一只打完再下一只）',
       options: presetOptions,
-      hint: '出征前按可派容量实时校准，且排除已外派的兵（普通派兵口径）；队列满或该预设兵力都在途则等待',
+      hint: '出征前按可派容量实时校准，且排除已外派的兵（普通派兵口径）；队列满或该战斗预设兵力都在途则等待',
     },
   ];
 }

@@ -158,17 +158,46 @@ function targetVk() {
 /**
  * 按桶刷新进度/状态文案（数据时间/新鲜度均为当前区口径）。
  * @param {number} vk 视角桶
+ * @param {number} [stampOverride] 显式更新时间戳（落盘异步，onDone/停扫当刻用 Date.now() 取准）
  */
-function refreshBucket(vk) {
+function refreshBucket(vk, stampOverride) {
   if (!overlay) return;
-  const total = scanner.progress().total;
+  const key = vk || 0;
+  const p = scanner.progress();
+  const curK = scanner.currentK();
   const running = scanner.isRunning();
-  const bm = mapStore.bucketMeta(vk || 0);
-  const n = mapStore.size(vk || 0);
-  overlay.setProgress(
-    { done: bm.done ? total || 0 : 0, total: total || 0, running },
-    `已存 ${n} 点`,
-  );
+  const sameBucket = !curK || curK === key;
+  const fallbackTotal = SCAN_GRID.nx * SCAN_GRID.ny;
+  const total = p.total > 0 ? p.total : fallbackTotal;
+  const bm = mapStore.bucketMeta(key);
+  const n = mapStore.size(key);
+  const bmTs = Number(bm.ts) || 0;
+  const stamp = Number(stampOverride) > 0 ? Number(stampOverride) : bmTs;
+  let done = 0;
+  let stopped = false;
+  let runningView = false;
+  if (running && sameBucket) {
+    runningView = true;
+    done = p.done || 0;
+  } else if (sameBucket && p.total > 0 && p.done > 0 && p.done < p.total) {
+    // 半途停止（含重扫停在完成前）：保留本轮已推进块数，标「已停止」
+    done = p.done;
+    stopped = true;
+  } else if (bm.done) {
+    // 完成过的桶（含重扫停在 0 块时回退到上次完成态）
+    done = total;
+  } else if (n > 0) {
+    done = sameBucket ? p.done || 0 : 0;
+    stopped = true;
+  }
+  overlay.setProgress({
+    done,
+    total,
+    running: runningView,
+    count: n,
+    updatedAt: stamp,
+    stopped,
+  });
 }
 
 /**
@@ -176,8 +205,11 @@ function refreshBucket(vk) {
  * @param {number} vk 视角桶服号（0=不过滤降级）
  */
 function applyView(vk) {
-  lastVk = vk | 0;
+  const next = vk | 0;
+  const changed = next !== lastVk;
+  lastVk = next;
   if (!overlay) return;
+  if (changed && overlay.clearPointState) overlay.clearPointState();
   if (overlay.view) {
     overlay.view.setActiveVk(lastVk || null);
     overlay.view.setClassifyCtx(classifyCtx());
@@ -199,10 +231,7 @@ function onViewChange(k) {
   if (nk <= 0 || nk === lastVk) return;
   if (scanner.isRunning() && scanner.currentK() !== nk) {
     scanner.stop();
-    if (overlay) {
-      overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(nk)} 点`);
-      overlay.toast('已切区，扫描停止');
-    }
+    if (overlay) overlay.toast('已切区，扫描停止');
   }
   applyView(nk);
   if (overlay) overlay.toast('视角切到 区 ' + nk);
@@ -651,6 +680,7 @@ async function clearAllBuckets() {
   if (scanner.isRunning()) scanner.stop();
   // 停扫只阻止下一块；等最后一块 901 完成归并/清扫，否则迟到应答会在清盘后重新写回。
   await scanner.whenIdle();
+  scanner.resetProgress();
   if (listRefreshTimer) {
     clearTimeout(listRefreshTimer);
     listRefreshTimer = null;
@@ -664,6 +694,7 @@ async function clearAllBuckets() {
   log.info('cleared all. zones=%d points=%d', zones, total);
   if (!overlay) return; // 浮层未建（功能未启用）：盘已清，无需重铺视图
   if (overlay.view) overlay.view.markEntitiesDirty();
+  if (overlay.clearPointState) overlay.clearPointState();
   overlay.toast(`已清空全部区数据（${zones} 区 · ${total} 点）`);
   ensureBucket(targetVk());
 }
@@ -695,20 +726,18 @@ function startScan() {
       onBlock: (b, _added) => {
         if (!overlay) return;
         const view = overlay.view;
-        const n = mapStore.size(scanner.currentK());
         // 注意：不在此处 markEntitiesDirty——数据已入库但由扫波前跨块边线时才释放显示（render 内部驱动），避免波还没扫到数据就现身
         if (view) view.setCurrentBlock(b.cx0, b.cy0, b.cw, b.ch, b.i, b.j);
-        overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
+        refreshBucket(scanner.currentK() || vk);
         refreshListBlock(b);
       },
       onProgress: () => {
-        if (overlay)
-          overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(scanner.currentK())} 点`);
+        refreshBucket(scanner.currentK() || lastVk);
       },
       onDone: () => {
         if (!overlay) return;
         cancelListRefresh();
-        refreshBucket(scanner.currentK() || lastVk);
+        refreshBucket(scanner.currentK() || lastVk, Date.now());
         overlay.toast('全图扫描完成');
         refreshList();
       },
@@ -720,8 +749,53 @@ function startScan() {
       overlay.view.setDwell(cfg.dwellMs + Math.floor((cfg.jitterMs | 0) / 2));
     // 主网格同步为定标固定格（与队列同一几何源 SCAN_GRID）
     if (overlay && overlay.view) overlay.view.setGrid(SCAN_GRID);
-    overlay && overlay.setProgress(scanner.progress(), '扫描中…');
+    refreshBucket(scanner.currentK() || vk);
   }
+}
+
+/** 起扫块生效：同步地图虚线框与左上角徽标，并提示生效时机。 */
+function applyStartBlock(i, j) {
+  startBlock = { i: i | 0, j: j | 0 };
+  if (overlay && overlay.setStartBlock) overlay.setStartBlock(startBlock);
+  else if (overlay && overlay.view) overlay.view.setStartBlock(startBlock);
+  if (overlay)
+    overlay.toast(
+      scanner.isRunning()
+        ? `起扫块 (${startBlock.i},${startBlock.j}) · 下次扫描生效`
+        : `起扫块 (${startBlock.i},${startBlock.j}) · 将从此块向外环扩扫描`,
+    );
+}
+
+/** 取消起扫块。 */
+function clearStartBlock() {
+  startBlock = null;
+  if (overlay && overlay.setStartBlock) overlay.setStartBlock(null);
+  else if (overlay && overlay.view) overlay.view.setStartBlock(null);
+  if (overlay) overlay.toast('已取消起扫块');
+}
+
+/** 清空当前区点位：停扫并等在飞块收手后清内存/落盘，复位扫描进度与界面选中态。 */
+function clearCurrentBucket() {
+  const vk = lastVk || 0;
+  const finish = () => {
+    const n = mapStore.clearBucket(vk);
+    scanner.resetProgress();
+    scanReqLog.length = 0;
+    if (listRefreshTimer) {
+      clearTimeout(listRefreshTimer);
+      listRefreshTimer = null;
+    }
+    Promise.resolve(mapStore.persist(true)).catch(() => {});
+    if (overlay && overlay.view) overlay.view.markEntitiesDirty();
+    if (overlay) {
+      if (overlay.clearPointState) overlay.clearPointState();
+      overlay.toast('已清空本区点位（' + n + '）');
+      applyView(vk);
+    }
+  };
+  if (scanner.isRunning()) scanner.stop();
+  if (scanner.isBusy()) scanner.whenIdle().then(finish);
+  else finish();
 }
 
 /**
@@ -763,10 +837,10 @@ function makeHandlers() {
     onStartScan: startScan,
     onStopScan: () => {
       scanner.stop();
-      if (overlay) {
-        const n = mapStore.size(scanner.currentK() || lastVk);
-        overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-      }
+      const k = scanner.currentK() || lastVk;
+      const p = scanner.progress();
+      const partial = p.total > 0 && p.done > 0 && p.done < p.total;
+      refreshBucket(k, partial && mapStore.size(k) > 0 ? Date.now() : 0);
     },
     onFilterChange: (f) => {
       if (!overlay || !overlay.view || !f) return;
@@ -796,16 +870,7 @@ function makeHandlers() {
       // 网格按 level 1 回点窗定标（SCAN_GRID），切档会破坏对齐：锁定不再生效
       if (overlay) overlay.toast('高度已固定为 1（网格按该档定标），切档已禁用');
     },
-    onClearPoints: () => {
-      const vk = lastVk || 0;
-      const n = mapStore.clearBucket(vk);
-      Promise.resolve(mapStore.persist(true)).catch(() => {});
-      if (overlay && overlay.view) overlay.view.markEntitiesDirty();
-      if (overlay) {
-        overlay.toast('已清空本区点位（' + n + '）');
-        applyView(vk);
-      }
-    },
+    onClearPoints: clearCurrentBucket,
     onPick: (cx, cy) => {
       if (!overlay || !overlay.view) return;
       // 跳转 z 参：优先点自身服号（跨区城坐标以它家原点计），无则用当前视角桶
@@ -816,21 +881,14 @@ function makeHandlers() {
     },
     onCellContext: (i, j) => {
       // 再右键同一块 = 取消选择；选中只影响下一次 startScan（在飞队列不变）
-      if (startBlock && startBlock.i === i && startBlock.j === j) {
-        startBlock = null;
-        if (overlay && overlay.view) overlay.view.setStartBlock(null);
-        if (overlay) overlay.toast('已取消起扫块');
-        return;
-      }
-      startBlock = { i, j };
-      if (overlay && overlay.view) overlay.view.setStartBlock(startBlock);
-      if (overlay)
-        overlay.toast(
-          scanner.isRunning()
-            ? `起扫块 (${i},${j}) · 下次扫描生效`
-            : `起扫块 (${i},${j}) · 将从此块向外环扩扫描`,
-        );
+      if (startBlock && startBlock.i === i && startBlock.j === j) clearStartBlock();
+      else applyStartBlock(i, j);
     },
+    onCellPick: (i, j) => {
+      // 触屏/地图「起扫点」拾取模式：点图直接选中该起扫块
+      applyStartBlock(i, j);
+    },
+    onStartBlockClear: clearStartBlock,
     onListPick: (cx, cy, k) => {
       locateCell(cx, cy, k || null, true);
     },
